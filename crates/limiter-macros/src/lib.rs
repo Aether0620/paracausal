@@ -22,8 +22,8 @@
 //!    and [`Action::SearchSlots`], and wait for [`Event::Image`] (or
 //!    [`Event::ImageFailed`]) and [`Event::SlotsSeen`], just like [`SlotFinder`].
 //!    They also send [`Action::RequestSample`] with [`SampleArea::Inventory`]. Send
-//!    the answers to the macro that asked. Without them a swap ends after about 3 s
-//!    without a click.
+//!    the answers to the macro that asked. Without them a swap ends after 3 to
+//!    4 s without a click.
 //! 2. Set [`SwapProfile::found`] to the saved [`FoundSlots`], whatever window they
 //!    are for. They are looked at first, which is faster. It can be `None`.
 //! 3. After a swap or Dialogue Skip has ended, call [`SwapMacro::take_found`] or
@@ -36,7 +36,7 @@
 //! 5. [`SwapProfile::quick_swap`] takes a [`Point`], an `Option<Point>` or `None`.
 //! 6. [`SlotFinder`] no longer moves the mouse and needs no
 //!    [`Event::MouseMoved`]. It is a test of the same search.
-//!    [`FoundSlots::open_mark`] and [`MenuTiming::open_mark`] are not used any more.
+//!    The mark that the page is open is gone from [`FoundSlots`] and [`MenuTiming`].
 //!    [`MenuTiming::loadout_presses`] and [`MenuTiming::loadout_key_gap`] are only
 //!    for Quick Open.
 //! 7. If the page does not open, the swap ends with [`EndReason::TimedOut`], and
@@ -76,8 +76,8 @@
 //! - `limiter_core::Event` has a new variant, `Upload`.
 //!
 //! Everything else is new, or a new field in a struct that has a `Default`:
-//! [`SwapProfile::pace`], [`MenuTiming::open_mark`], and in [`SwapProgress`]
-//! `acknowledged`, `missed`, `paced` and `ending`.
+//! [`SwapProfile::pace`], and in [`SwapProgress`] `acknowledged`, `missed`, `paced`
+//! and `ending`.
 //!
 //! `SwapProfile::sent_match` is gone, and with it the settings `sent_size` and
 //! `sent_tolerance`: loadouts are recognised on 30K.

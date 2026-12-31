@@ -690,12 +690,13 @@ fn measure(
     };
     let size = pixel(fit.pitch * SLOT / PITCH);
     let first = place(0);
+    let of = |n: usize, name: &str| format!("{n} {name}{}", if n == 1 { "" } else { "s" });
     let mut best = format!(
-        "{} columns and {} rows, {} squares of {size} px, {} px apart, the first at {}, {} in a \
-         window of {} x {}, match {} %",
-        shape.columns,
-        shape.count.div_ceil(shape.columns),
-        shape.seen,
+        "{} and {}, {} of {size} px, {} px apart, the first at {}, {} in a window of {} x {}, \
+         match {} %",
+        of(shape.columns, "column"),
+        of(shape.count.div_ceil(shape.columns), "row"),
+        of(shape.seen, "square"),
         pixel(fit.pitch),
         first.x - image.game().x,
         first.y - image.game().y,
@@ -946,12 +947,14 @@ impl Shape {
     /// Why this is not the loadout page after all.
     fn problem(&self) -> Option<&'static str> {
         let rows = self.count.div_ceil(self.columns);
-        if self.columns < 2 || rows < 2 || self.seen < MIN_SEEN || self.clear < MIN_CLEAR {
-            Some("too few squares")
+        if self.seen < MIN_SEEN || self.clear < MIN_CLEAR {
+            Some("too few squares, the page needs at least 6")
+        } else if self.columns < 2 || rows < 2 {
+            Some("only one row or column")
         } else if self.columns > MAX_COLUMNS || self.count > SLOT_COUNT {
             Some("too many squares")
         } else if self.columns == GUN_COLUMNS && rows <= GUN_ROWS {
-            Some("may be guns")
+            Some("so few in 3 columns may be guns")
         } else if 4 * self.seen < 3 * self.count {
             Some("too many gaps")
         } else if self.match_ < GRID_MIN {
@@ -1398,6 +1401,7 @@ pub(crate) fn page(
     }
     Page::Closed(look.best)
 }
+
 /// How well the best grid around the click points fits, from 0 to 1.
 fn near_points(image: &ScreenImage, slots: &[(u8, Point)]) -> f32 {
     let closed = 0.0;

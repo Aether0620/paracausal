@@ -583,21 +583,26 @@ fn a_bright_landscape_is_not_the_page() {
     let table = default_slot_points(1920, 1080).unwrap();
     let table: Vec<(u8, Point)> = (1..).zip(table).collect();
     let known = Grid::from_slots(Scene::new(1920, 1080).middles()).unwrap();
-    for look in LOOKS {
-        for seed in 1..6 {
-            let scenery = look_scene(SCREENS[0], look, seed).draw(false);
-            assert!(!known.is_in(&scenery), "{look:?}, seed {seed}");
-            for points in [&by_hand()[..], &by_hand()[7..9], &table[..]] {
-                for thorough in [false, true] {
-                    let seen = seen(&scenery, points, thorough);
-                    assert!(
-                        matches!(seen, Page::Closed(_)),
-                        "{look:?}, seed {seed}: {seen:?}"
-                    );
-                }
-            }
+    let check = |look, seed| {
+        let scenery = look_scene(SCREENS[0], look, seed).draw(false);
+        let name = format!("{look:?}, seed {seed}");
+        assert!(!known.is_in(&scenery), "{name}");
+        for thorough in [false, true] {
+            let seen = seen(&scenery, &by_hand(), thorough);
+            assert!(matches!(seen, Page::Closed(_)), "{name}: {seen:?}");
         }
-    }
+        // The rest of the search is the same for all points.
+        for points in [&by_hand()[7..9], &table[..]] {
+            let rating = near_points(&scenery, points);
+            assert!(rating < PAGE_MIN, "{name}: {rating}");
+        }
+    };
+    let check = &check;
+    std::thread::scope(|scope| {
+        for look in LOOKS {
+            scope.spawn(move || (1..6).for_each(|seed| check(look, seed)));
+        }
+    });
 }
 
 /// The measurements of a real page in a window of 1907x1021, in other sizes.

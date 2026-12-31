@@ -21,6 +21,7 @@ const FOCUS_SETTLE: Duration = Duration::from_millis(500);
 const INVENTORY_LIMIT: Duration = Duration::from_secs(2);
 const INVENTORY_SETTLE: Duration = Duration::from_millis(300);
 const PAGE_LIMIT: Duration = Duration::from_secs(5);
+
 /// Positions of the loadout slots that a swap or [`SlotFinder`] found. One set is
 /// enough for all profiles.
 ///
@@ -36,9 +37,6 @@ pub struct FoundSlots {
     /// Slots 1, 2, 3 and so on, up to 20, from the top left corner of the game
     /// window.
     pub points: Vec<Point>,
-    /// No longer used: always `None` in new ones. A swap looks for the slots
-    /// themselves.
-    pub open_mark: Option<Point>,
 }
 
 impl FoundSlots {
@@ -55,7 +53,6 @@ impl FoundSlots {
             width: game.width,
             height: game.height,
             points: slots.iter().map(inside).collect(),
-            open_mark: None,
         }
     }
 
@@ -64,12 +61,6 @@ impl FoundSlots {
         self.version == Self::VERSION
             && (self.width, self.height) == (game.width, game.height)
             && (1..=SLOT_COUNT).contains(&self.points.len())
-    }
-
-    /// [`FoundSlots::open_mark`] on the screen, if they fit this window.
-    pub fn open_mark_in(&self, game: Area) -> Option<Point> {
-        let mark = self.open_mark.filter(|_| self.fits(game))?;
-        Some(on_screen(mark, game))
     }
 }
 
@@ -83,11 +74,10 @@ pub(crate) fn on_screen(point: Point, game: Area) -> Point {
 /// Where the slots 1 to 20 probably are, to show them. A swap does not need this: it
 /// finds the slots itself, see [`SwapProfile::found`](crate::SwapProfile::found).
 ///
-/// First the points the user captured, then
-/// the found ones, then the defaults for the size of the window. If there are
-/// found ones that fit, the defaults are not used at all: a slot that was not
-/// found is not there. `captured` and the result are screen positions. `game` is
-/// the game window, or `None` if there is none.
+/// First the points the user captured, then the found ones, then the defaults for the
+/// size of the window. If there are found ones that fit, the defaults are not used at
+/// all: a slot that was not found is not there. `captured` and the result are screen
+/// positions. `game` is the game window, or `None` if there is none.
 pub fn slot_points(
     captured: &[Option<Point>; SLOT_COUNT],
     found: Option<&FoundSlots>,
@@ -185,6 +175,19 @@ impl SlotFinder {
         self.core.end(reason, text);
     }
 
+    /// Ends it early. No key can be pressed any more, so an inventory that is open
+    /// stays open.
+    fn stop(&mut self, reason: EndReason, text: &str) {
+        match self.step {
+            // It is known by now, and the key was pressed.
+            Step::CloseDown { .. } => self.end(),
+            Step::Opening(_) => {
+                self.finish(reason, format!("{text} The inventory may still be open."));
+            }
+            _ => self.finish(reason, text),
+        }
+    }
+
     fn fail(&mut self, problem: String) {
         self.finish(EndReason::TimedOut, problem.clone());
         self.failure = Some(problem);
@@ -220,25 +223,22 @@ impl SlotFinder {
     }
 
     fn opened(&mut self, result: Opened, game: Option<Area>, now: Instant) {
-        let (result, close) = match result {
-            Opened::Yes {
-                grid: Some(grid), ..
-            } => {
+        let (result, close) = match (result, game) {
+            (
+                Opened::Yes {
+                    grid: Some(grid), ..
+                },
+                Some(game),
+            ) => {
                 self.columns = grid.columns;
-                let game = game.unwrap_or(Area {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                });
                 (Ok(FoundSlots::new(&grid.slots, game)), true)
             }
-            // Not without captured points.
-            Opened::Yes { grid: None, .. } => (Err("no slots were seen".into()), true),
-            Opened::No { problem, close } => (
+            // Not without captured points, and the game is known from the picture.
+            (Opened::Yes { .. }, _) => (Err("No loadout slots were seen.".into()), true),
+            (Opened::No { problem, close }, _) => (
                 Err(format!(
                     "Finding the slots failed. {problem} Check the inventory key and the \
-                     loadout key."
+                     loadout key, or capture the loadouts by hand."
                 )),
                 close,
             ),
@@ -305,14 +305,14 @@ impl Macro for SlotFinder {
 
     fn cancel(&mut self, _now: Instant) -> Vec<Action> {
         if self.core.running() {
-            self.finish(EndReason::Cancelled, "Search cancelled.");
+            self.stop(EndReason::Cancelled, "Search cancelled.");
         }
         self.core.take()
     }
 
     fn on_event(&mut self, event: &Event, now: Instant) -> Vec<Action> {
         if self.core.observe(event) {
-            self.finish(EndReason::FocusLost, "Search stopped: Destiny lost focus.");
+            self.stop(EndReason::FocusLost, "Search stopped: Destiny lost focus.");
             return self.core.take();
         }
         if !self.core.running() {
@@ -324,6 +324,14 @@ impl Macro for SlotFinder {
                     until: after(now, FOCUS_SETTLE),
                 };
             }
+            (
+                Event::Input {
+                    input: ESCAPE,
+                    down: true,
+                    ..
+                },
+                Step::CloseDown { .. },
+            ) => self.end(),
             // Destiny closes the page on Escape as well.
             (
                 Event::Input {

@@ -43,7 +43,8 @@ const PRESS_AGAIN: Duration = ms(1500);
 /// beside it. And how long to look for it there before the key is pressed again.
 const OTHER_GUN: Duration = ms(900);
 const OTHER_GUN_LOOK: Duration = ms(1000);
-/// How long to wait for the user to let go of the left button before a click.
+/// How long to wait for the user to let go of the left button before a click or a
+/// shot.
 const LEFT_WAIT: Duration = ms(2000);
 /// This many failures in a row end it.
 const FAILURES: u32 = 5;
@@ -170,6 +171,10 @@ enum Step {
     },
     Aiming {
         until: Instant,
+    },
+    /// The user holds the left button, so the game would not see the shot.
+    Blocked {
+        since: Instant,
     },
     Shooting {
         until: Instant,
@@ -387,6 +392,7 @@ impl Damage75 {
         self.step = Step::Idle;
         self.started = None;
         self.look = None;
+        // The app says it again at the next start.
         self.left_down = false;
         self.release_7500 = None;
         self.release_3074 = None;
@@ -773,9 +779,12 @@ impl Damage75 {
                 "the left mouse button was held, so the click on the gun was not possible"
                     .to_owned()
             }
+            Step::Blocked { since } if now >= since + LEFT_WAIT => {
+                "the left mouse button was held, so the shot was not possible".to_owned()
+            }
             _ => return,
         };
-        let looking = !matches!(self.step, Step::Waiting { .. });
+        let looking = !matches!(self.step, Step::Waiting { .. } | Step::Blocked { .. });
         if self.blind && looking {
             self.fail("the screen could not be read", now);
         } else {
@@ -820,6 +829,13 @@ impl Damage75 {
                 Step::Closed { until } if now >= until => {
                     self.core.press_if_up(RIGHT);
                     let until = after(now, AIM);
+                    self.step = Step::Aiming { until };
+                }
+                Step::Aiming { until } if now >= until && self.left_down => {
+                    self.step = Step::Blocked { since: now };
+                }
+                Step::Blocked { .. } if !self.left_down => {
+                    let until = after(now, BEFORE_CLICK);
                     self.step = Step::Aiming { until };
                 }
                 Step::Aiming { until } if now >= until => {
@@ -911,6 +927,7 @@ impl Macro for Damage75 {
             | Step::Shot { until } => (Some(until), None),
             Step::Hover { until, .. } => (Some(until), self.next),
             Step::Waiting { since, .. } => (Some(since + LEFT_WAIT), self.next),
+            Step::Blocked { since } => (Some(since + LEFT_WAIT), None),
             Step::Slot { since } if !self.pressed_again => (Some(since + PRESS_AGAIN), next),
             Step::Guns { since } if self.equipped.is_none_or(|(gun, _)| gun.is_none()) => {
                 (Some(since + OTHER_GUN_LOOK), next)

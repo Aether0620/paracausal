@@ -436,7 +436,9 @@ fn found_text(found: &FoundSlots) -> String {
     let (count, columns) = (found.points.len(), found.columns().max(1));
     let rows = count.div_ceil(columns);
     let (width, height) = (found.width, found.height);
-    format!("{count} slots, {columns} columns x {rows} rows, in a window of {width} x {height}")
+    let of = |n: usize, name: &str| format!("{n} {name}{}", if n == 1 { "" } else { "s" });
+    let (slots, columns, rows) = (of(count, "slot"), of(columns, "column"), of(rows, "row"));
+    format!("{slots}, {columns} x {rows}, in a window of {width} x {height}")
 }
 
 /// Which loadouts to use. On the Advanced tab, also their captured points.
@@ -675,6 +677,7 @@ fn timing(ui: &mut Ui, cx: &mut Cx<'_>) {
         HINT,
     );
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -691,14 +694,15 @@ mod tests {
                     y: 200 + n / columns * 90,
                 })
                 .collect(),
-            open_mark: None,
         };
         for (columns, count, expected) in [
             (4, 20, "20 slots, 4 columns x 5 rows, "),
             (2, 12, "12 slots, 2 columns x 6 rows, "),
             // The last row is not full.
             (4, 10, "10 slots, 4 columns x 3 rows, "),
-            (4, 3, "3 slots, 3 columns x 1 rows, "),
+            (4, 3, "3 slots, 3 columns x 1 row, "),
+            (1, 5, "5 slots, 1 column x 5 rows, "),
+            (1, 1, "1 slot, 1 column x 1 row, "),
         ] {
             let text = found_text(&slots(columns, count));
             assert_eq!(text, format!("{expected}in a window of 2560 x 1440"));

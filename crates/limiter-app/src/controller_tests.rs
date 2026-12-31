@@ -2777,7 +2777,6 @@ fn old_slots() -> limiter_model::FoundSlots {
         width: 1600,
         height: 900,
         points: vec![limiter_model::WindowPoint { x: 9, y: 9 }],
-        open_mark: None,
     }
 }
 
@@ -2952,8 +2951,8 @@ fn a_search_that_fails_says_why_and_keeps_the_old_slots() {
     assert_kept(&mut test, "no window");
 }
 
-#[test]
-fn a_stopped_search_lets_go_and_keeps_the_old_slots() {
+/// Runs `check` with every way to stop a search, after each of these times in ms.
+fn stop_searches(times: &[u64], check: impl Fn(&mut Test, &str, &str)) {
     let escape = |test: &mut Test| {
         let event = HotkeyEvent::Input {
             key: Key::from_name("Escape").unwrap(),
@@ -2979,24 +2978,48 @@ fn a_stopped_search_lets_go_and_keeps_the_old_slots() {
         }),
         ("shutdown", &|test| test.controller.shutdown(test.now)),
     ];
-    for time in [0, 10, 50, 200, 350, 500] {
+    for time in times {
         for (name, stop) in stop {
             let mut test = before_search();
             test.ui(UiCommand::FindSlots);
-            test.wait(Duration::from_millis(time));
+            test.wait(Duration::from_millis(*time));
             assert!(test.running(MacroId::SlotFinder), "{time}");
             stop(&mut test);
-            let what = format!("{name} after {time} ms");
-            assert_eq!(found_slots(test.shared.take_events()), [], "{what}");
-            if name != "shutdown" {
-                // Whatever was on its way comes now.
-                test.wait(Duration::from_secs(1));
-            }
-            let text = test.controller.slot_search().unwrap().text;
-            assert!(text.starts_with("Search "), "{what}: {text}");
-            assert_kept_after(&mut test, name, &what);
+            check(&mut test, name, &format!("{name} after {time} ms"));
         }
     }
+}
+
+#[test]
+fn a_stopped_search_lets_go_and_keeps_the_old_slots() {
+    stop_searches(&[0, 10, 50, 200, 350], |test, name, what| {
+        assert_eq!(found_slots(test.shared.take_events()), [], "{what}");
+        if name != "shutdown" {
+            // Whatever was on its way comes now.
+            test.wait(Duration::from_secs(1));
+        }
+        let text = test.controller.slot_search().unwrap().text;
+        assert!(text.starts_with("Search "), "{what}: {text}");
+        assert_kept_after(test, name, what);
+    });
+}
+
+#[test]
+fn a_search_stopped_while_the_page_closes_has_worked() {
+    stop_searches(&[500, 520], |test, name, what| {
+        let found = found_slots(test.shared.take_events());
+        if name != "shutdown" {
+            let [found] = &found[..] else {
+                panic!("{what}: {found:?}");
+            };
+            assert_eq!(found.points.len(), 20, "{what}");
+        }
+        let search = test.controller.slot_search().unwrap();
+        assert!(!search.running && !search.failed, "{what}: {search:?}");
+        assert!(search.text.starts_with("Found 20 "), "{what}: {search:?}");
+        assert!(!test.running(MacroId::SlotFinder), "{what}");
+        assert!(test.world.get().held.is_empty(), "{what}");
+    });
 }
 
 /// [`assert_kept`], but shutting down does not watch the mouse any more.

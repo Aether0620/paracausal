@@ -62,6 +62,7 @@ const PLACES_X: [f64; 3] = [480.0, 344.0, 208.0];
 const PLACES_Y: [f64; 3] = [628.0, 764.0, 900.0];
 /// The same for the slot itself.
 const SLOT: (f64, f64) = (628.0, 628.0);
+
 /// Why a picture cannot be used as a gun icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconError {
@@ -741,6 +742,7 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     let rest = a_rest.iter().zip(b_rest);
     sums.iter().sum::<f32>() + rest.map(|(a, b)| a * b).sum::<f32>()
 }
+
 /// One cell of an icon.
 struct Cell {
     columns: Range<usize>,
@@ -830,6 +832,7 @@ fn differences(
     });
     (pixels, squares)
 }
+
 /// How well one gun was found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GunSeen {

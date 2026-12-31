@@ -217,6 +217,56 @@ fn it_waits_for_the_users_left_button() {
 }
 
 #[test]
+fn it_waits_for_the_users_left_button_before_the_shot() {
+    // Held while it aims, until 870 ms after the shot was due.
+    let (mut m, mut world) = run(Guns::new(false), 1500);
+    world.input(&mut m, LMB, true, ORIGIN);
+    world.run_to(&mut m, 3000);
+    assert_eq!(held(&world, LMB), [(475, 500)]);
+    assert!(world.set_times(BLOCK_3074_UL, true).is_empty());
+    world.input(&mut m, LMB, false, ORIGIN);
+    world.run_to(&mut m, 5000);
+    assert_eq!(held(&world, LMB)[1], (3035, 3135));
+    assert_eq!(world.set_times(BLOCK_3074_UL, true), [3035]);
+    assert_eq!(world.set_times(BLOCK_7500, false)[0], 3085);
+    assert!(!m.status().text.contains("try"));
+
+    // Held for good. Nothing stays blocked or pressed.
+    let (mut m, mut world) = run(Guns::new(false), 1500);
+    world.input(&mut m, LMB, true, ORIGIN);
+    world.run_to(&mut m, 4130);
+    let text = m.status().text;
+    assert!(
+        text.contains("try 2 of 5") && text.contains("the shot was not possible"),
+        "{text}"
+    );
+    assert_eq!(held(&world, RMB), [(1130, 4130)]);
+    assert_eq!(world.set_times(BLOCK_7500, false), [4130]);
+    world.input(&mut m, LMB, false, ORIGIN);
+    world.run_to(&mut m, 12_000);
+    assert!(m.status().text.contains("shot"), "{}", m.status().text);
+    world.cancel(&mut m);
+    ends_clean(m, world, EndReason::Cancelled);
+
+    // Stopped while it waits.
+    for time in (1500..4500).step_by(50) {
+        for lose_focus in [false, true] {
+            let (mut m, mut world) = run(Guns::new(false), 1500);
+            world.input(&mut m, LMB, true, ORIGIN);
+            world.run_to(&mut m, time);
+            let reason = if lose_focus {
+                world.send(&mut m, Event::Focus(false));
+                EndReason::FocusLost
+            } else {
+                world.cancel(&mut m);
+                EndReason::Cancelled
+            };
+            ends_clean(m, world, reason);
+        }
+    }
+}
+
+#[test]
 fn a_lost_swap_starts_again_from_duality() {
     // The click on Lorentz Driver is lost in the third round, 4 rounds in a row,
     // and always.

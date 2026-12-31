@@ -371,7 +371,6 @@ fn found_slots(settings: &Settings) -> Option<FoundSlots> {
         width: i32::try_from(found.width).ok()?,
         height: i32::try_from(found.height).ok()?,
         points: found.points.iter().map(point).collect(),
-        open_mark: found.open_mark.as_ref().map(point),
     })
 }
 
@@ -383,7 +382,6 @@ pub fn save_slots(found: FoundSlots) -> Option<limiter_model::FoundSlots> {
         width: u32::try_from(found.width).ok()?,
         height: u32::try_from(found.height).ok()?,
         points: found.points.into_iter().map(point).collect(),
-        open_mark: found.open_mark.map(point),
     })
 }
 
@@ -535,7 +533,6 @@ mod tests {
             width: 1920,
             height: 1080,
             points: (0..14).map(|n| Point { x: 200, y: n * 9 }).collect(),
-            open_mark: None,
         };
         let mut settings = Settings::default();
         settings.swaps.found_slots = save_slots(found.clone());

@@ -2068,7 +2068,6 @@ mod tests {
                     y: 200 + n / 2 * 90,
                 })
                 .collect(),
-            open_mark: None,
         }
     }
 
@@ -2121,7 +2120,8 @@ mod tests {
         find(&h.frame(vec![]), "Test detection");
         // All of it, above the next row.
         let why = format!(
-            "Finding the slots failed. {LONG_PROBLEM} Check the inventory key and the loadout key."
+            "Finding the slots failed. {LONG_PROBLEM} Check the inventory key and the loadout key, \
+             or capture the loadouts by hand."
         );
         lock(&h.fake.snapshot).slot_search = search(false, true, &why);
         let output = h.frame(vec![]);
@@ -2229,10 +2229,10 @@ mod tests {
         clicks missed the slots, search for them again.";
 
     /// The longest reason why the loadout page was not seen.
-    const LONG_PROBLEM: &str = "The loadout page did not open. The inventory was not recognised, \
-        and the loadout key was pressed 7 times. Best match: 10 columns and 10 rows, 20 squares of \
-        100 px, 100 px apart, the first at 1000, 1000 in a window of 3840 x 2160, match 100 % \
-        (without light borders).";
+    const LONG_PROBLEM: &str = "The loadout page did not open. The inventory was not recognised \
+        and may still be open, and the loadout key was pressed 2 times. Best match: 10 columns and \
+        10 rows, 20 squares of 100 px, 100 px apart, the first at 1000, 1000 in a window of \
+        3840 x 2160, match 100 % (too few squares, the page needs at least 6).";
 
     #[test]
     fn the_result_of_a_swap_is_shown_in_full() {

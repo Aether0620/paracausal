@@ -20,7 +20,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         );
         card.note(
             "A loadout swap only clicks once it has seen the loadout page. If the page does not \
-             appear within about 3 seconds, nothing is clicked and the ports are released. The \
+             appear within a few seconds, nothing is clicked and the ports are released. The \
              Swaps page then says why.",
         );
     });

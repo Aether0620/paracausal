@@ -1,8 +1,8 @@
 //! Loadout swap macro.
 //!
 //! Holds the chosen ports, opens the loadouts menu and finds the slots on it
-//! ([`Opening`]), clicks through loadouts until the end condition, finishes on the ending loadout, closes the
-//! inventory and then releases the ports.
+//! ([`Opening`]), clicks through loadouts until the end condition, finishes on the
+//! ending loadout, closes the inventory and then releases the ports.
 //!
 //! What the game sends on 30K sets the pace, see [`Pace`]. Without a 30K
 //! connection it clicks at a fixed rate.
@@ -191,8 +191,6 @@ pub struct MenuTiming {
     pub inventory_settle: Duration,
     /// Shortest wait after the loadout key, before the first click.
     pub loadout_settle: Duration,
-    /// Not used any more.
-    pub open_mark: Option<Point>,
 }
 
 impl MenuTiming {
@@ -217,7 +215,6 @@ impl Default for MenuTiming {
             inventory_watch: None,
             inventory_settle: Duration::from_millis(100),
             loadout_settle: Duration::from_millis(150),
-            open_mark: None,
         }
     }
 }

@@ -192,7 +192,29 @@ fn found_slots() -> FoundSlots {
                 y: 450 + n / 2 * 98,
             })
             .collect(),
-        open_mark: Some(WindowPoint { x: 140, y: 300 }),
+    }
+}
+
+/// Older versions saved a mark with the slots that showed whether the page is open.
+#[test]
+fn found_slots_with_the_old_mark_still_load() {
+    let mut expected = Settings::default();
+    expected.swaps.found_slots = Some(found_slots());
+    let captured = PixelPoint {
+        x: 137,
+        y: 403,
+        color: Rgb(1, 2, 3),
+    };
+    expected.swaps.profiles[0].slots[4].point = Some(captured);
+    for mark in [json!(null), json!({ "x": 140, "y": 300 })] {
+        let mut file = serde_json::to_value(&expected).unwrap();
+        file["swaps"]["found_slots"]["open_mark"] = mark;
+        let mut loaded: Settings = serde_json::from_value(file).unwrap();
+        loaded.sanitize();
+        assert_eq!(loaded, expected);
+        assert!(!serde_json::to_string(&loaded)
+            .unwrap()
+            .contains("open_mark"));
     }
 }
 
@@ -236,7 +258,7 @@ fn found_slots_are_kept_only_if_they_make_sense() {
     assert_eq!(same, good);
 
     let point = |x, y| WindowPoint { x, y };
-    let bad: [fn(&mut FoundSlots); 11] = [
+    let bad: [fn(&mut FoundSlots); 10] = [
         |f| f.version = 0,
         |f| f.version = 2,
         |f| f.points.clear(),
@@ -244,7 +266,6 @@ fn found_slots_are_kept_only_if_they_make_sense() {
         |f| f.points[3].x = -1,
         |f| f.points[3].x = 2560,
         |f| f.points[19].y = 1440,
-        |f| f.open_mark = Some(WindowPoint { x: 5, y: 9000 }),
         |f| f.width = 0,
         |f| f.width = 1_000_000,
         |f| f.height = u32::MAX,
@@ -261,7 +282,6 @@ fn found_slots_are_kept_only_if_they_make_sense() {
     // The edges are inside.
     let mut edge = found_slots();
     edge.points = vec![point(0, 0), point(2559, 1439)];
-    edge.open_mark = None;
     let mut s = good.clone();
     s.swaps.found_slots = Some(edge.clone());
     s.sanitize();
@@ -541,19 +561,17 @@ fn only_found_slots_that_fit_the_rules_are_kept() {
     fn point(x: i32, y: i32) -> WindowPoint {
         WindowPoint { x, y }
     }
-    let mut smallest = FoundSlots {
+    let smallest = FoundSlots {
         version: FoundSlots::VERSION,
         width: 200,
         height: 200,
         points: vec![point(0, 0), point(199, 199)],
-        open_mark: Some(point(199, 0)),
     };
     let largest = FoundSlots {
         version: FoundSlots::VERSION,
         width: 16_384,
         height: 16_384,
         points: (0..20).map(|n| point(16_383 - n, n * 800)).collect(),
-        open_mark: Some(point(0, 16_383)),
     };
     for found in [smallest.clone(), largest.clone()] {
         let mut s = Settings::default();
@@ -588,8 +606,6 @@ fn only_found_slots_that_fit_the_rules_are_kept() {
         ("y below zero", |f| f.points[1].y = -1),
         ("x min", |f| f.points[1].x = i32::MIN),
         ("y max", |f| f.points[1].y = i32::MAX),
-        ("mark x outside", |f| f.open_mark = Some(point(200, 5))),
-        ("mark y outside", |f| f.open_mark = Some(point(5, 200))),
     ];
     for (name, damage) in bad {
         let mut found = smallest.clone();
@@ -603,15 +619,9 @@ fn only_found_slots_that_fit_the_rules_are_kept() {
         sanitized.sanitize();
         assert_eq!(sanitized.swaps.found_slots, None, "{name}");
     }
-    // A mark is optional, and the edge pixels are inside.
-    smallest.open_mark = None;
-    let mut s = Settings::default();
-    s.swaps.found_slots = Some(smallest);
-    s.sanitize();
-    assert!(s.swaps.found_slots.is_some());
+    // The edge pixels are inside.
     let mut edge = largest;
     edge.points = vec![point(0, 0), point(16_383, 16_383)];
-    edge.open_mark = None;
     let mut s = Settings::default();
     s.swaps.found_slots = Some(edge.clone());
     s.sanitize();

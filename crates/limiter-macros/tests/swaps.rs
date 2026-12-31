@@ -379,54 +379,68 @@ fn with_menu(profile: SwapProfile, change: impl Fn(&mut World), until: u64) -> (
     (m, world)
 }
 
-/// The game is slow: it opens the inventory, but misses the first loadout keys.
+/// The game is slow: it opens the page late, or misses the first loadout key. A
+/// second press closes a page that is open or about to open.
 #[test]
-fn the_loadout_key_is_pressed_until_the_page_is_open() {
-    for deaf in 0..5 {
-        for page_delay in [0, 120, 300] {
-            let change = |world: &mut World| {
-                world.menu.deaf = deaf;
-                world.menu.page_delay = page_delay;
-            };
-            let (m, world) = with_menu(all_ports(), change, 20_000);
-            let name = format!("{deaf} missed, page after {page_delay} ms");
-            let status = m.status();
-            assert_eq!(
-                status.state,
-                RunState::Ended(EndReason::Completed),
-                "{name}"
-            );
-            let presses = world.times(|a| *a == Action::Press(LEFT));
-            // One too many would close it again.
-            assert_eq!(presses.len(), deaf + 1, "{name}");
-            assert!(presses.windows(2).all(|p| p[1] - p[0] >= 450), "{name}");
-            let first = world.times(|a| matches!(a, Action::MoveMouse(_)))[0];
-            let last = presses[deaf];
-            // As soon as it is seen, but not before the usual wait is over.
-            let open = (last + page_delay).max(last + 70 + 150);
-            assert!(
-                (open..=open + 80).contains(&first),
-                "{name}: {first}, {open}"
-            );
-            world.assert_clean(&m);
+fn a_slow_page_and_a_missed_key_both_work() {
+    for deaf in 0..=1 {
+        for page_delay in [0, 120, 300, 500, 600, 700, 800, 900, 1000] {
+            // The inventory is seen at once, late, or not at all.
+            for opens in [Some(0), Some(400), Some(99_999)] {
+                let change = |world: &mut World| {
+                    world.menu.deaf = deaf;
+                    world.menu.page_delay = page_delay;
+                    world.inventory_opens = opens;
+                };
+                let (m, world) = with_menu(all_ports(), change, 20_000);
+                let name = format!("{deaf} missed, page after {page_delay} ms, {opens:?}");
+                let status = m.status();
+                assert_eq!(
+                    status.state,
+                    RunState::Ended(EndReason::Completed),
+                    "{name}: {}",
+                    status.text
+                );
+                let presses = world.times(|a| *a == Action::Press(LEFT));
+                // One too many would close it again.
+                assert_eq!(presses.len(), deaf + 1, "{name}");
+                let clicks = world.times(|a| matches!(a, Action::MoveMouse(_)));
+                let last = presses[deaf];
+                // As soon as it is seen, but not before the usual wait is over.
+                let open = (last + page_delay).max(last + 70 + 150);
+                assert!(
+                    (open..=open + 80).contains(&clicks[0]),
+                    "{name}: {}, {open}",
+                    clicks[0]
+                );
+                world.assert_clean(&m);
+            }
         }
     }
 }
-
 #[test]
 fn a_page_that_does_not_open_is_never_clicked() {
     type Change = fn(&mut World);
-    let cases: [(Change, usize, &[&str]); 5] = [
+    let cases: [(Change, usize, &[&str]); 6] = [
         (
             |w| w.menu.deaf = 99,
             2,
-            &["The inventory opened", "pressed 7 times"],
+            &["The inventory opened", "pressed 2 times"],
         ),
-        // Nothing was seen, so there is nothing to close.
+        // It opened later than expected, which only shows at the end.
+        (
+            |w| {
+                w.menu.deaf = 99;
+                w.inventory_opens = Some(3000);
+            },
+            2,
+            &["The inventory opened"],
+        ),
+        // Nothing was seen. Another press could open it.
         (
             |w| w.menu.inventory_works = false,
             1,
-            &["inventory was not recognised"],
+            &["inventory was not recognised and may still be open"],
         ),
         (
             |w| w.menu.picture = Picture::Failed,
@@ -458,17 +472,35 @@ fn a_page_that_does_not_open_is_never_clicked() {
             assert_eq!(presses.len(), inventory, "{}", status.text);
             assert!(!world.menu.is_open(), "{}", status.text);
             let end = world.log.last().unwrap().0;
-            let limit = if quick { 4400 } else { 3100 };
+            // Two seconds more to see the inventory and 400 ms more for it to settle.
+            let limit = if quick { 5400 } else { 3600 };
             assert!(end <= limit, "{end} ms: {}", status.text);
             // The ports are free as soon as it gives up.
             if !quick {
-                assert_eq!(world.set_times(BLOCK_3074_UL, false), [3000]);
-                assert_eq!(world.set_times(BLOCK_3074_DL, false), [3000]);
+                let free = world.set_times(BLOCK_3074_UL, false);
+                assert!((2870..=3470).contains(&free[0]), "{free:?}");
+                assert_eq!(world.set_times(BLOCK_3074_DL, false), free);
             }
             world.assert_clean(&m);
         }
-        stop_everywhere(3200, 37, |until| with_menu(all_ports(), change, until));
+        stop_everywhere(3600, 37, |until| with_menu(all_ports(), change, until));
     }
+}
+
+/// The page opened while the answer to the newest picture was still on its way.
+#[test]
+fn the_key_is_not_pressed_again_while_a_picture_is_awaited() {
+    let mut world = World::new();
+    world.menu.page_delay = 1200;
+    let mut m = SwapMacro::new(all_ports());
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.run_to(&mut m, 1200);
+    world.menu.picture = Picture::Never;
+    world.run_to(&mut m, 2500);
+    assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [170]);
+    world.cancel(&mut m);
+    world.assert_clean(&m);
 }
 
 /// Without a point by hand, it clicks what it found and offers it to be saved.
@@ -542,6 +574,7 @@ fn a_loadout_that_is_not_there_is_not_guessed() {
     assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
     assert_eq!(world.clicked()[..3], [2, 3, 2]);
 }
+
 #[test]
 fn inventory_points_and_colours_match_the_original() {
     let points = SampleArea::inventory_points(1920, 1080);

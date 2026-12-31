@@ -238,7 +238,6 @@ fn demo_slots() -> FoundSlots {
                 y: 340 + n / 2 * 96,
             })
             .collect(),
-        open_mark: None,
     }
 }
 

@@ -640,6 +640,7 @@ pub struct Guns {
     pub icons: Option<[GunIcon; 3]>,
     area: Option<ImageArea>,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Picture {
     Good,
@@ -775,6 +776,7 @@ impl Guns {
         }
         seen
     }
+
     fn draw(&self, part: ImageArea) -> ScreenImage {
         let mut area = part.area(GAME).unwrap();
         if self.icons.is_none() {

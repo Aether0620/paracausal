@@ -7,7 +7,7 @@ Everything runs on your PC: no sign-in, no uploads, no automatic updates. The ap
 - Six small pictures of the guns that 75 Damage uses, once, without a key. See [Gun pictures](#gun-pictures).
 - Only if you enter your own Bungie API key: your activity, fireteam and recent runs (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
-> **Not yet tested in the game.** The automated tests pass, but no block or macro has been confirmed with Destiny running. See [STATUS.txt](STATUS.txt).
+> **Not yet tested in the game.** The automated tests pass, but no block has been confirmed with Destiny running, and of the macros only the sequence of 75 Damage. See [STATUS.txt](STATUS.txt).
 
 > **Your account is at risk.** Changing game traffic can get an account banned. Use it at your own risk.
 
@@ -36,7 +36,7 @@ Keybinds only work while Destiny is in front, unless you turn on Background bind
 
 ## Loadout positions
 
-Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear within about 3 seconds, nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed.
+Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear within 3 to 4 seconds (up to about 5.5 for QuickSwap), nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed. If Limiter did not recognise the inventory, it leaves it alone, and the message says that it may still be open.
 
 If a swap says that it did not find them, go to **Swaps > Advanced** and click **Test detection** with a character loaded in Destiny. It opens the loadout page, shows how many slots, columns and rows it found, and never clicks. On the same page you can capture click points by hand with **Edit** or **Capture all**, for each profile. They are only used if the detection fails.
 
@@ -54,7 +54,7 @@ QuickSwap always uses fixed times. The result of the last swap stays at the top 
 
 You can start it with any gun equipped, as long as Duality and Lorentz Driver are both in the energy slot or its inventory. It equips Duality first.
 
-- Before it clicks a gun it waits up to 2 seconds for you to let go of the left mouse button.
+- Before it clicks a gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. If you still hold it then, that counts as a failed try.
 - If a step fails, it releases the ports and starts again from Duality. After 5 failures in a row it stops and says which step failed last.
 - A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot.
 

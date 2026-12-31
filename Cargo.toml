@@ -2,6 +2,11 @@
 members = ["crates/*"]
 resolver = "2"
 
+# Its tests search hundreds of drawn pictures, which takes minutes without this.
+# Overflow checks and debug assertions stay on.
+[profile.dev.package.limiter-macros]
+opt-level = 3
+
 # Never set panic = "abort": limiter-net relies on unwinding to close the
 # WinDivert handle, so that normal traffic resumes after a panic.
 [profile.release]

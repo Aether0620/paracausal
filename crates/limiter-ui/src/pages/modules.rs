@@ -269,10 +269,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         );
         card.note(
             "You can start it with any gun equipped: it equips Duality first. Before it clicks a \
-             gun it waits up to 2 seconds for you to let go of the left mouse button. If a step \
-             fails, it starts again from Duality, and it stops after 5 failures in a row. A \
-             failed swap to Lorentz Driver still costs one shot, because it only shows when the \
-             inventory opens after the shot.",
+             gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. \
+             If a step fails, it starts again from Duality, and it stops after 5 failures in a \
+             row. A failed swap to Lorentz Driver still costs one shot, because it only shows \
+             when the inventory opens after the shot.",
+        );
+        card.note(
+            "To recognise the guns, Limiter gets six pictures of them from www.bungie.net the \
+             first time you look at this or start 75 Damage, and keeps them. No API key is \
+             needed or sent.",
         );
         for gun in Gun::ALL {
             gun_row(card, cx, gun);

@@ -562,9 +562,6 @@ pub struct FoundSlots {
     pub height: u32,
     /// Slots 1, 2, 3 and so on.
     pub points: Vec<WindowPoint>,
-    /// No longer used. In settings of older versions.
-    #[serde(default)]
-    pub open_mark: Option<WindowPoint>,
 }
 
 impl FoundSlots {
@@ -585,7 +582,7 @@ impl FoundSlots {
     fn is_valid(&self) -> bool {
         const SIZES: std::ops::RangeInclusive<u32> = 200..=16_384;
         let inside = |at: i32, size: u32| u32::try_from(at).is_ok_and(|at| at < size);
-        let mut points = self.points.iter().chain(&self.open_mark);
+        let mut points = self.points.iter();
         self.version == Self::VERSION
             && SIZES.contains(&self.width)
             && SIZES.contains(&self.height)

@@ -2,9 +2,10 @@
 //! [`SlotFinder`].
 //!
 //! The inventory key comes first. Once the inventory is seen, or after a short
-//! wait, it looks for the page all the time, and presses the loadout key only while
-//! a picture taken since the last press shows no page. A second press could close a
-//! page that is open.
+//! wait, it presses the loadout key and looks for the page all the time. A second
+//! press could close a page that is open, or one that the game is still opening. So
+//! it only presses again if the page is not there after longer than a slow game
+//! needs, and the newest picture shows no page.
 //!
 //! [`SwapMacro`]: crate::SwapMacro
 //! [`SlotFinder`]: crate::SlotFinder
@@ -26,12 +27,16 @@ const INVENTORY_POINTS: u32 = 5;
 /// How long to look for it, unless [`MenuTiming::inventory_watch`] says otherwise.
 /// Its points are only known for some screens, so this is not an error.
 const INVENTORY_LIMIT: Duration = Duration::from_millis(600);
-/// Everything together takes no longer than this,
-const TOTAL_LIMIT: Duration = Duration::from_millis(3000);
-/// but there is at least this long after the wait for the inventory.
-const PAGE_LIMIT: Duration = Duration::from_millis(1500);
-/// From one press of the loadout key to the next.
-const PRESS_AGAIN: Duration = Duration::from_millis(450);
+/// How long to look for it once more at the end. A slow game can have opened it
+/// after the first look.
+const INVENTORY_AGAIN: Duration = Duration::from_millis(150);
+/// From one press of the loadout key to the next. A slow game can take a second to
+/// open the page, and then it has to be found.
+const PRESS_AGAIN: Duration = Duration::from_millis(1300);
+/// The key is not pressed again if there is less time than this for the page.
+const LAST_PRESS: Duration = Duration::from_millis(1000);
+/// How long to look for the page after the wait for the inventory: two presses.
+const PAGE_LIMIT: Duration = Duration::from_millis(2700);
 /// Between two pictures, counted from the request, and after one that failed.
 const LOOK_GAP: Duration = Duration::from_millis(15);
 const FAILED_GAP: Duration = Duration::from_millis(100);
@@ -54,6 +59,11 @@ enum Stage {
     },
     /// Looking for the page.
     Page,
+    /// The page did not open. Looking whether the inventory has to be closed.
+    InventoryAgain {
+        sample: u64,
+        until: Instant,
+    },
 }
 
 /// What a look for the page is waiting for.
@@ -107,7 +117,6 @@ pub(crate) struct Opening {
     stage: Stage,
     /// Fixed once the wait for the inventory is over.
     limit: Instant,
-    begun: Instant,
     inventory_seen: bool,
     waiting: Waiting,
     looks: u32,
@@ -121,7 +130,7 @@ pub(crate) struct Opening {
     fresh: bool,
     /// And there was no page on it.
     closed: bool,
-    /// At least this long after the wait for the inventory.
+    /// How long to look for the page.
     pub page_limit: Duration,
     /// The highest slot that will be clicked.
     pub highest: usize,
@@ -155,7 +164,6 @@ impl Opening {
                 until: after(now, menu.hold()),
             },
             limit: now,
-            begun: now,
             inventory_seen: false,
             waiting: Waiting::Pause(now),
             looks: 0,
@@ -208,6 +216,7 @@ impl Opening {
                 };
             }
             Stage::Page => return self.page_step(core, now),
+            Stage::InventoryAgain { until, .. } if now >= until => return Err(self.give_up()),
             _ => return Ok(false),
         }
         Ok(true)
@@ -219,7 +228,7 @@ impl Opening {
         self.waiting = Waiting::Pause(now);
         self.press_at = settled;
         self.click_at = now;
-        self.limit = after(self.begun, TOTAL_LIMIT).max(after(settled, self.page_limit));
+        self.limit = after(settled, self.page_limit);
     }
 
     fn page_step(&mut self, core: &mut Core, now: Instant) -> Result<bool, Opened> {
@@ -228,8 +237,16 @@ impl Opening {
             core.release(self.menu.loadout_key);
         } else if now >= self.limit {
             core.release(self.menu.loadout_key);
-            return Err(self.give_up());
-        } else if self.may_press() && now >= self.press_at {
+            if self.inventory_seen || self.page_seen {
+                return Err(self.give_up());
+            }
+            // Pictures that are still on their way do not matter any more.
+            self.waiting = Waiting::Pause(now);
+            self.stage = Stage::InventoryAgain {
+                sample: core.request_sample(SampleArea::Inventory),
+                until: after(now, INVENTORY_AGAIN),
+            };
+        } else if self.press_due().is_some_and(|due| now >= due) {
             core.press(self.menu.loadout_key);
             let up = after(now, self.menu.hold());
             self.key_until = Some(up);
@@ -247,22 +264,33 @@ impl Opening {
         Ok(true)
     }
 
-    fn may_press(&self) -> bool {
-        self.closed && self.key_until.is_none()
+    /// When the loadout key is pressed, unless the page is seen before. `None`
+    /// while a newer picture is on its way: the page may be on it.
+    fn press_due(&self) -> Option<Instant> {
+        let looked = matches!(self.waiting, Waiting::Pause(_));
+        let in_time = self.presses == 0 || after(self.press_at, LAST_PRESS) <= self.limit;
+        let may = self.closed && looked && in_time && self.key_until.is_none();
+        may.then_some(self.press_at)
     }
 
     /// Takes an answer. Returns whether it was one for this, or how it ended.
     pub fn see(&mut self, core: &mut Core, event: &Event, now: Instant) -> Result<bool, Opened> {
         match event {
             Event::BorderSample { id, white } if core.accept_sample(*id) => {
-                if let Stage::InventoryWatch { sample, .. } = &mut self.stage {
-                    if *sample == Some(*id) {
+                let open = *white >= INVENTORY_POINTS;
+                match &mut self.stage {
+                    Stage::InventoryWatch { sample, .. } if *sample == Some(*id) => {
                         *sample = None;
-                        if *white >= INVENTORY_POINTS {
+                        if open {
                             self.inventory_seen = true;
                             self.look_for_page(now);
                         }
                     }
+                    Stage::InventoryAgain { sample, .. } if *sample == *id => {
+                        self.inventory_seen = open;
+                        return Err(self.give_up());
+                    }
+                    _ => {}
                 }
             }
             Event::Image { id, image } if self.waiting == Waiting::Image(*id) => {
@@ -282,6 +310,7 @@ impl Opening {
             Event::ImageFailed { id } if self.waiting == Waiting::Image(*id) => {
                 core.accept_sample(*id);
                 self.best = None;
+                self.closed = false;
                 self.waiting = Waiting::Pause(after(now, FAILED_GAP));
             }
             Event::SlotsSeen { id, seen } if self.waiting == Waiting::Search(*id) => {
@@ -320,6 +349,7 @@ impl Opening {
         self.steady = Some((since, seen));
         Ok(true)
     }
+
     fn saved_grid(&self, game: Area) -> Option<Arc<Grid>> {
         // There may be more by now.
         let useful = |saved: &&FoundSlots| saved.fits(game) && saved.points.len() >= self.highest;
@@ -350,18 +380,22 @@ impl Opening {
     }
 
     fn give_up(&self) -> Opened {
+        // A key press without knowing that it is open could open it instead.
         let inventory = if self.inventory_seen {
             "The inventory opened"
         } else {
-            "The inventory was not recognised"
+            "The inventory was not recognised and may still be open"
+        };
+        let presses = match self.presses {
+            1 => "once".to_owned(),
+            n => format!("{n} times"),
         };
         let problem = if self.page_seen {
             "The loadout page opened, but its slots did not keep still.".to_owned()
         } else if let Some(best) = &self.best {
             format!(
-                "The loadout page did not open. {inventory}, and the loadout key was pressed {} \
-                 times. Best match: {best}.",
-                self.presses
+                "The loadout page did not open. {inventory}, and the loadout key was pressed \
+                 {presses}. Best match: {best}."
             )
         } else {
             format!("The loadout page was not seen: the screen could not be read. {inventory}.")
@@ -380,14 +414,15 @@ impl Opening {
                 sample_at,
                 until,
             } => Some(until.min(sample_at)),
-            Stage::InventoryWatch { until, .. } => Some(until),
+            Stage::InventoryWatch { until, .. } | Stage::InventoryAgain { until, .. } => {
+                Some(until)
+            }
             Stage::Page => {
                 let pause = match self.waiting {
                     Waiting::Pause(until) => Some(until),
                     Waiting::Image(_) | Waiting::Search(_) => None,
                 };
-                let press = self.may_press().then_some(self.press_at);
-                let others = [pause, press, self.key_until];
+                let others = [pause, self.press_due(), self.key_until];
                 others.into_iter().flatten().chain([self.limit]).min()
             }
         }

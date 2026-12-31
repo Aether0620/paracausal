@@ -69,7 +69,7 @@ fn finds_all_slots_without_touching_the_mouse() {
 #[test]
 fn a_page_that_opens_late_or_slides_is_found() {
     let late = |world: &mut World| {
-        world.menu.deaf = 6;
+        world.menu.deaf = 2;
         world.menu.page_delay = 300;
         world.menu.slides = 500;
         world.inventory_opens = Some(1800);
@@ -78,7 +78,7 @@ fn a_page_that_opens_late_or_slides_is_found() {
     let found = m.take_found().unwrap_or_else(|| panic!("{:?}", m.status()));
     let first = found.points[0].x + WINDOW.x;
     assert!(first.abs_diff(point(1).x) <= 1, "{first}");
-    assert_eq!(world.times(|a| *a == Action::Press(LEFT_KEY)).len(), 7);
+    assert_eq!(world.times(|a| *a == Action::Press(LEFT_KEY)).len(), 3);
 }
 
 #[test]
@@ -104,8 +104,17 @@ fn each_failure_names_its_step() {
         |world| world.menu.inventory_works = false,
         &["The inventory was not recognised"],
     );
-    // What was never seen is not closed.
+    // What was never seen is not closed: the key could open it.
     assert_eq!(world.times(|a| *a == Action::Press(F1)).len(), 1);
+    // Seen only at the end.
+    let late = fails(
+        |world| {
+            world.menu.deaf = 99;
+            world.inventory_opens = Some(6000);
+        },
+        &["The inventory opened"],
+    );
+    assert_eq!(late.times(|a| *a == Action::Press(F1)).len(), 2);
     fails(
         |world| world.menu.picture = Picture::Failed,
         &["the screen could not be read"],
@@ -118,6 +127,7 @@ fn escape_stops_it_and_saves_nothing() {
     assert_eq!(m.status().state, RunState::Running);
     world.tap(&mut m, ESCAPE);
     assert_eq!(m.status().state, RunState::Ended(EndReason::Cancelled));
+    assert_eq!(m.status().text, "Search cancelled.");
     assert_eq!((m.take_found(), m.failure()), (None, None));
     world.assert_clean(&m);
     // The game closes the page on Escape, so the key would open it again.
@@ -126,7 +136,53 @@ fn escape_stops_it_and_saves_nothing() {
 
 #[test]
 fn stopping_anywhere_cleans_up() {
-    stop_everywhere(1500, 17, |time| play(|_| {}, time));
+    let (_, world) = play(|_| {}, 60_000);
+    let closing = world.times(|a| *a == Action::Press(F1))[1];
+    stop_everywhere(closing - 1, 17, |time| play(|_| {}, time));
+}
+
+type Stop = fn(&mut World, &mut SlotFinder);
+const STOPS: [Stop; 3] = [
+    |world, m| world.send(m, Event::Focus(false)),
+    |world, m| world.cancel(m),
+    |world, m| world.tap(m, ESCAPE),
+];
+
+#[test]
+fn what_was_found_is_kept_if_it_stops_while_closing() {
+    for stop in STOPS {
+        for slots in [20, 0] {
+            let (_, world) = play(|world| world.menu.slots = slots, 60_000);
+            let closing = world.times(|a| *a == Action::Press(F1))[1];
+            for time in [closing, closing + 69] {
+                let (mut m, mut world) = play(|world| world.menu.slots = slots, time);
+                assert_eq!(m.status().state, RunState::Running);
+                stop(&mut world, &mut m);
+                world.assert_clean(&m);
+                let found = m.take_found().map(|found| found.points.len());
+                if slots > 0 {
+                    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+                    assert_eq!(found, Some(slots));
+                } else {
+                    assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
+                    assert!(m.failure().is_some() && found.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn it_says_that_the_inventory_may_still_be_open() {
+    // Escape closes it in the game.
+    for (stop, open) in STOPS.into_iter().zip([true, true, false]) {
+        for (time, opened) in [(100, false), (700, true)] {
+            let (mut m, mut world) = play(|world| world.menu.deaf = 99, time);
+            stop(&mut world, &mut m);
+            let text = m.status().text;
+            assert_eq!(text.contains("may still be open"), open && opened, "{text}");
+        }
+    }
 }
 
 #[test]
@@ -143,13 +199,13 @@ fn can_search_again() {
     world.cancel(&mut m);
     world.assert_clean(&m);
 }
+
 fn found() -> FoundSlots {
     FoundSlots {
         version: FoundSlots::VERSION,
         width: 1280,
         height: 720,
         points: (1..=8).map(|n| Point { x: n, y: 10 * n }).collect(),
-        open_mark: Some(Point { x: 5, y: 6 }),
     }
 }
 
@@ -185,10 +241,8 @@ fn found_points_are_for_one_window_size() {
     };
     let found = found();
     assert!(found.fits(game(0, 1280, 720)) && found.fits(game(-3000, 1280, 720)));
-    let mark = found.open_mark_in(game(-3000, 1280, 720));
-    assert_eq!(mark, Some(Point { x: -2995, y: 6 }));
     let other = game(0, 1280, 721);
-    assert!(!found.fits(other) && found.open_mark_in(other).is_none());
+    assert!(!found.fits(other));
     let none = [None; SLOT_COUNT];
     assert_eq!(
         slot_points(&none, Some(&found), Some(other)),
