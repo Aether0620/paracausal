@@ -149,7 +149,14 @@ impl Tracker {
                     let transport = std::mem::replace(&mut self.transport, Box::new(Nowhere));
                     let names = std::mem::take(&mut self.names);
                     let playing = self.playing;
+                    // Bungie asked this PC to wait, whoever it asks about.
+                    let wait = self.blocked_until.filter(|_| self.limited);
                     *self = Self::new(transport);
+                    if wait.is_some() {
+                        self.blocked_until = wait;
+                        self.limited = true;
+                        self.state.status = BungieStatus::RateLimited;
+                    }
                     self.key = key;
                     self.name = name;
                     self.playing = playing;
@@ -378,9 +385,11 @@ impl Tracker {
         let Some(key) = &self.key else {
             return Err(Failure::WrongKey);
         };
+        let asked = Instant::now();
         let (result, wait) = api::unwrap(self.transport.send(request, key));
         if !wait.is_zero() {
-            self.blocked_until = Some(now.instant + wait);
+            // From when the answer came, which can be seconds later.
+            self.blocked_until = Some(now.instant + asked.elapsed() + wait);
             self.limited = true;
         }
         if result.is_ok() {
@@ -483,7 +492,14 @@ impl Tracker {
             return;
         }
         found.sort_by_key(|run| std::cmp::Reverse((run.started, run.id)));
-        found.dedup_by_key(|run| run.id);
+        // The user can have been in a run with several characters.
+        found.dedup_by(|again, run| {
+            let same = again.id == run.id;
+            if same {
+                run.outcome.add(std::mem::take(&mut again.outcome));
+            }
+            same
+        });
         found.truncate(RUNS);
         let newest = |runs: &[PastRun]| runs.first().map(|run| run.id);
         if expects_new && newest(&found) == newest(&self.runs) {

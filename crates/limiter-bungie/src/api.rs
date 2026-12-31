@@ -288,6 +288,41 @@ pub struct Outcome {
     pub deaths: Option<u32>,
 }
 
+impl Outcome {
+    /// Adds another part of the same run: the player came back or changed the
+    /// character. What one of them does not say is taken from the other.
+    ///
+    /// A standing counts before completed or not, and victory before defeat.
+    /// Without one, the run is completed if any part is. The duration is that of
+    /// the whole activity in every part, so the longest one counts.
+    pub fn add(&mut self, other: Self) {
+        let rank = |result: &Option<String>| match result.as_deref() {
+            None => 0,
+            Some(NOT_COMPLETED) => 1,
+            Some(COMPLETED) => 2,
+            Some("Victory") => 4,
+            Some(_) => 3,
+        };
+        if rank(&other.result) > rank(&self.result) {
+            self.result = other.result;
+        }
+        self.duration = self.duration.max(other.duration);
+        self.kills = sum(self.kills, other.kills);
+        self.deaths = sum(self.deaths, other.deaths);
+    }
+}
+
+/// Unknown only if both are.
+fn sum(a: Option<u32>, b: Option<u32>) -> Option<u32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        _ => a.or(b),
+    }
+}
+
+const COMPLETED: &str = "Completed";
+const NOT_COMPLETED: &str = "Not completed";
+
 fn outcome(values: &Value) -> Outcome {
     let value = |name: &str| values[name]["basic"]["value"].as_f64();
     let count = |name: &str| value(name).map(|n| n.max(0.0) as u32);
@@ -295,7 +330,7 @@ fn outcome(values: &Value) -> Outcome {
     let standing = text(&values["standing"]["basic"]["displayValue"]);
     let result = standing.map(str::to_owned).or_else(|| {
         let done = value("completed")? == 1.0 && value("completionReason").unwrap_or(0.0) == 0.0;
-        Some(if done { "Completed" } else { "Not completed" }.to_owned())
+        Some(if done { COMPLETED } else { NOT_COMPLETED }.to_owned())
     });
     Outcome {
         duration: count("activityDurationSeconds").map(|s| Duration::from_secs(s.into())),
@@ -348,20 +383,20 @@ pub fn players(report: &Value, user: i64) -> Option<Report> {
         let card = &player["destinyUserInfo"];
         let id = int(&card["membershipId"]);
         let outcome = outcome(&entry["values"]);
-        let (kills, deaths) = (outcome.kills.unwrap_or(0), outcome.deaths.unwrap_or(0));
+        let (kills, deaths) = (outcome.kills, outcome.deaths);
+        if id == Some(user) {
+            own.add(outcome);
+        }
         if let Some(index) = id.and_then(|id| known.get(&id)) {
             let player = &mut players[*index];
-            player.kills = player.kills.saturating_add(kills);
-            player.deaths = player.deaths.saturating_add(deaths);
+            player.kills = sum(player.kills, kills);
+            player.deaths = sum(player.deaths, deaths);
             continue;
         }
         let name = [&card["bungieGlobalDisplayName"], &card["displayName"]];
         let name = name.into_iter().find_map(text);
         if let Some(id) = id {
             known.insert(id, players.len());
-        }
-        if id == Some(user) {
-            own = outcome;
         }
         players.push(RunPlayer {
             name: name.unwrap_or("Unknown player").to_owned(),
@@ -371,10 +406,8 @@ pub fn players(report: &Value, user: i64) -> Option<Report> {
         });
     }
     if let Some(index) = known.get(&user).copied() {
-        let player = players.remove(index);
-        own.kills = own.kills.map(|_| player.kills);
-        own.deaths = own.deaths.map(|_| player.deaths);
         // The user comes first.
+        let player = players.remove(index);
         players.insert(0, player);
     }
     (!players.is_empty()).then_some(Report { players, own })

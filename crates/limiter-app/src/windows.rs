@@ -1,6 +1,7 @@
 //! The real [`World`]: the WinDivert engine, Windows and files.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
@@ -198,7 +199,7 @@ fn start_screen_reader(messages: Sender<Message>) -> std::io::Result<Sender<Scre
                             window,
                         } => answers.push((owner, copy_image(id, area, window))),
                         ScreenJob::Search { owner, id, search } => {
-                            let seen = search.run();
+                            let seen = or_default(|| search.run());
                             answers.push((owner, Event::GunsSeen { id, seen }));
                         }
                     }
@@ -215,6 +216,12 @@ fn start_screen_reader(messages: Sender<Message>) -> std::io::Result<Sender<Scre
             }
         })?;
     Ok(jobs)
+}
+
+/// The work goes over everything in a picture. Should it panic, only this one
+/// answer is empty: all macros need this thread.
+fn or_default<T: Default>(work: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_default()
 }
 
 fn copy_image(id: u64, area: ImageArea, window: ScreenRect) -> Event {
@@ -696,6 +703,13 @@ mod tests {
         g: 250,
         b: 250,
     };
+
+    #[test]
+    fn a_failed_search_finds_nothing_and_goes_on() {
+        let failed: limiter_macros::GunsSeen = or_default(|| panic!("on purpose"));
+        assert_eq!(failed, limiter_macros::GunsSeen::default());
+        assert_eq!(or_default(|| 7), 7);
+    }
 
     fn request(id: u64, area: SampleArea) -> SampleRequest {
         SampleRequest {

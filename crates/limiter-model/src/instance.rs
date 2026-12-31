@@ -128,8 +128,9 @@ pub struct RunPlayer {
     pub name: String,
     /// Such as `Warlock`. May be empty.
     pub class: String,
-    pub kills: u32,
-    pub deaths: u32,
+    /// `None` if Bungie does not say.
+    pub kills: Option<u32>,
+    pub deaths: Option<u32>,
 }
 
 /// The post-game carnage report of a run.

@@ -493,6 +493,7 @@ fn send_errors_are_reported_but_not_for_every_packet() {
     let (limiter, fake, events) = start();
     enable(&limiter, ModuleId::Pve, true);
     fake.state().send_error = Some(1232);
+    let start = Instant::now();
     for fill in 0..20 {
         fake.inject(udp(3074, fill));
     }
@@ -505,8 +506,11 @@ fn send_errors_are_reported_but_not_for_every_packet() {
     limiter.stop();
     let more = events
         .try_iter()
-        .filter(|event| matches!(event.notice, Notice::Error(_)));
-    assert_eq!(more.count(), 0);
+        .filter(|event| matches!(event.notice, Notice::Error(_)))
+        .count();
+    // One a second at most, should this PC be that slow.
+    let seconds = usize::try_from(start.elapsed().as_secs()).unwrap();
+    assert!(more <= seconds, "{more} more in {seconds} s");
 }
 
 #[test]

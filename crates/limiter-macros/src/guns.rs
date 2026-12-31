@@ -311,11 +311,13 @@ fn whole(
                 add_peak(&mut peaks, Hit { score, x, y, size });
             }
         }
+        if peaks.is_empty() {
+            continue;
+        }
+        let finer = [2 * size, 2 * size - 1, 2 * size + 1].map(|size| Template::new(icon, size));
         for peak in peaks {
-            for size in [2 * size, 2 * size - 1, 2 * size + 1] {
-                let Some(template) = Template::new(icon, size) else {
-                    continue;
-                };
+            for template in finer.iter().flatten() {
+                let size = template.size;
                 let (columns, rows) = fine.positions(size);
                 let around = |at: usize| (2 * at).saturating_sub(2)..2 * at + 3;
                 for y in around(peak.y).filter(|y| *y < rows) {

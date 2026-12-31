@@ -1,20 +1,29 @@
 Limiter build status
 Last updated: 2026-12-31
 
-All items of the next version are written. The user has tried a preview with
-items 1 to 8. No block or macro has been confirmed in the game.
+Items 1 to 18 of the next version are written. Items 19 to 26 are new requests
+and not started. The user has tried two previews. No block or macro has been
+confirmed in the game.
 
-Confirmed by the user in that preview
+Confirmed by the user in preview 1
   keybinds work
   the net monitor works
   the background colour works
   the instance display mostly works
   the lookup of the activity's name works for the Shooting Range
 
+Confirmed by the user in preview 2, in general terms ("these implemented
+features work fine"). The features they were asked about:
+  starting after the Windows question for administrator rights
+  the accent colour in General > Appearance
+  the place name in the "Current instance" row
+They did not say what orbit shows. The Dark modules (items 9 to 14) were left
+off in that preview and are not confirmed.
+
 NEXT VERSION
-Every item is "to do" until it is verified. "Written" = code and tests are done,
-but nobody has seen it work in the running app. For what the user has confirmed,
-see above.
+This is the only to-do list. Every item is "to do" until it is verified.
+"Written" = code and tests are done, but nobody has confirmed it in the running
+app. "Not started" = no code yet. For what the user has confirmed, see above.
 
 Reported by the user
  1. [to do] Remove the FPS cap option (the Frame Limit module). Written.
@@ -65,12 +74,32 @@ Dark modules, built
     Stopwatch all hold it only when its direction is not blocked, as we do.
 
 After the preview
-16. [to do] Accent colour could not be found. Moved from Overlay to General >
-    Appearance, above the background colour. Written.
-17. [to do] Name of the activity in the "Current instance" row, with the server
-    in a row of its own. Written.
-18. [to do] Always start as administrator, after the normal Windows question.
-    Written. The question itself has not been seen yet.
+16. [confirmed by the user] Accent colour could not be found. Moved from Overlay
+    to General > Appearance, above the background colour.
+17. [confirmed by the user] Name of the activity in the "Current instance" row,
+    with the server in a row of its own. Still open: what orbit shows.
+18. [confirmed by the user] Always start as administrator, after the normal
+    Windows question.
+
+Requested after preview 2
+19. [to do] Home > Instance: remove the 30K speed and run timer rows. Only from
+    Home: the port speeds and timers on the overlay stay. Not started.
+20. [to do] Swaps: detect the loadout positions automatically and save them, as
+    DarkLimiter does, so that the user does not have to set coordinates for
+    each loadout. Not started.
+21. [to do] Swaps: go to the next swap when the loadout has actually applied, as
+    DarkLimiter does, instead of after a fixed time. Not started.
+22. [to do] Home: move the status items into a small, compact version on the
+    title bar. Not started.
+23. [to do] Home > Bungie: a switch between completed runs and all runs.
+    Not started.
+24. [to do] Home > Bungie: clicking a run opens a floating window with the run's
+    details, similar to https://raidhub.io/. Not started.
+25. [to do] Overlay: elements scale in size, with a lower and an upper limit, so
+    that they are never barely visible or too large. Not started.
+26. [to do] Overlay: the user can choose the colour and the background colour of
+    overlay elements, separately from the accent and background colours of the
+    app. Not started.
 
 Dropped by the user
     Damage UL Slow

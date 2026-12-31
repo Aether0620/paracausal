@@ -7,7 +7,9 @@ use limiter_bungie::{
     parse_key, parse_name, Command, Method, Now, Request, Response, Tracker, Transport,
     Unreachable, Worker,
 };
-use limiter_model::{BungieActivity, BungieState, BungieStatus, HistoryState, RunReport, Secret};
+use limiter_model::{
+    BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunReport, Secret,
+};
 use serde_json::{json, Value};
 
 const KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -282,7 +284,7 @@ fn everything_is_looked_up_once() {
         panic!("no players");
     };
     let players: Vec<_> = players.iter().map(|p| (p.name.as_str(), p.kills)).collect();
-    assert_eq!(players, [("Me", 7), ("Friend", 20)]);
+    assert_eq!(players, [("Me", Some(7)), ("Friend", Some(20))]);
 
     // From now on only the live data, every 5 seconds.
     test.wait(Duration::from_secs(60));
@@ -430,6 +432,180 @@ fn a_requested_wait_is_kept_even_on_refresh() {
     assert_eq!(test.asked().len(), 1);
     test.wait(Duration::from_secs(2));
     assert_eq!(test.state().status, BungieStatus::Ready);
+}
+
+#[test]
+fn a_requested_wait_outlives_a_new_key_or_name() {
+    for (key, name) in [(KEY.replace('0', "f"), "Me#0042"), (KEY.into(), "Other#1")] {
+        let mut test = Test::new();
+        test.wait(Duration::from_secs(1));
+        test.rule("components=204", error(200, 36, 900));
+        test.wait(Duration::from_secs(10));
+        test.unrule();
+        test.asked();
+        // Also if the key is gone in between.
+        test.account(None, name);
+        test.wait(Duration::from_secs(100));
+        test.account(Some(&key), name);
+        test.tracker.command(Command::Refresh);
+        test.wait(Duration::from_secs(700));
+        assert_eq!(test.asked().len(), 0);
+        assert_eq!(test.state().status, BungieStatus::RateLimited);
+        test.wait(Duration::from_secs(200));
+        assert_eq!(test.state().status, BungieStatus::Ready);
+    }
+
+    // Waiting for other reasons is over once the user changes something.
+    let mut test = Test::new();
+    test.rule("/Search", Err(Unreachable));
+    test.wait(Duration::from_secs(5));
+    test.unrule();
+    test.account(Some(KEY), "Other#1");
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.state().status, BungieStatus::Ready);
+}
+
+#[test]
+fn a_requested_wait_starts_when_the_answer_arrives() {
+    struct Slow(Fake);
+    const TIME: Duration = Duration::from_millis(30);
+    impl Transport for Slow {
+        fn send(&mut self, request: &Request, key: &Secret) -> Answer {
+            std::thread::sleep(TIME);
+            self.0.send(request, key)
+        }
+    }
+    let mut test = Test::new();
+    test.rule("/Search", error(200, 36, 900));
+    test.tracker = Tracker::new(Box::new(Slow(test.bungie.clone())));
+    test.tracker.command(Command::Playing(true));
+    test.account(Some(KEY), "Me#0042");
+    let due = test.step().unwrap();
+    assert!(due >= test.now + TIME + Duration::from_secs(900));
+}
+
+/// The newest run, with these entries in its report: a membership and values.
+fn reported(entries: Vec<(&str, Value)>) -> BungieRun {
+    let entry = |(id, values): (&str, Value)| {
+        json!({ "player": { "destinyUserInfo": { "membershipId": id, "displayName": id } },
+            "values": values })
+    };
+    let entries: Vec<Value> = entries.into_iter().map(entry).collect();
+    let mut test = Test::new();
+    test.rule("CarnageReport", ok(json!({ "entries": entries })));
+    test.wait(Duration::from_secs(1));
+    test.state().runs[0].clone()
+}
+
+/// Reports the user's two entries in this order and in the other one.
+fn both_ways(first: Value, second: Value) -> [BungieRun; 2] {
+    let (a, b) = (("77", first), ("77", second));
+    [reported(vec![a.clone(), b.clone()]), reported(vec![b, a])]
+}
+
+#[test]
+fn a_run_is_completed_if_any_entry_of_the_user_is() {
+    let done = |value| json!({ "completed": stat(value), "completionReason": stat(0.0) });
+    for run in both_ways(done(0.0), done(1.0)) {
+        assert_eq!(run.result.as_deref(), Some("Completed"));
+    }
+    for run in both_ways(done(0.0), done(0.0)) {
+        assert_eq!(run.result.as_deref(), Some("Not completed"));
+    }
+    // Entries without a result change nothing.
+    for run in both_ways(done(1.0), json!({})) {
+        assert_eq!(run.result.as_deref(), Some("Completed"));
+    }
+}
+
+#[test]
+fn a_standing_counts_before_completed() {
+    let standing = |text| {
+        json!({ "completed": stat(1.0),
+            "standing": { "basic": { "value": 1.0, "displayValue": text } } })
+    };
+    for other in [0.0, 1.0] {
+        for run in both_ways(json!({ "completed": stat(other) }), standing("Defeat")) {
+            assert_eq!(run.result.as_deref(), Some("Defeat"));
+        }
+    }
+    for run in both_ways(standing("Defeat"), standing("Victory")) {
+        assert_eq!(run.result.as_deref(), Some("Victory"));
+    }
+}
+
+#[test]
+fn the_duration_is_that_of_the_run_and_is_not_added_up() {
+    let lasted = |value| json!({ "activityDurationSeconds": stat(value) });
+    for (other, expected) in [
+        (lasted(1234.0), 1234),
+        (lasted(900.0), 1234),
+        (json!({}), 1234),
+    ] {
+        for run in both_ways(lasted(1234.0), other.clone()) {
+            assert_eq!(run.duration, Some(Duration::from_secs(expected)));
+        }
+    }
+}
+
+#[test]
+fn unknown_kills_and_deaths_stay_unknown() {
+    let count = |name: &str, value| json!({ name: stat(value) });
+    let players = |run: &BungieRun| {
+        let RunReport::Players(players) = &run.report else {
+            panic!("no players");
+        };
+        let of = |p: &limiter_model::RunPlayer| (p.kills, p.deaths);
+        players.iter().map(of).collect::<Vec<_>>()
+    };
+    // The user twice, and a friend about whom nothing is known.
+    let both = json!({ "kills": stat(5.0), "deaths": stat(1.0) });
+    for (first, second, expected) in [
+        (both.clone(), both.clone(), (Some(10), Some(2))),
+        (both.clone(), json!({}), (Some(5), Some(1))),
+        (json!({}), both.clone(), (Some(5), Some(1))),
+        (both, count("kills", 2.0), (Some(7), Some(1))),
+        (
+            count("deaths", 4.0),
+            count("kills", 0.0),
+            (Some(0), Some(4)),
+        ),
+    ] {
+        let run = reported(vec![("78", json!({})), ("77", first), ("77", second)]);
+        assert_eq!((run.kills, run.deaths), expected);
+        assert_eq!(players(&run), [expected, (None, None)]);
+    }
+    // Known in no entry: the history still says something about the user.
+    let run = reported(vec![("77", json!({})), ("77", json!({}))]);
+    assert_eq!(players(&run), [(None, None)]);
+    assert_eq!((run.kills, run.deaths), (Some(3), Some(1)));
+    // Another player's entries are put together in the same way.
+    let friend = |values| ("78", values);
+    let run = reported(vec![
+        friend(count("kills", 4.0)),
+        friend(count("kills", 3.0)),
+    ]);
+    assert_eq!(players(&run), [(Some(7), None)]);
+}
+
+#[test]
+fn a_run_with_two_characters_is_put_together_without_a_report() {
+    let period = "2026-12-31T06:00:00Z";
+    for (first, second) in [(0.0, 1.0), (1.0, 0.0)] {
+        let mut test = Test::new();
+        test.rule("CarnageReport", error(404, 1653, 0));
+        for (character, completed) in [("Character/11/", first), ("Character/12/", second)] {
+            let run = past(3, 600, period, completed);
+            test.rule(character, ok(json!({ "activities": [run] })));
+        }
+        test.wait(Duration::from_secs(1));
+        let [run] = &test.state().runs[..] else {
+            panic!("{:?}", test.state().runs);
+        };
+        assert_eq!(run.result.as_deref(), Some("Completed"));
+        assert_eq!((run.kills, run.deaths), (Some(6), Some(2)));
+        assert_eq!(run.duration, Some(Duration::from_secs(600)));
+    }
 }
 
 #[test]

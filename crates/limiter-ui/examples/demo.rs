@@ -231,8 +231,8 @@ fn demo_bungie() -> BungieState {
     let players = ["Guardian", "Second", "Third"].map(|name| RunPlayer {
         name: name.into(),
         class: "Warlock".into(),
-        kills: 84,
-        deaths: 2,
+        kills: Some(84),
+        deaths: Some(2),
     });
     let run = |id, name: &str, secs, result: &str| BungieRun {
         id,

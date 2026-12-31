@@ -276,10 +276,6 @@ fn run_row(card: &mut Card<'_>, run: &BungieRun, accent: Accent) -> bool {
     );
     let result = run.result.as_deref().unwrap_or("-");
     let good = ["Completed", "Victory"].contains(&result);
-    let kills = match (run.kills, run.deaths) {
-        (Some(kills), Some(deaths)) => format!("{kills} / {deaths}"),
-        _ => "-".to_owned(),
-    };
     let cells = [
         (
             258.0,
@@ -287,7 +283,7 @@ fn run_row(card: &mut Card<'_>, run: &BungieRun, accent: Accent) -> bool {
             if good { accent.main } else { SEGMENT },
         ),
         (370.0, run.duration.map_or_else(|| "-".into(), clock), VALUE),
-        (448.0, kills, VALUE),
+        (448.0, kills_and_deaths(run.kills, run.deaths), VALUE),
     ];
     for (x, cell, color) in cells {
         let at = middle + vec2(x, 0.0);
@@ -307,6 +303,15 @@ fn run_row(card: &mut Card<'_>, run: &BungieRun, accent: Accent) -> bool {
     response.on_hover_text(tip).clicked()
 }
 
+/// `7 / 5`, with `-` for what is not known.
+fn kills_and_deaths(kills: Option<u32>, deaths: Option<u32>) -> String {
+    let show = |count: Option<u32>| count.map_or_else(|| "-".to_owned(), |n| n.to_string());
+    if kills.is_none() && deaths.is_none() {
+        return show(None);
+    }
+    format!("{} / {}", show(kills), show(deaths))
+}
+
 fn player_row(card: &mut Card<'_>, player: &RunPlayer) {
     let rect = card.space(24.0);
     let painter = card.ui.painter();
@@ -319,7 +324,7 @@ fn player_row(card: &mut Card<'_>, player: &RunPlayer) {
         painter,
         middle + vec2(448.0, 0.0),
         Align2::LEFT_CENTER,
-        &format!("{} / {}", player.kills, player.deaths),
+        &kills_and_deaths(player.kills, player.deaths),
         mono(11.5),
         VALUE,
     );
@@ -372,6 +377,14 @@ mod tests {
         };
         assert_eq!(shown(100, 100, 90, offline), "Shooting Range");
         assert_eq!(shown(5, 900, 6, offline), "no name: no answer");
+    }
+
+    #[test]
+    fn unknown_kills_and_deaths_are_not_shown_as_0() {
+        assert_eq!(kills_and_deaths(Some(7), Some(0)), "7 / 0");
+        assert_eq!(kills_and_deaths(None, Some(5)), "- / 5");
+        assert_eq!(kills_and_deaths(Some(7), None), "7 / -");
+        assert_eq!(kills_and_deaths(None, None), "-");
     }
 
     #[test]

@@ -805,8 +805,8 @@ mod tests {
         let player = RunPlayer {
             name: "Friend".into(),
             class: "Titan".into(),
-            kills: 20,
-            deaths: 2,
+            kills: Some(20),
+            deaths: Some(2),
         };
         let state = BungieState {
             status: BungieStatus::Ready,

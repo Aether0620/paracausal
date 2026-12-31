@@ -195,7 +195,6 @@ pub struct Controller {
     pressed_keys: Vec<String>,
     /// A file dialog is open.
     picking: bool,
-    /// Windows is asking about administrator rights.
     scripts: Vec<ScriptInfo>,
     scripts_at: Option<Instant>,
     backups: Vec<String>,
@@ -379,6 +378,19 @@ impl Controller {
         }
     }
 
+    /// Why this macro cannot start now, if another of [`ONE_AT_A_TIME`] runs.
+    fn refusal(&self, id: MacroId) -> Option<String> {
+        let (_, name) = ONE_AT_A_TIME.iter().find(|(one, _)| *one == id)?;
+        let mut others = ONE_AT_A_TIME.iter().filter(|(other, _)| *other != id);
+        let (_, other) = others.find(|(other, _)| self.macros.running(*other))?;
+        let mut text = format!("{name} not started: {other} is running");
+        // The names start sentences here.
+        if let Some(first) = text.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        Some(text)
+    }
+
     /// Whether one of [`ONE_AT_A_TIME`] is running.
     fn input_macro_runs(&self) -> bool {
         let mut all = ONE_AT_A_TIME.iter();
@@ -486,18 +498,11 @@ impl Controller {
 
     /// Checks what a macro itself cannot know, and says why it may not start.
     fn may_start(&mut self, id: MacroId, now: Instant) -> bool {
-        let one = ONE_AT_A_TIME.iter().find(|(one, _)| *one == id);
-        if let Some((_, name)) = one {
-            let mut others = ONE_AT_A_TIME.iter().filter(|(other, _)| *other != id);
-            if let Some((_, other)) = others.find(|(other, _)| self.macros.running(*other)) {
-                let mut text = format!("{name} not started: {other} is running");
-                // The names start sentences here.
-                if let Some(first) = text.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                self.note(text, Level::Warning, now);
-                return false;
-            }
+        if let Some(text) = self.refusal(id) {
+            self.note(text, Level::Warning, now);
+            return false;
+        }
+        if ONE_AT_A_TIME.iter().any(|(one, _)| *one == id) {
             // The user wants this now, so what Quick Open still has to press is
             // called off.
             self.cancel(MacroId::QuickOpen, now);
@@ -1159,15 +1164,21 @@ impl Controller {
                 // The nearest thing to the start of a load that can be seen.
                 // First, so that Dialogue Skip knows if the load is held.
                 let skipping = self.macros.running(MacroId::Dialogue);
+                let mut refused = None;
                 for event in [Event::LoadingStarted, Event::NewInstance] {
                     self.broadcast(event, None, now);
                     // It starts by itself, but not while another macro runs.
-                    let mut one = ONE_AT_A_TIME.iter().map(|(id, _)| *id);
-                    if !skipping && one.any(|id| id != MacroId::Dialogue && self.macros.running(id))
-                    {
+                    let refusal = self.refusal(MacroId::Dialogue).filter(|_| !skipping);
+                    if let Some(text) = refusal {
+                        if self.macros.running(MacroId::Dialogue) {
+                            refused = Some(text);
+                        }
                         self.cancel(MacroId::Dialogue, now);
                     }
                     self.run_queue(now);
+                }
+                if let Some(text) = refused {
+                    self.note(text, Level::Warning, now);
                 }
                 self.dirty = true;
             }
@@ -1265,7 +1276,12 @@ impl Controller {
     }
 
     fn start_swap(&mut self, run: SwapRun, now: Instant) {
-        if self.macros.running(MacroId::Swap) || !self.may_start(MacroId::Swap, now) {
+        if self.macros.running(MacroId::Swap) {
+            let text = "Loadout swap not started: another one is running";
+            self.note(text.into(), Level::Warning, now);
+            return;
+        }
+        if !self.may_start(MacroId::Swap, now) {
             return;
         }
         let window = self.game.window;
@@ -1281,6 +1297,11 @@ impl Controller {
                 }
             },
         };
+        if profile.ports.up_3074 {
+            // Its end would let go of the upload that the swap is to hold.
+            self.cancel(MacroId::SmoothRelease, now);
+            self.run_queue(now);
+        }
         self.swap_run = Some(run);
         self.macros.swap.set_profile(profile);
         self.start(MacroId::Swap, now);

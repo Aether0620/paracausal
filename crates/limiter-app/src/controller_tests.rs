@@ -1766,6 +1766,27 @@ fn only_one_macro_that_presses_keys_runs() {
 }
 
 #[test]
+fn a_second_swap_is_refused_with_a_message() {
+    let swap = |number| KeyTarget::Swap(SwapProfileId::Numbered(number));
+    let mut test = ready();
+    test.fire(swap(0));
+    for other in [swap(1), KeyTarget::QuickSwap(0)] {
+        let before = test.snapshot().notifications.len();
+        test.fire(other);
+        assert_eq!(test.snapshot().notifications.len(), before + 1);
+        let text = "Loadout swap not started: another one is running";
+        assert_eq!(test.last_note(), text);
+        let profile = SwapProfileId::Numbered(0);
+        assert_eq!(test.snapshot().swap.map(|s| s.profile), Some(profile));
+    }
+    // Its own bind still stops it, without a message.
+    let before = test.snapshot().notifications.len();
+    test.fire(swap(0));
+    assert!(!test.running(MacroId::Swap));
+    assert_eq!(test.snapshot().notifications.len(), before);
+}
+
+#[test]
 fn dialogue_skip_does_not_start_by_itself_during_another_macro() {
     let mut settings = ready_settings();
     settings.modules.dialogue_skip.enabled = true;
@@ -1779,6 +1800,16 @@ fn dialogue_skip_does_not_start_by_itself_during_another_macro() {
     test.engine(ProviderId::Tcp30k, new());
     assert!(!test.running(MacroId::Dialogue));
     assert!(test.running(MacroId::WishWall));
+    let notes = test.snapshot().notifications.clone();
+    let text = "Dialogue Skip not started: Wish Wall is running";
+    assert_eq!(notes.iter().filter(|note| note.text == text).count(), 1);
+
+    // Nobody asked for it here.
+    let mut test = ready();
+    test.fire(bind(ModuleId::WishWall));
+    let before = test.snapshot().notifications.len();
+    test.engine(ProviderId::Tcp30k, new());
+    assert_eq!(test.snapshot().notifications.len(), before);
 }
 
 #[test]
@@ -2326,6 +2357,37 @@ fn a_smooth_release_ends_on_shutdown_and_before_a_release_shot() {
         let free = Command::Set(Switch::PveOutbound, false);
         assert_eq!(test.commands().first(), Some(&free));
     }
+}
+
+#[test]
+fn a_swap_keeps_its_upload_hold_after_a_smooth_release() {
+    let mut settings = swap_settings();
+    settings.modules.p7500.smooth_release = true;
+    let released = || {
+        let mut test = Test::new(settings.clone());
+        test.world.get().user_holds.push("MouseRight".into());
+        test.set(ModuleId::Block7500, true);
+        test.set(ModuleId::Block7500, false);
+        assert!(test.running(MacroId::SmoothRelease));
+        test
+    };
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    let mut test = released();
+    test.fire(swap);
+    test.wait(Duration::from_secs(2));
+    assert!(test.running(MacroId::Swap));
+    assert!(test.controller.is_on(ModuleId::Ul3074), "the swap holds it");
+    test.fire(swap);
+    assert!(!test.controller.is_on(ModuleId::Ul3074));
+
+    // A swap that holds nothing leaves the release alone.
+    let mut test = released();
+    test.fire(KeyTarget::QuickSwap(0));
+    assert!(test.running(MacroId::Swap));
+    test.wait(Duration::from_millis(749));
+    assert!(test.controller.is_on(ModuleId::Ul3074));
+    test.wait(Duration::from_millis(1));
+    assert!(!test.controller.is_on(ModuleId::Ul3074));
 }
 
 #[test]
