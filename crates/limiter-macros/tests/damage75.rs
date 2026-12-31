@@ -27,11 +27,32 @@ fn icon(seed: u32) -> GunIcon {
     GunIcon::new(96, 96, &rgb).unwrap()
 }
 
+/// A shape on the yellow background that exotic guns share.
+fn exotic(shape: u32) -> GunIcon {
+    let mut rgb = Vec::new();
+    for y in 0..96_u32 {
+        for x in 0..96_u32 {
+            // Slanted bars at different places and of different widths.
+            let (cx, cy) = (20 + shape * 13 % 40, 30 + shape * 29 % 40);
+            let gun = match shape % 3 {
+                0 => (y + x / 3).abs_diff(cy + 20) < 7 || x.abs_diff(cx) < 6 && y > cy,
+                1 => (y + 60).abs_diff(cy + x) < 9 || (x + y).abs_diff(120) < 5,
+                _ => (x + 40).abs_diff(cy + y) < 5 || y.abs_diff(cy) < 6 || x.abs_diff(60) < 8,
+            };
+            let light = 60 + u8::try_from(y).unwrap();
+            let gold = [light + 60, light + 30, light / 2];
+            rgb.extend(if gun { [35, 38, 45] } else { gold });
+        }
+    }
+    GunIcon::new(96, 96, &rgb).unwrap()
+}
+
 fn config() -> Damage75Config {
     static CONFIG: OnceLock<Damage75Config> = OnceLock::new();
     let config = CONFIG.get_or_init(|| Damage75Config {
-        duality: Some(icon(1)),
-        lorentz: Some(icon(2)),
+        // The first look of each is not the one on the screen.
+        duality: vec![icon(3), icon(1)],
+        lorentz: vec![icon(4), icon(2)],
         ..Damage75Config::default()
     });
     config.clone()
@@ -115,10 +136,151 @@ fn a_run_from_lorentz_driver_equips_duality_first() {
 #[test]
 fn the_real_matcher_finds_its_way() {
     let mut scene = Guns::new(true);
-    scene.icons = config().duality.zip(config().lorentz).map(Into::into);
+    scene.icons = Some([icon(1), icon(2), icon(5)]);
     let (m, world) = run(scene, 3000);
     assert_eq!(guns(&world).clicks, [475, 1285], "{:?}", m.status());
     assert_eq!(world.set_times(BLOCK_3074_UL, true).len(), 1);
+}
+
+#[test]
+fn another_exotic_gun_in_the_slot_is_swapped_for_duality_first() {
+    // All three have the same background.
+    let mut world = World::new();
+    let mut scene = Guns::third();
+    scene.icons = Some([exotic(0), exotic(1), exotic(2)]);
+    world.guns = Some(scene);
+    let mut m = Damage75::new(Damage75Config {
+        duality: vec![exotic(0)],
+        lorentz: vec![exotic(1)],
+        ..Damage75Config::default()
+    });
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.run_to(&mut m, 12_000);
+    let status = m.status();
+    assert_eq!(status.state, RunState::Running, "{}", status.text);
+    assert!(status.text.contains("shot 3"), "{}", status.text);
+    // Duality was equipped, which the slot showed, before 7500 was held again.
+    assert_eq!(world.set_times(BLOCK_7500, false)[0], 930);
+    let first_shot = world.set_times(BLOCK_3074_UL, true)[0];
+    assert!((3500..4500).contains(&first_shot), "{first_shot}");
+    // One click for Duality, then as always.
+    assert_eq!(held(&world, F1)[0], (0, 30));
+    assert!(held(&world, F1)[1].0 > guns(&world).clicks[1]);
+    world.cancel(&mut m);
+    ends_clean(m, world, EndReason::Cancelled);
+
+    // The same if Duality has to be clicked twice, or the key was missed.
+    for change in [
+        (|guns: &mut Guns| guns.deaf_clicks = 1) as fn(&mut Guns),
+        |guns| guns.deaf_presses = vec![0],
+        |guns| guns.open = true,
+    ] {
+        let mut scene = Guns::third();
+        change(&mut scene);
+        let (m, world) = run(scene, 12_000);
+        assert!(m.status().text.contains("shot"), "{}", m.status().text);
+        assert!(!m.status().text.contains("try"), "{}", m.status().text);
+        assert_eq!(guns(&world).beside[1].0, Weapon::Third);
+    }
+}
+
+#[test]
+fn it_waits_for_the_users_left_button() {
+    let hold = |m: &mut Damage75, world: &mut World, down| {
+        world.guns.as_mut().unwrap().user_holds = down;
+        world.input(m, LMB, down, ORIGIN);
+    };
+    // Held from before the click until 900 ms after it.
+    let (mut m, mut world) = run(Guns::new(false), 300);
+    hold(&mut m, &mut world, true);
+    world.run_to(&mut m, 1400);
+    assert!(guns(&world).clicks.is_empty());
+    hold(&mut m, &mut world, false);
+    world.run_to(&mut m, 5000);
+    assert_eq!(guns(&world).clicks[0], 1435);
+    assert!(!m.status().text.contains("try"));
+
+    // Held for good.
+    let (mut m, mut world) = run(Guns::new(false), 300);
+    hold(&mut m, &mut world, true);
+    world.run_to(&mut m, 3000);
+    let text = m.status().text;
+    assert!(
+        text.contains("try 2 of 5") && text.contains("left mouse button"),
+        "{text}"
+    );
+    world.run_to(&mut m, 30_000);
+    assert!(guns(&world).clicks.is_empty());
+    assert!(m.status().text.contains("5 failures in a row"));
+    ends_clean(m, world, EndReason::TimedOut);
+}
+
+#[test]
+fn a_lost_swap_starts_again_from_duality() {
+    // The click on Lorentz Driver is lost in the third round, 4 rounds in a row,
+    // and always.
+    for (lost, shots, ends) in [
+        (vec![4], 0, false),
+        ((0..4).collect(), 0, false),
+        ((0..99).collect::<Vec<_>>(), 5, true),
+    ] {
+        let mut scene = Guns::new(false);
+        let count = lost.len();
+        scene.lost_clicks = lost;
+        let (mut m, mut world) = run(scene, 40_000);
+        let status = m.status();
+        if ends {
+            assert_eq!(world.set_times(BLOCK_3074_UL, true).len(), shots);
+            assert!(
+                status.text.contains("5 failures in a row"),
+                "{}",
+                status.text
+            );
+            assert!(
+                status.text.contains("Lorentz Driver was not equipped"),
+                "{}",
+                status.text
+            );
+        } else {
+            assert_eq!(status.state, RunState::Running, "{count}: {}", status.text);
+            let tries = |a: &Action| matches!(a, Action::Status(text) if text.contains("try"));
+            assert_eq!(world.times(tries).len(), count);
+            world.cancel(&mut m);
+        }
+        // Both ports are free at each new try, and nothing is pressed.
+        let mut free = std::collections::BTreeSet::new();
+        for (_, action) in &world.log {
+            match action {
+                Action::SetModule { module, on: true } if matches!(module, Module::Block(..)) => {
+                    free.insert(*module);
+                }
+                Action::SetModule { module, on: false } => {
+                    free.remove(module);
+                }
+                Action::Status(text) if text.contains("try") => assert!(free.is_empty()),
+                _ => {}
+            }
+        }
+        let reason = if ends {
+            EndReason::TimedOut
+        } else {
+            EndReason::Cancelled
+        };
+        ends_clean(m, world, reason);
+    }
+}
+
+#[test]
+fn a_success_resets_the_count() {
+    // Every other round fails, far more than five times.
+    let mut scene = Guns::new(false);
+    // A failed round has one click, the next one as well, and later ones two.
+    scene.lost_clicks = (0..20).map(|round| round * 3).collect();
+    let (m, world) = run(scene, 90_000);
+    assert_eq!(m.status().state, RunState::Running, "{}", m.status().text);
+    let tries = |a: &Action| matches!(a, Action::Status(text) if text.contains("try"));
+    assert!(world.times(tries).len() > 6);
 }
 
 /// Stops it, and checks what has to be true after every end.
@@ -168,6 +330,45 @@ fn stopping_anywhere_cleans_up() {
             assert_eq!(world.presses().len(), before, "pressed at {time}");
             assert!(world.held.is_empty());
             ends_clean(m, world, EndReason::FocusLost);
+        }
+    }
+}
+
+#[test]
+fn stopping_between_tries_cleans_up() {
+    let lost = |guns: &mut Guns| guns.lost_clicks = (0..99).collect();
+    let held = |guns: &mut Guns| guns.user_holds = true;
+    let closed = |guns: &mut Guns| guns.deaf_presses = vec![0, 1];
+    for change in [lost as fn(&mut Guns), held, closed] {
+        for third in [false, true] {
+            for time in (0..9000).step_by(30) {
+                for lose_focus in [false, true] {
+                    let mut scene = if third {
+                        Guns::third()
+                    } else {
+                        Guns::new(false)
+                    };
+                    change(&mut scene);
+                    let holds = scene.user_holds;
+                    let (mut m, mut world) = ready(scene);
+                    world.start(&mut m);
+                    if holds {
+                        world.input(&mut m, LMB, true, ORIGIN);
+                    }
+                    world.run_to(&mut m, time);
+                    let reason = if lose_focus {
+                        world.send(&mut m, Event::Focus(false));
+                        EndReason::FocusLost
+                    } else {
+                        world.cancel(&mut m);
+                        EndReason::Cancelled
+                    };
+                    assert_eq!(m.status().state, RunState::Ended(reason), "at {time}");
+                    assert!(!world.is_on(BLOCK_7500));
+                    world.run_to(&mut m, time + 10_000);
+                    world.assert_clean(&m);
+                }
+            }
         }
     }
 }
@@ -226,10 +427,11 @@ fn uploads_the_user_blocked_stay_blocked() {
 fn no_gun_in_the_slot_ends_it() {
     let mut scene = Guns::new(false);
     scene.hide_slot = true;
-    let (m, world) = run(scene, 10_000);
+    let (m, world) = run(scene, 30_000);
     assert!(m.status().text.contains("energy slot"));
-    // The second press may have closed it, so there is no third.
-    assert_eq!(held(&world, F1), [(0, 30), (1530, 1560)]);
+    // Twice for each try. The second press may have closed it, so there is no third.
+    let times: Vec<u64> = held(&world, F1).iter().map(|press| press.0).collect();
+    assert_eq!(times, (0..10).map(|n| n * 2180).collect::<Vec<_>>());
     ends_clean(m, world, EndReason::TimedOut);
 
     for (picture, text) in [
@@ -238,7 +440,7 @@ fn no_gun_in_the_slot_ends_it() {
     ] {
         let mut scene = Guns::new(false);
         scene.picture = picture;
-        let (m, world) = run(scene, 10_000);
+        let (m, world) = run(scene, 30_000);
         assert!(m.status().text.contains(text), "{}", m.status().text);
         ends_clean(m, world, EndReason::TimedOut);
     }
@@ -249,9 +451,10 @@ fn a_missed_key_press_is_repeated_once() {
     // Also the very first.
     let mut scene = Guns::new(false);
     scene.deaf_presses = vec![0];
-    let (m, world) = run(scene, 2100);
-    assert_eq!(held(&world, F1)[..2], [(0, 30), (1530, 1560)]);
-    assert_eq!(guns(&world).clicks, [1560 + 445]);
+    // Another gun may be equipped, so it looks beside the slot before that.
+    let (m, world) = run(scene, 2700);
+    assert_eq!(held(&world, F1)[..2], [(0, 30), (2180, 2210)]);
+    assert_eq!(guns(&world).clicks, [2210 + 445]);
     // A gun was seen, so it is known to be open and closed at the end.
     let (mut m, mut world) = (m, world);
     world.cancel(&mut m);
@@ -266,9 +469,20 @@ fn a_missed_key_press_is_repeated_once() {
 
     let mut scene = Guns::new(false);
     scene.deaf_presses = vec![2, 3];
-    let (m, world) = run(scene, 5611);
-    assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
-    assert_eq!(held(&world, F1).len(), 4);
+    let (m, world) = run(scene, 7140);
+    let text = m.status().text;
+    assert!(
+        text.contains("try 2 of 5") && text.contains("energy slot"),
+        "{text}"
+    );
+    assert_eq!(held(&world, F1).len(), 5);
+    // And then it works.
+    let (m, _) = {
+        let (mut m, mut world) = (m, world);
+        world.run_to(&mut m, 12_000);
+        (m, world)
+    };
+    assert!(m.status().text.contains("shot"), "{}", m.status().text);
 }
 
 #[test]
@@ -276,7 +490,14 @@ fn a_missing_second_gun_ends_it() {
     for (lorentz, name) in [(false, "Lorentz Driver"), (true, "Duality")] {
         let mut scene = Guns::new(lorentz);
         scene.hide_beside = true;
-        let (m, world) = run(scene, 3290);
+        let (mut m, mut world) = run(scene, 3290);
+        let text = m.status().text;
+        assert!(text.contains("try 2 of 5"), "{text}");
+        assert!(
+            text.contains(&format!("best match {name} with 0 %")),
+            "{text}"
+        );
+        world.run_to(&mut m, 20_000);
         assert!(m.status().text.contains(&format!("{name} not found")));
         assert!(guns(&world).clicks.is_empty());
         ends_clean(m, world, EndReason::TimedOut);
@@ -296,9 +517,11 @@ fn a_click_that_does_nothing_is_repeated_once() {
     let mut scene = Guns::new(true);
     scene.deaf_clicks = 2;
     let (m, world) = run(scene, 5000);
-    // It carries on after 3 s.
-    assert_eq!(world.set_times(BLOCK_7500, true), [0, 3500]);
-    assert_eq!(guns(&world).clicks.len(), 3);
+    // It starts again after 3 s, and Duality is equipped by the third click.
+    let tries = |a: &Action| matches!(a, Action::Status(text) if text.contains("try 2 of 5"));
+    assert_eq!(world.times(tries), [3500]);
+    assert_eq!(world.set_times(BLOCK_7500, true), [0, 4570]);
+    assert_eq!(guns(&world).clicks.len(), 4);
     assert_eq!(m.status().state, RunState::Running);
 }
 
@@ -308,8 +531,10 @@ fn a_shot_without_a_swap_is_noticed() {
     // The click on Lorentz Driver is lost.
     scene.deaf_clicks = 1;
     let (m, world) = run(scene, 6000);
-    // The slot is believed after 1 s, and the round starts from Duality.
+    // The slot is believed after 1 s, and it starts again from Duality.
     // 7500 is ticked once the mouse has rested on the slot.
+    let tries = |a: &Action| matches!(a, Action::Status(text) if text.contains("try 2 of 5"));
+    assert_eq!(world.times(tries), [3610]);
     assert_eq!(world.set_times(BLOCK_7500, true)[1], 3610 + 250);
     assert_eq!(guns(&world).clicks[1], 3610 + 250 + 10 + 150 + 35);
     assert_eq!(m.status().state, RunState::Running);
@@ -318,9 +543,9 @@ fn a_shot_without_a_swap_is_noticed() {
 #[test]
 fn it_does_not_start_without_pictures_or_the_game() {
     for (duality, lorentz, text) in [
-        (None, Some(icon(2)), "a picture of Duality."),
-        (Some(icon(1)), None, "a picture of Lorentz Driver."),
-        (None, None, "Duality and one of Lorentz Driver."),
+        (vec![], vec![icon(2)], "a picture of Duality."),
+        (vec![icon(1)], vec![], "a picture of Lorentz Driver."),
+        (vec![], vec![], "Duality and one of Lorentz Driver."),
     ] {
         let mut world = World::new();
         let mut m = Damage75::new(Damage75Config {

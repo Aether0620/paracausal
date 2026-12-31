@@ -17,9 +17,9 @@ use limiter_macros::{
 };
 use limiter_model::{
     AppError, AppEvent, AppSnapshot, BindAction, BungieState, CrashLog, DriverState, FileTarget,
-    GameState, Gun, GunPicture, KeyTarget, Level, LogCause, LogChange, MacroStatus, ModuleId,
-    ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo, Secret, Settings,
-    SlotSearch, SwapProfileId, SwapResult, SwapStatus, TimerAction, TimerId, UiCommand,
+    GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause, LogChange, MacroStatus,
+    ModuleId, ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo, Secret,
+    Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, TimerAction, TimerId, UiCommand,
 };
 use limiter_net::{NetError, NetEvent, Notice};
 use limiter_platform::hotkeys::HotkeyEvent;
@@ -33,7 +33,7 @@ use crate::instance::InstanceTracker;
 use crate::macros::Macros;
 use crate::map::{self, Control, MacroId, Work};
 use crate::traffic::Traffic;
-use crate::world::{Bests, Message, Outcome, SampleRequest, World};
+use crate::world::{Bests, GunPictures, Message, Outcome, SampleRequest, World};
 
 /// Shortest time between snapshots for the UI.
 const PUBLISH_GAP: Duration = Duration::from_millis(100);
@@ -65,7 +65,7 @@ const ONE_AT_A_TIME: [(MacroId, &str); 7] = [
     (MacroId::GroundSkate, "GroundSkate"),
     (MacroId::WishWall, "Wish Wall"),
     (MacroId::Damage75, "75 Damage"),
-    (MacroId::SlotFinder, "Find my loadouts"),
+    (MacroId::SlotFinder, "Test detection"),
 ];
 
 const NO_ADMIN: &str = "Limiter has no administrator rights, so nothing can be captured. Close \
@@ -170,6 +170,7 @@ pub struct Controller {
     swap_result: Option<SwapResult>,
     /// Destiny's keys and the pictures of guns.
     found: Found,
+    gun_icons: GunIcons,
     start_key: Option<StartKey>,
     /// Presses that were left out, since the user holds the key already.
     left_to_user: BTreeSet<(MacroId, Input)>,
@@ -233,6 +234,7 @@ impl Controller {
             swap_ran: false,
             swap_result: None,
             found: Found::default(),
+            gun_icons: GunIcons::default(),
             start_key: None,
             left_to_user: BTreeSet::new(),
             mouse_seen: None,
@@ -283,6 +285,10 @@ impl Controller {
                 Err(error) => self.error(error),
             }
         }
+        if let Some(icons) = self.world.gun_icons() {
+            self.found.icons = icons;
+            self.gun_icons = GunIcons::Ready;
+        }
         self.configure_macros();
         self.start_engine(now);
         self.world.set_bindings(map::bindings(&self.settings));
@@ -329,6 +335,7 @@ impl Controller {
                     self.dirty = true;
                 }
             }
+            Message::GunIcons(result) => self.gun_icons_loaded(result),
             Message::Problem(problem) => self.error(problem),
         }
         self.settle(now);
@@ -490,12 +497,27 @@ impl Controller {
         }
         let owner = key.owner;
         self.start_key = None;
+        if owner == MacroId::Damage75 {
+            self.tell_left_button(now);
+        }
         let actions = match owner {
             MacroId::WishWall => self.macros.wish_wall.hotkey(false, now),
             MacroId::Damage75 => self.macros.damage_75.hotkey(false, now),
             _ => return,
         };
         self.act(owner, actions);
+    }
+
+    /// Tells 75 Damage whether the user holds the left button. It only hears of
+    /// changes while it runs, so it may not know of one from before.
+    fn tell_left_button(&mut self, now: Instant) {
+        let input = Input::Mouse(limiter_macros::MouseButton::Left);
+        let event = Event::Input {
+            input,
+            down: self.user_holds(input),
+            cursor: limiter_macros::Point { x: 0, y: 0 },
+        };
+        self.tell(MacroId::Damage75, &event, now);
     }
 
     /// Whether the user holds a key or button. Input from macros does not count.
@@ -523,7 +545,7 @@ impl Controller {
         }
         let needs_game = match id {
             MacroId::WishWall => Some("Wish Wall"),
-            MacroId::SlotFinder => Some("Find my loadouts"),
+            MacroId::SlotFinder => Some("Test detection"),
             _ => None,
         };
         if let Some(name) = needs_game.filter(|_| self.macros.throttle.pauser()) {
@@ -550,6 +572,9 @@ impl Controller {
                 return false;
             }
         }
+        if id == MacroId::Damage75 && !self.has_gun_icons(now) {
+            return false;
+        }
         if matches!(id, MacroId::ReleaseShot | MacroId::Damage75) {
             // Its end must not fall into their own hold. They have to know
             // that 3074 is free again before they start.
@@ -560,6 +585,52 @@ impl Controller {
             self.configure_macros();
         }
         true
+    }
+
+    /// Whether 75 Damage knows what both guns look like. If Bungie's pictures are
+    /// missing, this asks for them.
+    fn has_gun_icons(&mut self, now: Instant) -> bool {
+        if self.gun_icons == GunIcons::Ready {
+            return true;
+        }
+        self.load_gun_icons();
+        // The user's own ones are enough.
+        let known = Gun::ALL.iter().all(|gun| self.found.guns.contains_key(gun));
+        if !known {
+            let text = "75 Damage is getting pictures of its guns. Try again in a moment";
+            self.note(text.into(), Level::Warning, now);
+        }
+        known
+    }
+
+    fn load_gun_icons(&mut self) {
+        if matches!(self.gun_icons, GunIcons::Missing | GunIcons::Failed(_)) {
+            self.gun_icons = GunIcons::Loading;
+            self.world.load_gun_icons();
+        }
+    }
+
+    fn gun_icons_loaded(&mut self, result: Outcome<GunPictures>) {
+        self.dirty = true;
+        match result {
+            Ok(icons) => {
+                // They can be used even if they cannot be kept.
+                let saved = self.world.save_gun_icons(&icons);
+                self.check(saved);
+                self.found.icons = icons;
+                self.gun_icons = GunIcons::Ready;
+                self.configure_macros();
+            }
+            Err(why) => {
+                let text = format!(
+                    "The pictures of Duality and Lorentz Driver could not be loaded: {why}. The \
+                     next start of 75 Damage tries again. You can also take your own under \
+                     Modules > 75 Damage."
+                );
+                self.gun_icons = GunIcons::Failed(text.clone());
+                self.error(text);
+            }
+        }
     }
 
     /// The user can change them in the game at any time.
@@ -604,7 +675,7 @@ impl Controller {
                 if !self.macros.running(MacroId::SlotFinder)
                     && self.may_start(MacroId::SlotFinder, now)
                 {
-                    // Its mouse movement would get into them.
+                    // Its keys would get into them.
                     if self.key_capture.is_some() || self.pixel_capture.is_some() {
                         self.cancel_captures(now);
                         self.shared.event(AppEvent::CaptureEnded);
@@ -651,6 +722,12 @@ impl Controller {
             UiCommand::OpenBackupsFolder => {
                 let result = self.world.open_backups();
                 self.check(result);
+            }
+            UiCommand::LoadGunIcons => {
+                // After a failure, only a start tries again.
+                if self.gun_icons == GunIcons::Missing {
+                    self.load_gun_icons();
+                }
             }
             UiCommand::ClearGunPicture(gun) => {
                 let result = self.world.save_gun_picture(gun, None);
@@ -1269,6 +1346,9 @@ impl Controller {
         if self.macros_stale {
             self.configure_macros();
         }
+        if id == MacroId::Damage75 {
+            self.tell_left_button(now);
+        }
         let actions = self.macros.get_mut(id).start(now);
         self.act(id, actions);
     }
@@ -1328,18 +1408,9 @@ impl Controller {
         if !self.may_start(MacroId::Swap, now) {
             return;
         }
-        let window = self.game.window;
         let profile = match run {
-            SwapRun::Profile(id) => configure::swap(&self.settings, id, window),
-            SwapRun::Quick(slot) => match configure::quick_swap(&self.settings, slot, window) {
-                Some(profile) => profile,
-                None => {
-                    let number = u32::from(slot) + 1;
-                    let text = format!("QuickSwap: loadout {number} has no click point.");
-                    self.note(text, Level::Warning, now);
-                    return;
-                }
-            },
+            SwapRun::Profile(id) => configure::swap(&self.settings, id),
+            SwapRun::Quick(slot) => configure::quick_swap(&self.settings, slot),
         };
         if profile.ports.up_3074 {
             // Its end would let go of the upload that the swap is to hold.
@@ -1354,7 +1425,7 @@ impl Controller {
 
     fn start_pixel_capture(&mut self, target: PixelTarget, now: Instant) {
         self.cancel_captures(now);
-        // It moves the mouse, and the user has just chosen another way.
+        // The user has just chosen another way.
         self.cancel(MacroId::SlotFinder, now);
         let request = match target {
             PixelTarget::Slot { slot, .. } => {
@@ -1381,10 +1452,10 @@ impl Controller {
         self.cancel(MacroId::Capture, now);
     }
 
-    /// Hands found slots to the UI, which saves them. There are none unless the
-    /// search has worked, and then the old ones stay.
+    /// Hands found slots to the UI, which saves them. If a swap or a test finds
+    /// none, the old ones stay.
     fn report_slots(&mut self) {
-        let found = self.macros.slot_finder.take_found();
+        let found = self.macros.take_found_slots();
         if let Some(found) = found.and_then(configure::save_slots) {
             self.shared.event(AppEvent::SlotsFound(found));
         }
@@ -1502,8 +1573,7 @@ impl Controller {
     }
 
     fn configure_macros(&mut self) {
-        let window = self.game.window;
-        self.macros_stale = !self.macros.configure(&self.settings, window, &self.found);
+        self.macros_stale = !self.macros.configure(&self.settings, &self.found);
     }
 
     /// Carries out everything the macros asked for, including what they ask for
@@ -1715,6 +1785,11 @@ impl Controller {
                 self.note(text.clone(), Level::Warning, now);
                 self.error(text);
             }
+            RunState::Ended(EndReason::TimedOut) if id == MacroId::Damage75 => {
+                // It says which step failed. The user may only look later.
+                self.note_for(RESULT_TIME, text.clone(), Level::Warning, now);
+                self.error(text);
+            }
             RunState::Ended(EndReason::TimedOut | EndReason::FocusLost) => {
                 self.note_for(time, text, Level::Warning, now);
             }
@@ -1753,9 +1828,6 @@ impl Controller {
         self.dirty = true;
         if before.focused != game.focused {
             self.broadcast(Event::Focus(game.focused), None, now);
-        }
-        if before.window != game.window {
-            self.configure_macros();
         }
         if game.focused && !before.focused {
             self.read_destiny_keys();
@@ -1816,9 +1888,7 @@ impl Controller {
         if moved > 0 {
             self.mouse_seen = Some(travel);
             let event = Event::MouseMoved { dx: moved, dy: 0 };
-            for id in [MacroId::WishWall, MacroId::SlotFinder] {
-                self.tell(id, &event, now);
-            }
+            self.tell(MacroId::WishWall, &event, now);
         }
     }
 
@@ -2026,6 +2096,7 @@ impl Controller {
             macros: self.macro_statuses(),
             destiny_keys: self.found.keys.clone(),
             guns: self.found.guns.clone(),
+            gun_icons: self.gun_icons.clone(),
             pressed_keys: self.pressed_keys.clone(),
             log: self.log.rows(),
             notifications: self.notes.iter().map(|(note, _)| note.clone()).collect(),

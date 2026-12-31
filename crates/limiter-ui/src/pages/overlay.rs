@@ -137,7 +137,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
 
     section(ui, accent, "Look", |card| {
         let shown = o.color.unwrap_or(app_accent);
-        let hint = color_hint(shown, o.background_color, "icons, times and what is on");
+        let hint = color_hint(shown, o.background_color, "texts, icons and times");
         own_color_row(card, "Overlay colour", hint, &mut o.color, app_accent);
         color_row(
             card,
@@ -156,9 +156,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         card.row("App icon", "top-left corner")
             .toggle(&mut o.app_icon);
         card.note(
-            "Sizes follow the resolution of the game. Until you choose an overlay colour, it is \
-             the accent colour from General > Appearance. Texts turn light or dark by \
-             themselves.",
+            "Sizes follow the resolution of the game. A colour you choose here or for a widget is \
+             used as it is, also for its texts. Until then, icons have the accent colour from \
+             General > Appearance and texts are white, or dark on a light background.",
         );
     });
 

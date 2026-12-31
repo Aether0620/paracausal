@@ -216,7 +216,7 @@ fn bungie(card: &mut Card<'_>, cx: &mut Cx<'_>) {
     let runs: Vec<&BungieRun> = bungie.shown_runs(only_completed).collect();
     let shown = runs.len();
     if let Some(run) = run_list(card, &runs, only_completed != before, cx.accent) {
-        run::toggle(cx, run);
+        run::open(card.ui.ctx(), cx, run);
     }
     match bungie.history {
         HistoryState::NotLoaded => {

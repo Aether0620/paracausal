@@ -186,11 +186,11 @@ impl Backend for FakeApp {
             }),
             UiCommand::StopSwap => self.update(|s| s.swap = None),
             UiCommand::FindSlots => {
-                self.update(|s| s.slot_search = Some(search("Checking slot 3 of 12", true)));
+                self.update(|s| s.slot_search = Some(search("Opening the loadout page", true)));
                 self.later(2000, |app| {
                     let search_now = app.0.lock().unwrap().snapshot.slot_search.clone();
                     if search_now.is_some_and(|search| search.running) {
-                        let text = "Found 12 loadout slots. 12 of them reacted to the mouse.";
+                        let text = "Found 12 loadout slots.";
                         app.update(|s| s.slot_search = Some(search(text, false)));
                         app.event(AppEvent::SlotsFound(demo_slots()));
                     }
@@ -227,7 +227,6 @@ fn search(text: &str, running: bool) -> SlotSearch {
     }
 }
 
-/// For a larger window than the one of the demo, to show the note about it.
 fn demo_slots() -> FoundSlots {
     FoundSlots {
         version: FoundSlots::VERSION,
@@ -268,6 +267,7 @@ fn demo_bungie() -> BungieState {
     let ago = |secs| std::time::SystemTime::now().checked_sub(Duration::from_secs(secs));
     let players = ["Guardian", "Second", "Third"].map(|name| RunPlayer {
         name: name.into(),
+        is_user: name == "Guardian",
         class: "Warlock".into(),
         completed: Some(name != "Third"),
         time_played: Some(Duration::from_secs(if name == "Third" {
@@ -368,6 +368,7 @@ fn first_snapshot() -> AppSnapshot {
             .into(),
             problem: None,
         }),
+        gun_icons: GunIcons::Ready,
         guns: demo_gun()
             .map(|picture| (Gun::Duality, picture))
             .into_iter()
@@ -526,7 +527,7 @@ const SHOTS: &[Shot] = &[
     ("swaps-sequence", Page::Swaps, &[], 0.0),
     ("swaps-ports", Page::Swaps, &[(243.0, 154.0)], 0.0),
     ("swaps-timing", Page::Swaps, &[(352.0, 154.0)], 0.0),
-    ("swaps-find", Page::Swaps, &[(570.0, 154.0)], 0.0),
+    ("swaps-advanced", Page::Swaps, &[(570.0, 154.0)], 0.0),
     (
         "swaps-skip",
         Page::Swaps,

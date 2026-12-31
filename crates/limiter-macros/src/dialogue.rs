@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::core::Core;
+use crate::finder::FoundSlots;
 use crate::swaps::{SwapMacro, SwapProfile};
 use crate::types::{
     after, Action, Direction, EndReason, Event, Macro, Module, Port, RunState, SampleArea,
@@ -110,6 +111,11 @@ impl DialogueSkip {
             next_sample: None,
             black_seen: 0,
         }
+    }
+
+    /// The slots that the last swap found, as [`SwapMacro::take_found`].
+    pub fn take_found(&mut self) -> Option<FoundSlots> {
+        self.swap.take_found()
     }
 
     /// Replaces the settings. Returns false and changes nothing while running.

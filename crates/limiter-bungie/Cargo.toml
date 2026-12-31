@@ -7,6 +7,7 @@ description = "Optional read-only lookups at the Bungie API for the instance dis
 
 [dependencies]
 crossbeam-channel = "0.5"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 limiter-model = { path = "../limiter-model" }
 serde_json = "1.0"
 windows = { version = "0.60", features = [

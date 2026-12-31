@@ -132,13 +132,17 @@ impl Scene {
         }
     }
 
-    /// Paints a box over it, in reference pixels.
-    fn cover(mut self, [left, top, right, bottom]: [f64; 4]) -> Self {
+    /// Paints a dark box over it, in reference pixels.
+    fn cover(self, place: [f64; 4]) -> Self {
+        self.paint(place, [18, 20, 24])
+    }
+
+    fn paint(mut self, [left, top, right, bottom]: [f64; 4], color: [u8; 3]) -> Self {
         let scale = Scale::of(self.game).unwrap();
         let ((left, top), (right, bottom)) = (scale.place(left, top), scale.place(right, bottom));
         for y in top as i32..bottom as i32 {
             for x in left as i32..right as i32 {
-                self.set(x - self.area.x, y - self.area.y, [18, 20, 24]);
+                self.set(x - self.area.x, y - self.area.y, color);
             }
         }
         self
@@ -158,7 +162,8 @@ impl Scene {
         GunSearch {
             image: Arc::new(image),
             part: self.part,
-            icons: [icon(DUALITY), icon(LORENTZ)],
+            icons: Arc::new([vec![icon(DUALITY)], vec![icon(LORENTZ)]]),
+            looks: [None, None],
             only: None,
             near: None,
             only_near: false,
@@ -378,7 +383,7 @@ fn an_icon_copied_from_the_slot_matches() {
         let own = GunIcon::new(size(slot.area.width), size(slot.area.height), &slot.rgb).unwrap();
         let guns = Scene::new(ImageArea::EnergyGuns, game).draw(DUALITY, 350.0, 899.0);
         let search = GunSearch {
-            icons: [own, icon(LORENTZ)],
+            icons: Arc::new([vec![own], vec![icon(LORENTZ)]]),
             ..guns.search()
         };
         let seen = search.run();
@@ -435,4 +440,286 @@ fn how_long_the_largest_search_takes() {
         time("one gun, not found", one(&scene, false));
         time("one gun, not found, covered as well", one(&scene, true));
     }
+}
+
+#[test]
+fn the_best_look_counts() {
+    let looks = || Arc::new([vec![icon(31), icon(DUALITY), icon(32)], vec![icon(LORENTZ)]]);
+    let slot = Scene::new(ImageArea::EnergySlot, game(1920, 1080)).draw(DUALITY, 628.0, 628.0);
+    let search = GunSearch {
+        icons: looks(),
+        ..slot.search()
+    };
+    let seen = search.run();
+    assert!(slot.is_at(seen.duality, 628.0, 628.0), "{seen:?}");
+    assert_eq!((seen.duality.look, seen.lorentz.area), (1, None));
+    // Only the look that was asked for.
+    for (look, found) in [(1, true), (2, false)] {
+        let search = GunSearch {
+            looks: [Some(look), None],
+            ..search.clone()
+        };
+        assert_eq!(search.run().duality.area.is_some(), found);
+    }
+    let none = GunSearch {
+        icons: Arc::new([Vec::new(), Vec::new()]),
+        covered: true,
+        ..search
+    };
+    assert_eq!(none.run().duality, GunSeen::default());
+}
+
+/// What the game draws over an icon: a border, a season mark, diamonds, a symbol, and
+/// another frame with the pointer when the mouse is on it.
+#[test]
+fn what_the_game_draws_over_it_does_not_matter() {
+    for (width, height) in [(1920, 1080), (2560, 1440)] {
+        for hovered in [false, true] {
+            let (x, y) = (628.0, 628.0);
+            let mut scene = Scene::new(ImageArea::EnergySlot, game(width, height));
+            scene = scene.draw(DUALITY, x, y);
+            let gold = [212, 180, 70];
+            let light = [235, 235, 235];
+            let mut boxes = vec![
+                ([0.0, 0.0, 128.0, 6.0], gold),
+                ([0.0, 122.0, 128.0, 128.0], gold),
+                ([0.0, 0.0, 6.0, 128.0], gold),
+                ([122.0, 0.0, 128.0, 128.0], gold),
+                ([6.0, 6.0, 38.0, 38.0], [20, 20, 24]),
+                ([14.0, 12.0, 30.0, 30.0], light),
+                ([84.0, 96.0, 116.0, 118.0], [70, 220, 120]),
+            ];
+            for row in 0..5 {
+                let top = 44.0 + 16.0 * f64::from(row);
+                boxes.push(([12.0, top, 24.0, top + 12.0], gold));
+            }
+            if hovered {
+                boxes.push(([-6.0, -6.0, 134.0, -4.0], light));
+                boxes.push(([-6.0, 132.0, 134.0, 134.0], light));
+                boxes.push(([-6.0, -6.0, -4.0, 134.0], light));
+                boxes.push(([132.0, -6.0, 134.0, 134.0], light));
+                boxes.push(([108.0, 80.0, 140.0, 112.0], light));
+            }
+            for ([left, top, right, bottom], color) in boxes {
+                scene = scene.paint([x + left, y + top, x + right, y + bottom], color);
+            }
+            let seen = scene.run();
+            assert!(
+                scene.is_at(seen.duality, x, y),
+                "{width}, {hovered}: {seen:?}"
+            );
+            assert!(seen.duality.score > 750, "{width}, {hovered}: {seen:?}");
+            assert_eq!(seen.lorentz.area, None, "{width}, {hovered}: {seen:?}");
+        }
+    }
+}
+
+/// Reads a plain BMP file with 24 bits per pixel.
+fn read_bmp(path: &std::path::Path) -> (usize, usize, Vec<u8>) {
+    let file = std::fs::read(path).unwrap();
+    let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let number = |at: usize| usize::try_from(number(at)).unwrap();
+    assert!(&file[..2] == b"BM" && file[28] == 24);
+    let (start, width, height) = (number(10), number(18), number(22));
+    let line = (width * 3).div_ceil(4) * 4;
+    let rows = (0..height)
+        .rev()
+        .map(|y| &file[start + y * line..][..width * 3]);
+    let pixels = rows.flat_map(|row| row.as_chunks::<3>().0);
+    let rgb = pixels.flat_map(|[b, g, r]| [*r, *g, *b]).collect();
+    (width, height, rgb)
+}
+
+/// Compares the official icons with a real picture of the energy weapons, a piece of
+/// a 1920x1080 screen. `GUNS_BMP` is the folder with it, `energy-expanded.bmp`, and
+/// with the icons in `guns`, whose names begin with `duality-`, `lorentz-` or
+/// `other-`. Without it this does nothing. Never add these to the repository.
+#[test]
+fn real_guns() {
+    let Some(folder) = std::env::var_os("GUNS_BMP") else {
+        return;
+    };
+    let folder = std::path::Path::new(&folder);
+    let mut looks: BTreeMap<String, Vec<(String, GunIcon)>> = BTreeMap::new();
+    let mut files: Vec<_> = std::fs::read_dir(folder.join("guns"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let name = file.file_stem().unwrap().to_str().unwrap().to_owned();
+        let (width, height, rgb) = read_bmp(&file);
+        let gun = name.split('-').next().unwrap().to_owned();
+        if let Ok(icon) = GunIcon::new(width, height, &rgb) {
+            looks.entry(gun).or_default().push((name, icon));
+        }
+    }
+    let icons =
+        |gun: &str| -> Vec<GunIcon> { looks[gun].iter().map(|(_, icon)| icon.clone()).collect() };
+    let icons = Arc::new([icons("duality"), icons("lorentz")]);
+    let (width, height, rgb) = read_bmp(&folder.join("energy-expanded.bmp"));
+    let game = Area {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let side = |pixels: usize| i32::try_from(pixels).unwrap();
+    let area = Area {
+        // The equipped gun is at (437, 265) in it.
+        x: 471 - 437,
+        y: 471 - 265,
+        width: side(width),
+        height: side(height),
+    };
+    let image = Arc::new(ScreenImage::new(area, game, rgb).unwrap());
+    let place = |(x, y): (i32, i32)| Area {
+        x: x + area.x,
+        y: y + area.y,
+        width: 96,
+        height: 96,
+    };
+    let search = GunSearch {
+        image,
+        part: ImageArea::EnergyGuns,
+        icons,
+        looks: [None, None],
+        only: None,
+        near: None,
+        only_near: false,
+        covered: false,
+    };
+    // Everywhere.
+    let seen = search.run();
+    println!("whole picture: {seen:?}");
+    for (gun, at) in [(seen.duality, (326, 367)), (seen.lorentz, (224, 367))] {
+        let (found, real) = (gun.area.unwrap().center(), place(at).center());
+        let off = found.x.abs_diff(real.x).max(found.y.abs_diff(real.y));
+        assert!(off <= 3 && gun.score >= 850, "{gun:?} is not at {real:?}");
+    }
+    // Each place by itself, also for a gun that is partly covered.
+    let places = [
+        ("row 1, column 1", (122, 265)),
+        ("row 1, column 2", (224, 265)),
+        ("row 1, column 3", (326, 265)),
+        ("row 2, column 1", (122, 367)),
+        ("Lorentz Driver", (224, 367)),
+        ("Duality", (326, 367)),
+        ("row 3, column 1", (122, 469)),
+        ("row 3, column 2", (224, 469)),
+        ("row 3, column 3", (326, 469)),
+        ("Ergo Sum, equipped", (437, 265)),
+        ("kinetic", (437, 139)),
+        ("power", (437, 391)),
+        ("ghost", (437, 517)),
+    ];
+    for covered in [false, true] {
+        for (name, at) in places {
+            let one = GunSearch {
+                near: Some(place(at)),
+                only_near: true,
+                covered,
+                ..search.clone()
+            };
+            let seen = one.run();
+            let (duality, lorentz) = (seen.duality, seen.lorentz);
+            println!(
+                "covered {covered}, {name}: Duality {}, Lorentz Driver {}",
+                duality.score, lorentz.score
+            );
+            assert_eq!(duality.area.is_some(), name == "Duality", "{seen:?}");
+            assert_eq!(lorentz.area.is_some(), name == "Lorentz Driver", "{seen:?}");
+        }
+    }
+    // Without the two guns' own looks, every other exotic icon.
+    let others = &looks["other"];
+    let mut best = Vec::new();
+    for (name, icon) in others {
+        for at in [(326, 367), (224, 367)] {
+            let one = GunSearch {
+                icons: Arc::new([vec![icon.clone()], Vec::new()]),
+                near: Some(place(at)),
+                only_near: true,
+                ..search.clone()
+            };
+            best.push((one.run().duality.score, name, at));
+        }
+    }
+    best.sort();
+    println!("other icons at the two guns: {:?}", &best[best.len() - 4..]);
+    assert!(best.last().unwrap().0 < 600);
+    // The pointer, or a tooltip over 40 % of it.
+    for (name, at, duality) in [
+        ("Lorentz Driver", (224, 367), false),
+        ("Duality", (326, 367), true),
+    ] {
+        for [left, top, right, bottom] in [[60, 60, 90, 96], [58, 0, 96, 96], [0, 58, 96, 96]] {
+            let mut rgb = search.image.rgb().to_vec();
+            for y in at.1 + top..at.1 + bottom {
+                for x in at.0 + left..at.0 + right {
+                    let here = usize::try_from((y * area.width + x) * 3).unwrap();
+                    rgb[here..here + 3].fill(if right == 90 { 230 } else { 18 });
+                }
+            }
+            let one = GunSearch {
+                image: Arc::new(ScreenImage::new(area, game, rgb).unwrap()),
+                near: Some(place(at)),
+                only_near: true,
+                covered: true,
+                ..search.clone()
+            };
+            let seen = one.run();
+            println!("{name} without {left}, {top}: {seen:?}");
+            assert_eq!(seen.duality.area.is_some(), duality);
+            assert_eq!(seen.lorentz.area.is_some(), !duality);
+        }
+    }
+    // Any other exotic gun in the slot, also by its visible parts.
+    let mut best = Vec::new();
+    for (name, icon) in others {
+        let mut rgb = search.image.rgb().to_vec();
+        for (y, row) in (265..).zip(icon.rgb().as_chunks::<{ 96 * 3 }>().0) {
+            let from = (y * width + 437) * 3;
+            rgb[from..from + row.len()].copy_from_slice(row);
+        }
+        let one = GunSearch {
+            image: Arc::new(ScreenImage::new(area, game, rgb).unwrap()),
+            near: Some(place((437, 265))),
+            only_near: true,
+            ..search.clone()
+        };
+        let whole = one.run();
+        let parts = GunSearch {
+            covered: true,
+            ..one
+        }
+        .run();
+        for (covered, seen) in [(false, whole), (true, parts)] {
+            best.push((covered, seen.duality.score, "Duality", name));
+            best.push((covered, seen.lorentz.score, "Lorentz Driver", name));
+            let found = seen.duality.area.or(seen.lorentz.area);
+            assert_eq!(found, None, "{name}, covered {covered}: {seen:?}");
+        }
+    }
+    best.sort();
+    let whole = best.iter().filter(|b| !b.0).count();
+    println!("others in the slot: {:?}", &best[whole - 4..whole]);
+    println!("by parts: {:?}", &best[best.len() - 4..]);
+    let time = |what: &str, search: &GunSearch| {
+        let mut times: Vec<_> = (0..15)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(search.run());
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        println!("{what}: median {:?}, worst {:?}", times[7], times[14]);
+    };
+    time("both guns, all looks", &search);
+    let known = GunSearch {
+        looks: [Some(seen.duality.look), Some(seen.lorentz.look)],
+        ..search
+    };
+    time("both guns, known looks", &known);
 }

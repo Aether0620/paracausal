@@ -1168,6 +1168,7 @@ fn a_report_has_the_details_of_each_player() {
         raid.players[0],
         RunPlayer {
             name: "77".into(),
+            is_user: true,
             class: "Hunter, Warlock".into(),
             completed: Some(true),
             // Not longer than the run.
@@ -1183,6 +1184,7 @@ fn a_report_has_the_details_of_each_player() {
         }
     );
     assert_eq!(raid.players[1].time_played, Some(Duration::from_secs(400)));
+    assert!(!raid.players[1].is_user);
     assert_eq!(raid.players.len(), 2);
 
     // Only shown where it means something.

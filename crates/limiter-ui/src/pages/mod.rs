@@ -9,7 +9,7 @@ mod keybinds;
 mod log;
 mod modules;
 mod overlay;
-mod run;
+pub(crate) mod run;
 mod scripts;
 pub(crate) mod swaps;
 
@@ -110,10 +110,8 @@ pub struct UiState {
     pub look_widget: WidgetId,
     /// Module chosen under General > Badge icon.
     pub icon_module: ModuleId,
-    /// Run whose details are shown over the Home page.
-    pub open_run: Option<i64>,
-    /// The player in it with more details.
-    pub run_player: Option<usize>,
+    /// The app was told that the user looks at 75 Damage.
+    pub gun_icons_wanted: bool,
 }
 
 impl Default for UiState {
@@ -126,8 +124,7 @@ impl Default for UiState {
             log: log::State::default(),
             look_widget: WidgetId::NetMonitor,
             icon_module: ModuleId::Dl3074,
-            open_run: None,
-            run_player: None,
+            gun_icons_wanted: false,
         }
     }
 }
@@ -196,7 +193,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         Page::Scripts => standard(ui, cx, "scripts", scripts::show),
         Page::Help => standard(ui, cx, "help", help::show),
     }
-    run::show(ui, cx);
 }
 
 /// The standard scrolling column of sections.

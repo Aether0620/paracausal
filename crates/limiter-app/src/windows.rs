@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{never, unbounded, Receiver, Sender};
-use limiter_bungie::{WinHttp, Worker};
+use limiter_bungie::{load_gun_icons, WinHttp, Worker};
 use limiter_core::{Command, ProviderId, Snapshot};
 use limiter_macros::{
     Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea, ScreenImage, SlotSearch, SlotsSeen,
@@ -29,7 +29,7 @@ use limiter_platform::{dialog, screen};
 
 use crate::map::{self, MacroId};
 use crate::storage::Storage;
-use crate::world::{Bests, Message, Outcome, SampleRequest, World};
+use crate::world::{Bests, GunPictures, Message, Outcome, SampleRequest, World};
 
 /// How often to search all processes for the game.
 const SEARCH_GAP: Duration = Duration::from_secs(2);
@@ -635,6 +635,26 @@ impl World for WindowsWorld {
             let gun = gun.label();
             format!("The picture of {gun} could not be changed: {error}.")
         })
+    }
+
+    fn gun_icons(&mut self) -> Option<GunPictures> {
+        self.storage.gun_icons()
+    }
+
+    fn save_gun_icons(&mut self, icons: &GunPictures) -> Outcome {
+        let saved = self.storage.save_gun_icons(icons);
+        saved.map_err(|error| format!("The pictures of the guns could not be saved: {error}."))
+    }
+
+    fn load_gun_icons(&mut self) {
+        let load = || {
+            let result = catch_unwind(|| load_gun_icons(&mut WinHttp::new()));
+            let result = result.unwrap_or_else(|_| Err("they could not be read".into()));
+            Message::GunIcons(result)
+        };
+        in_background(&self.messages, "gun icons", load, |error| {
+            Message::GunIcons(Err(error))
+        });
     }
 
     fn bungie_key(&mut self) -> Outcome<Option<Secret>> {

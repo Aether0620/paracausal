@@ -3,7 +3,7 @@
 use crate::types::Point;
 
 /// The screen size that all fixed positions are for.
-const REFERENCE: (f64, f64) = (2560.0, 1440.0);
+pub(crate) const REFERENCE: (f64, f64) = (2560.0, 1440.0);
 
 /// A rectangle in virtual screen pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,8 +78,8 @@ pub enum ImageArea {
     /// Exactly the icon of the equipped energy weapon. No macro asks for it: it
     /// is what the app copies when the user saves a gun icon.
     EnergyIcon,
-    /// The left part of the menu, where the loadouts are, from the top of the
-    /// window to the bottom.
+    /// The part of the menu where the loadouts are, from the top of the window to
+    /// the bottom and from its left edge to well past them.
     Loadouts,
 }
 
@@ -90,9 +90,9 @@ impl ImageArea {
             ImageArea::EnergySlot => [572.0, 572.0, 812.0, 812.0],
             ImageArea::EnergyGuns => [40.0, 260.0, 900.0, 1180.0],
             ImageArea::EnergyIcon => [628.0, 628.0, 756.0, 756.0],
-            // Cut to the window. How high the slots are on a tall one is not
+            // Cut to the window. Where the slots are on a wide or tall one is not
             // known.
-            ImageArea::Loadouts => [0.0, -1e6, 760.0, 1e6],
+            ImageArea::Loadouts => [-1e6, -1e6, 1000.0, 1e6],
         }
     }
 

@@ -1,9 +1,9 @@
 //! Loadout swap profiles. This page has its own fixed layout.
 
-use eframe::egui::{pos2, vec2, Align2, Color32, Rect, Ui, Vec2};
+use eframe::egui::{vec2, Align2, Rect, Ui, Vec2};
 use limiter_model::{
-    FoundSlots, GameKey, KeyTarget, PixelPoint, PixelTarget, ScreenRect, SwapEnd, SwapOrder,
-    SwapPace, SwapProfile, SwapProfileId, UiCommand, DEFAULT_POINT_COUNT, SLOT_COUNT,
+    FoundSlots, GameKey, KeyTarget, PixelPoint, PixelTarget, SwapEnd, SwapOrder, SwapPace,
+    SwapProfile, SwapProfileId, UiCommand, SLOT_COUNT,
 };
 
 use super::{bind_field, Capture, Cx};
@@ -22,7 +22,7 @@ pub enum Tab {
     Ports,
     Timing,
     QuickSwap,
-    Find,
+    Advanced,
 }
 
 pub struct State {
@@ -52,7 +52,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             ("Ports", Tab::Ports),
             ("Timing", Tab::Timing),
             ("QuickSwap", Tab::QuickSwap),
-            ("Find loadouts", Tab::Find),
+            ("Advanced", Tab::Advanced),
         ],
         true,
         cx.accent,
@@ -66,8 +66,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         Tab::Ports => ports(ui, cx),
         Tab::Timing => timing(ui, cx),
         Tab::QuickSwap => quick_swap(ui, cx),
-        Tab::Find => {
-            find(ui, cx);
+        Tab::Advanced => {
+            advanced(ui, cx);
             loadouts(ui, cx);
         }
     }
@@ -353,7 +353,7 @@ fn quick_swap(ui: &mut Ui, cx: &mut Cx<'_>) {
         ui.painter(),
         cx.origin + vec2(92.0, 616.0),
         Align2::LEFT_CENTER,
-        "Click a loadout to switch its bind on. The click points are those of profile 1.",
+        "Click a loadout to switch its bind on. Its position is found automatically.",
         ui_font(11.0),
         HINT,
     );
@@ -373,62 +373,27 @@ fn point_text(point: Option<PixelPoint>) -> String {
     )
 }
 
-/// Where the click point of a loadout comes from. The same order as in the macro.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Source {
-    Captured,
-    Found,
-    Default,
-    /// It has nowhere to click.
-    Missing,
-}
-
-impl Source {
-    fn of(
-        index: usize,
-        captured: Option<PixelPoint>,
-        found: Option<&FoundSlots>,
-        window: Option<ScreenRect>,
-    ) -> Self {
-        // Without a window, as if it was the one they were found in.
-        let fitting = found.filter(|found| window.is_none_or(|window| found.fits(window)));
-        match fitting {
-            _ if captured.is_some() => Self::Captured,
-            Some(found) if index < found.points.len() => Self::Found,
-            None if index < DEFAULT_POINT_COUNT => Self::Default,
-            _ => Self::Missing,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Captured => "by hand",
-            Self::Found => "found",
-            Self::Default => "default",
-            Self::Missing => "none",
-        }
-    }
-}
-
-/// The search for the click points, above the loadouts.
-fn find(ui: &mut Ui, cx: &mut Cx<'_>) {
-    fixed_card(ui, cx.at(78.0, 176.0, 644.0, 268.0), "Find my loadouts");
-    let help = "Limiter looks for the loadouts on the screen and saves their click points for all \
-                profiles. Destiny must be running with a character loaded. Leave the mouse alone \
-                until it is done. It never clicks.";
+/// What a swap finds on the screen, and the points captured by hand. Nobody
+/// needs any of this unless the slots are not recognised.
+fn advanced(ui: &mut Ui, cx: &mut Cx<'_>) {
+    fixed_card(ui, cx.at(78.0, 176.0, 644.0, 268.0), "Loadout positions");
+    let help = "Every swap finds the loadouts on the screen by itself, so nothing has to be set \
+                here. Test detection opens the loadout page in Destiny once and says what was \
+                found. It never clicks.";
     let at = cx.origin + vec2(92.0, 210.0);
     text_wrapped(ui.painter(), at, 460.0, help, ui_font(11.5), HINT);
 
     let search = cx.snapshot.slot_search.as_ref();
     let running = search.is_some_and(|search| search.running);
+    let (label, command) = if running {
+        ("Stop test", UiCommand::StopFindSlots)
+    } else {
+        ("Test detection", UiCommand::FindSlots)
+    };
     let button = cx.at(576.0, 214.0, 132.0, 28.0);
-    let id = ui.scope_id().with("find slots");
-    if running {
-        if button_at(ui, id, button, "Stop search", true).clicked() {
-            cx.send(UiCommand::StopFindSlots);
-        }
-    } else if accent_button_at(ui, id, button, "Find my loadouts", cx.accent).clicked() {
-        cx.send(UiCommand::FindSlots);
+    let id = ui.scope_id().with("test detection");
+    if button_at(ui, id, button, label, true).clicked() {
+        cx.send(command);
     }
     if let Some(search) = search {
         let color = match (search.running, search.failed) {
@@ -436,53 +401,20 @@ fn find(ui: &mut Ui, cx: &mut Cx<'_>) {
             (false, true) => WARNING,
             (false, false) => VALUE,
         };
-        let at = cx.origin + vec2(92.0, 266.0);
+        let at = cx.origin + vec2(92.0, 262.0);
         text_wrapped(ui.painter(), at, 616.0, &search.text, ui_font(11.5), color);
     }
 
     let found = cx.settings.swaps.found_slots.as_ref();
-    let hint = found.map_or_else(
-        || "none yet".to_owned(),
-        |f| {
-            let (count, width, height) = (f.points.len(), f.width, f.height);
-            format!("{count} slots, for a window of {width} x {height}")
-        },
-    );
-    let elsewhere = found
-        .and_then(|found| {
-            cx.snapshot
-                .game
-                .window
-                .filter(|window| !found.fits(*window))
-        })
-        .map(|window| (window.width, window.height));
-    let any = found.is_some();
-    let rect = cx.at(78.0, 304.0, 644.0, 40.0);
-    let mut row = fixed_row(ui, cx.accent, rect, true, "Found", &hint, true);
-    if row.button_if("Clear", any).clicked() {
-        cx.settings.swaps.found_slots = None;
-    }
-    if let Some((width, height)) = elsewhere {
-        let note = format!(
-            "Destiny's window is {width} x {height} now, so these are not used. Run the search \
-             again."
-        );
-        let at = cx.origin + vec2(92.0, 356.0);
-        text(
-            ui.painter(),
-            at,
-            Align2::LEFT_CENTER,
-            &note,
-            ui_font(11.0),
-            WARNING,
-        );
-    }
+    let hint = found.map_or_else(|| "nothing yet".to_owned(), found_text);
+    let rect = cx.at(78.0, 324.0, 644.0, 40.0);
+    fixed_row(ui, cx.accent, rect, true, "Last found", &hint, true);
 
     let captured = |slot: &&mut limiter_model::LoadoutSlot| slot.point.is_some();
     let count = profile(cx).slots.iter_mut().filter(captured).count();
     let name = super::swap_profile_name(cx.state.swaps.profile);
-    let hint = format!("{count} in {name}. They are used before found ones");
-    let rect = cx.at(78.0, 372.0, 644.0, 40.0);
+    let hint = format!("{count} in {name}, only used if detection fails");
+    let rect = cx.at(78.0, 364.0, 644.0, 40.0);
     let mut row = fixed_row(ui, cx.accent, rect, true, "Captured by hand", &hint, true);
     if row.button_if("Clear all", count > 0).clicked() {
         for slot in &mut profile(cx).slots {
@@ -491,7 +423,7 @@ fn find(ui: &mut Ui, cx: &mut Cx<'_>) {
     }
     text(
         ui.painter(),
-        cx.origin + vec2(92.0, 426.0),
+        cx.origin + vec2(92.0, 424.0),
         Align2::LEFT_CENTER,
         "To clear only one, right-click its Edit button below.",
         ui_font(11.0),
@@ -499,61 +431,61 @@ fn find(ui: &mut Ui, cx: &mut Cx<'_>) {
     );
 }
 
+/// Such as `12 slots, 2 columns x 6 rows, in a window of 1920 x 1080`.
+fn found_text(found: &FoundSlots) -> String {
+    let (count, columns) = (found.points.len(), found.columns().max(1));
+    let rows = count.div_ceil(columns);
+    let (width, height) = (found.width, found.height);
+    format!("{count} slots, {columns} columns x {rows} rows, in a window of {width} x {height}")
+}
+
+/// Which loadouts to use. On the Advanced tab, also their captured points.
 fn loadouts(ui: &Ui, cx: &mut Cx<'_>) {
     let id = cx.state.swaps.profile;
+    let by_hand = cx.state.swaps.tab == Tab::Advanced;
     let card = cx.at(78.0, 456.0, 644.0, 300.0);
     let painter = ui.painter();
     painter.rect_filled(card, CARD_RADIUS, CARD);
-    header(painter, card.min + vec2(14.0, 19.5), "Loadouts", HINT);
+    let title = if by_hand { "By hand" } else { "Loadouts" };
+    header(painter, card.min + vec2(14.0, 19.5), title, HINT);
     let all = Capture::Pixel(PixelTarget::AllSlots { profile: id });
     let capturing_all = cx.state.capture == Some(all);
-    let (note, button) = if capturing_all {
-        (
+    let (note, color) = match (by_hand, capturing_all) {
+        (true, true) => (
             "Press Shift+0 in game, then click slots 1 to 20",
-            "Stop editing",
-        )
-    } else {
-        ("Capture all loadout pixels", "Start editing")
+            cx.accent.main,
+        ),
+        (true, false) => ("Only used if detection fails", HINT),
+        (false, _) => (
+            "Their positions are found automatically in every swap",
+            HINT,
+        ),
     };
-    text(
-        painter,
-        card.min + vec2(110.0, 21.5),
-        Align2::LEFT_CENTER,
-        note,
-        ui_font(11.5),
-        if capturing_all { cx.accent.main } else { HINT },
-    );
-    if !capturing_all && cx.state.swaps.tab != Tab::Find {
-        let find = cx.at(436.0, 463.0, 132.0, 28.0);
-        let id = ui.scope_id().with("find slots");
-        if button_at(ui, id, find, "Find my loadouts", true).clicked() {
-            // That tab says what it does, and has the button to stop it.
-            cx.state.swaps.tab = Tab::Find;
-            cx.send(UiCommand::FindSlots);
+    let at = card.min + vec2(110.0, 21.5);
+    text(painter, at, Align2::LEFT_CENTER, note, ui_font(11.5), color);
+    if by_hand {
+        let start = cx.at(576.0, 463.0, 132.0, 28.0);
+        let label = if capturing_all {
+            "Stop capturing"
+        } else {
+            "Capture all"
+        };
+        if button_at(ui, ui.scope_id().with("all slots"), start, label, true).clicked() {
+            cx.toggle_capture(all);
         }
     }
-    let start = cx.at(576.0, 463.0, 132.0, 28.0);
-    if button_at(ui, ui.scope_id().with("all slots"), start, button, true).clicked() {
-        cx.toggle_capture(all);
-    }
 
-    let window = cx.snapshot.game.window;
-    let mut missing = false;
     for index in 0..SLOT_COUNT {
         let (column, row) = ((index % 4) as f32, (index / 4) as f32);
         let rect = cx.at(90.0 + 155.0 * column, 502.0 + 42.0 * row, 145.0, 36.0);
-        let edit = Rect::from_center_size(rect.right_center() - vec2(31.0, 0.0), vec2(46.0, 24.0));
         // The Edit button is added later, so it wins clicks over the slot.
         let slot_response = click_area(ui, ui.scope_id().with(("slot", index)), rect, true);
         let slot = &mut profile(cx).slots[index];
         if slot_response.clicked() {
             slot.enabled = !slot.enabled;
         }
-        let on = slot.enabled;
         let point = slot.point;
-        let found = cx.settings.swaps.found_slots.as_ref();
-        let source = Source::of(index, point, found, window);
-        let (fill, dot, number, font) = if on {
+        let (fill, dot, number, font) = if slot.enabled {
             (FIELD, cx.accent.main, TEXT, mono_bold(12.0))
         } else {
             (SLOT_OFF, DOT_OFF, HINT, mono(12.0))
@@ -567,13 +499,13 @@ fn loadouts(ui: &Ui, cx: &mut Cx<'_>) {
             font,
             number,
         );
-        painter.text(
-            rect.left_center() + vec2(48.0, 0.5),
-            Align2::LEFT_CENTER,
-            source.label(),
-            ui_font(9.5),
-            HINT,
-        );
+        if !by_hand {
+            continue;
+        }
+        if point.is_some() {
+            let at = rect.left_center() + vec2(48.0, 0.5);
+            painter.text(at, Align2::LEFT_CENTER, "by hand", ui_font(9.5), HINT);
+        }
         let capture = Capture::Pixel(PixelTarget::Slot {
             profile: id,
             slot: index as u8,
@@ -583,45 +515,26 @@ fn loadouts(ui: &Ui, cx: &mut Cx<'_>) {
         } else {
             "Edit"
         };
+        let edit = Rect::from_center_size(rect.right_center() - vec2(31.0, 0.0), vec2(46.0, 24.0));
         let response = button_at(ui, ui.scope_id().with(("edit", index)), edit, label, true);
-        let tip = match source {
-            Source::Captured => format!("{}\nRight-click to clear", point_text(point)),
-            Source::Found => "Found on the screen".to_owned(),
-            Source::Default => "Uses the default point for your resolution".to_owned(),
-            Source::Missing => point_text(point),
-        };
         if response.secondary_clicked() {
             profile(cx).slots[index].point = None;
+        }
+        let mut tip = point_text(point);
+        if point.is_some() {
+            tip.push_str("\nRight-click to clear");
         }
         if response.on_hover_text(tip).clicked() {
             cx.toggle_capture(capture);
         }
-        if source == Source::Missing {
-            // This slot is used but has nowhere to click.
-            missing |= on;
-            let mark = pos2(edit.left() - 9.0, rect.center().y);
-            painter.circle_filled(mark, 2.5, if on { WARNING } else { DOT_OFF });
-        }
     }
-    let (note, color): (_, Color32) = if missing {
-        (
-            "Slots with a red dot have no click point yet. Use Edit: hover the slot in game, press F2.",
-            WARNING,
-        )
+    let note = if by_hand {
+        "Click a slot to include it. Edit: hover the slot in game, press F2."
     } else {
-        (
-            "Click a slot to include it. Without a search, 13 to 20 need Edit (hover the slot in game, press F2).",
-            HINT,
-        )
+        "Click a slot to include it."
     };
-    text(
-        painter,
-        card.min + vec2(14.0, 268.0),
-        Align2::LEFT_CENTER,
-        note,
-        ui_font(11.0),
-        color,
-    );
+    let at = card.min + vec2(14.0, 268.0);
+    text(painter, at, Align2::LEFT_CENTER, note, ui_font(11.0), HINT);
 }
 
 /// A full-width row of the Ports and Timing cards.
@@ -767,38 +680,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_click_point_is_captured_or_found_or_the_default() {
-        let window = |width| ScreenRect {
-            x: 5,
-            y: 6,
-            width,
-            height: 1080,
-        };
-        let captured = PixelPoint {
-            x: 1,
-            y: 2,
-            color: limiter_model::Rgb(0, 0, 0),
-        };
-        let found = FoundSlots {
+    fn what_was_found_is_told_as_columns_and_rows() {
+        let slots = |columns: i32, count: i32| FoundSlots {
             version: FoundSlots::VERSION,
-            width: 1920,
-            height: 1080,
-            points: vec![limiter_model::WindowPoint { x: 9, y: 9 }; 10],
+            width: 2560,
+            height: 1440,
+            points: (0..count)
+                .map(|n| limiter_model::WindowPoint {
+                    x: 100 + n % columns * 90,
+                    y: 200 + n / columns * 90,
+                })
+                .collect(),
             open_mark: None,
         };
-        let of = |index, point, window| Source::of(index, point, Some(&found), window);
-        for fitting in [Some(window(1920)), None] {
-            assert_eq!(of(0, Some(captured), fitting), Source::Captured);
-            assert_eq!(of(9, None, fitting), Source::Found);
-            // The search says there is no such slot.
-            assert_eq!(of(10, None, fitting), Source::Missing);
+        for (columns, count, expected) in [
+            (4, 20, "20 slots, 4 columns x 5 rows, "),
+            (2, 12, "12 slots, 2 columns x 6 rows, "),
+            // The last row is not full.
+            (4, 10, "10 slots, 4 columns x 3 rows, "),
+            (4, 3, "3 slots, 3 columns x 1 rows, "),
+        ] {
+            let text = found_text(&slots(columns, count));
+            assert_eq!(text, format!("{expected}in a window of 2560 x 1440"));
         }
-        let other = Some(window(2560));
-        assert_eq!(of(19, Some(captured), other), Source::Captured);
-        assert_eq!(of(9, None, other), Source::Default);
-        assert_eq!(of(12, None, other), Source::Missing);
-        assert_eq!(Source::of(11, None, None, other), Source::Default);
-        assert_eq!(Source::of(12, None, None, None), Source::Missing);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! What the UI thread and the controller thread share.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
-use limiter_model::{AppEvent, AppSnapshot, UiCommand};
+use limiter_model::{AppEvent, AppSnapshot, ScreenRect, UiCommand};
+use limiter_platform::system;
 use limiter_ui::{Backend, Waker};
 
 use crate::world::Message;
@@ -70,5 +72,19 @@ impl Backend for AppBackend {
 
     fn set_waker(&self, waker: Waker) {
         *lock(&self.shared.waker) = Some(waker);
+    }
+
+    fn screens(&self) -> Vec<ScreenRect> {
+        let screen = |s: system::Screen| ScreenRect {
+            x: s.x,
+            y: s.y,
+            width: s.width,
+            height: s.height,
+        };
+        system::screens().into_iter().map(screen).collect()
+    }
+
+    fn date(&self, time: SystemTime) -> Option<String> {
+        Some(system::local_time_of(time)?.date_and_time())
     }
 }

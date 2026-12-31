@@ -4,16 +4,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use limiter_bungie::GUN_LOOKS;
 use limiter_core::{Command, Config, ModuleOption, NearSize, ProviderId, Switch};
 use limiter_macros::{
-    slot_points, Damage75Config, DialogueConfig, DialogueTrigger, DripFlushConfig, EndOn,
-    FirstInputConfig, FoundSlots, GameKeys, GroundSkateConfig, GunIcon, Input, LoadConfig,
-    LoadoutSlot, MenuTiming, Pace, Point, ShotSyncConfig, SizeMatch, SmoothReleaseConfig,
-    SwapOrder, SwapPorts, SwapProfile, Wish, WishSpeed, WishWallConfig, SLOT_COUNT,
+    Damage75Config, DialogueConfig, DialogueTrigger, DripFlushConfig, EndOn, FirstInputConfig,
+    FoundSlots, GameKeys, GroundSkateConfig, GunIcon, Input, LoadConfig, LoadoutSlot, MenuTiming,
+    Pace, Point, ShotSyncConfig, SizeMatch, SmoothReleaseConfig, SwapOrder, SwapPorts, SwapProfile,
+    Wish, WishSpeed, WishWallConfig,
 };
 use limiter_model::{
     BindAction, Chord, DestinyKeys, FoundKey, GameKey, Gun, GunPicture, KeyTarget, OffSword, Port,
-    ScreenRect, Settings, SwapEnd, SwapPace, SwapProfileId, GUN_PICTURE_SIZE,
+    Settings, SwapEnd, SwapPace, SwapProfileId, GUN_PICTURE_SIZE,
 };
 
 use crate::map;
@@ -22,7 +23,10 @@ use crate::map;
 #[derive(Debug, Default)]
 pub struct Found {
     pub keys: Arc<DestinyKeys>,
+    /// The user's own pictures.
     pub guns: BTreeMap<Gun, GunPicture>,
+    /// Bungie's, one for each of [`GUN_LOOKS`], or none.
+    pub icons: Vec<GunPicture>,
 }
 
 /// How late Load Manipulation makes each packet. Fixed in BobLimt as well.
@@ -298,15 +302,20 @@ pub fn wish_wall(settings: &Settings, found: &Found) -> WishWallConfig {
     }
 }
 
+/// Everything a gun can look like: the user's own picture first, then Bungie's.
+fn looks(found: &Found, gun: Gun) -> Vec<GunIcon> {
+    let icons = GUN_LOOKS.iter().zip(&found.icons);
+    let icons = icons.filter(|(look, _)| look.gun == gun).map(|(_, i)| i);
+    let all = found.guns.get(&gun).into_iter().chain(icons);
+    all.filter_map(|picture| GunIcon::new(GUN_PICTURE_SIZE, GUN_PICTURE_SIZE, picture.rgb()).ok())
+        .collect()
+}
+
 pub fn damage_75(settings: &Settings, found: &Found) -> Damage75Config {
-    let icon = |gun| {
-        let picture: &GunPicture = found.guns.get(&gun)?;
-        GunIcon::new(GUN_PICTURE_SIZE, GUN_PICTURE_SIZE, picture.rgb()).ok()
-    };
     Damage75Config {
         inventory: inventory_key(settings),
-        duality: icon(Gun::Duality),
-        lorentz: icon(Gun::Lorentz),
+        duality: looks(found, Gun::Duality),
+        lorentz: looks(found, Gun::Lorentz),
     }
 }
 
@@ -353,7 +362,7 @@ pub fn menu(settings: &Settings) -> MenuTiming {
     }
 }
 
-/// The slots that were found on the screen, for the macros.
+/// Where the slots were the last time, for the macros.
 fn found_slots(settings: &Settings) -> Option<FoundSlots> {
     let found = settings.swaps.found_slots.as_ref()?;
     let point = |p: &limiter_model::WindowPoint| Point { x: p.x, y: p.y };
@@ -378,25 +387,7 @@ pub fn save_slots(found: FoundSlots) -> Option<limiter_model::FoundSlots> {
     })
 }
 
-/// Where the loadout page shows that it is open, if that is known for this
-/// window.
-fn open_mark(settings: &Settings, window: Option<ScreenRect>) -> Option<Point> {
-    found_slots(settings)?.open_mark_in(map::macro_area(window?))
-}
-
-/// Click points of a profile: captured by hand, found, or the defaults.
-fn points(
-    settings: &Settings,
-    id: SwapProfileId,
-    window: Option<ScreenRect>,
-) -> [Option<Point>; SLOT_COUNT] {
-    let slots = &settings.swaps.get(id).slots;
-    let captured = std::array::from_fn(|index| slots.get(index)?.point.map(map::point));
-    let found = found_slots(settings);
-    slot_points(&captured, found.as_ref(), window.map(map::macro_area))
-}
-
-pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) -> SwapProfile {
+pub fn swap(settings: &Settings, id: SwapProfileId) -> SwapProfile {
     let p = settings.swaps.get(id);
     let mut profile = SwapProfile {
         order: match p.order {
@@ -444,16 +435,16 @@ pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) 
         menu: MenuTiming {
             inventory_settle: millis(p.menu_settle_ms),
             loadout_settle: millis(p.loadout_settle_ms),
-            open_mark: open_mark(settings, window),
             ..menu(settings)
         },
+        found: found_slots(settings),
         ..SwapProfile::default()
     };
-    let from = p.slots.iter().zip(points(settings, id, window));
-    for (slot, (setting, point)) in profile.slots.iter_mut().zip(from) {
+    for (slot, setting) in profile.slots.iter_mut().zip(&p.slots) {
         *slot = LoadoutSlot {
             enabled: setting.enabled,
-            point,
+            // Only used if the slots are not recognised.
+            point: setting.point.map(map::point),
         };
     }
     match id {
@@ -462,26 +453,57 @@ pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) 
     }
 }
 
-/// QuickSwap to one loadout (zero-based). `None` if it has no click point.
-pub fn quick_swap(
-    settings: &Settings,
-    slot: u8,
-    window: Option<ScreenRect>,
-) -> Option<SwapProfile> {
-    let points = points(settings, SwapProfileId::Numbered(0), window);
-    let point = (*points.get(usize::from(slot))?)?;
+/// QuickSwap to one loadout (zero-based).
+pub fn quick_swap(settings: &Settings, slot: u8) -> SwapProfile {
+    let slots = &settings.swaps.get(SwapProfileId::Numbered(0)).slots;
+    let captured = slots.get(usize::from(slot)).and_then(|slot| slot.point);
     let open_delay = millis(settings.swaps.quick_swap.settle_ms);
-    let mut profile = SwapProfile::quick_swap(slot + 1, point, open_delay);
+    let point = captured.map(map::point);
+    let mut profile = SwapProfile::quick_swap(slot.saturating_add(1), point, open_delay);
+    profile.found = found_slots(settings);
     profile.menu.inventory_key = inventory_key(settings);
     profile.menu.loadout_key = loadout_key(settings);
-    profile.menu.open_mark = open_mark(settings, window);
-    Some(profile)
+    profile
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use limiter_macros::SLOT_COUNT;
+
     use limiter_model::{PixelPoint, Rgb};
+
+    use super::*;
+
+    #[test]
+    fn every_look_of_a_gun_reaches_75_damage_and_the_users_own_comes_first() {
+        // Some detail, different for each number.
+        let picture = |n: usize| {
+            let size = GUN_PICTURE_SIZE * GUN_PICTURE_SIZE * 3;
+            let bytes = (0..size).map(|i| ((i / (7 + n)) * 37 % 251) as u8);
+            GunPicture::new(&bytes.collect::<Vec<_>>()).unwrap()
+        };
+        let icon = |n| GunIcon::new(GUN_PICTURE_SIZE, GUN_PICTURE_SIZE, picture(n).rgb()).unwrap();
+        let settings = Settings::default();
+        let mut found = Found::default();
+        let none = damage_75(&settings, &found);
+        assert!(none.duality.is_empty() && none.lorentz.is_empty());
+        found.icons = (0..GUN_LOOKS.len()).map(picture).collect();
+        let same = |looks: Vec<GunIcon>, expected: &[usize]| {
+            let looks: Vec<_> = looks.iter().map(|look| look.rgb().to_vec()).collect();
+            let expected: Vec<_> = expected.iter().map(|n| icon(*n).rgb().to_vec()).collect();
+            looks == expected
+        };
+        let all = damage_75(&settings, &found);
+        assert!(same(all.duality, &[0, 1, 2]));
+        assert!(same(all.lorentz, &[3, 4, 5]));
+        found.guns.insert(Gun::Lorentz, picture(9));
+        let all = damage_75(&settings, &found);
+        assert!(same(all.duality, &[0, 1, 2]));
+        assert!(same(all.lorentz, &[9, 3, 4, 5]));
+        // Without Bungie's pictures.
+        found.icons.clear();
+        assert!(same(damage_75(&settings, &found).lorentz, &[9]));
+    }
 
     #[test]
     fn zero_means_what_the_settings_say() {
@@ -503,59 +525,23 @@ mod tests {
         assert_eq!(dialogue(&settings).load_packet, None);
         assert_eq!(shot_sync(&settings).match_size, SizeMatch::Any);
         let numbered = SwapProfileId::Numbered(0);
-        assert_eq!(swap(&settings, numbered, None).ending_loadout, None);
+        assert_eq!(swap(&settings, numbered).ending_loadout, None);
     }
 
     #[test]
-    fn missing_points_use_the_default_for_the_window() {
-        let mut settings = Settings::default();
-        let captured = PixelPoint {
-            x: 7,
-            y: 8,
-            color: Rgb(0, 0, 0),
-        };
-        settings.swaps.profiles[0].slots[1].point = Some(captured);
-        let window = ScreenRect {
-            x: 100,
-            y: 50,
-            width: 1920,
-            height: 1080,
-        };
-        let id = SwapProfileId::Numbered(0);
-        let slots = swap(&settings, id, Some(window)).slots;
-        assert_eq!(slots[0].point, Some(Point { x: 240, y: 390 }));
-        assert_eq!(slots[1].point, Some(Point { x: 7, y: 8 }));
-        assert!(slots[11].point.is_some());
-        assert_eq!(slots[12].point, None);
-        assert_eq!(swap(&settings, id, None).slots[0].point, None);
-
-        assert!(quick_swap(&settings, 0, Some(window)).is_some());
-        assert!(quick_swap(&settings, 12, Some(window)).is_none());
-        assert!(quick_swap(&settings, 200, Some(window)).is_none());
-    }
-
-    #[test]
-    fn found_points_come_after_captured_ones_and_only_in_their_window() {
-        let window = |width, x| ScreenRect {
-            x,
-            y: 50,
-            width,
-            height: 1080,
-        };
+    fn only_captured_points_are_points_and_found_slots_are_passed_on() {
         let found = FoundSlots {
             version: FoundSlots::VERSION,
             width: 1920,
             height: 1080,
             points: (0..14).map(|n| Point { x: 200, y: n * 9 }).collect(),
-            open_mark: Some(Point { x: 11, y: 12 }),
+            open_mark: None,
         };
         let mut settings = Settings::default();
         settings.swaps.found_slots = save_slots(found.clone());
-        assert_eq!(found_slots(&settings), Some(found));
         assert_eq!(limiter_model::FoundSlots::VERSION, FoundSlots::VERSION);
         // As it comes back from the file.
         settings.sanitize();
-        assert!(settings.swaps.found_slots.is_some());
         for id in SwapProfileId::ALL {
             settings.swaps.get_mut(id).slots[1].point = Some(PixelPoint {
                 x: 7,
@@ -563,40 +549,27 @@ mod tests {
                 color: Rgb(0, 0, 0),
             });
         }
-        let point = |x, y| Some(Point { x, y });
+        let captured = Some(Point { x: 7, y: 8 });
         for id in SwapProfileId::ALL {
-            let profile = swap(&settings, id, Some(window(1920, 100)));
-            assert_eq!(profile.slots[0].point, point(300, 50));
-            assert_eq!(profile.slots[1].point, point(7, 8));
-            assert_eq!(profile.slots[13].point, point(300, 50 + 13 * 9));
-            // There is no such slot.
-            assert_eq!(profile.slots[14].point, None);
-            assert_eq!(profile.menu.open_mark, point(111, 62));
-
-            // Another size: the defaults, and no mark.
-            let other = swap(&settings, id, Some(window(1680, 0)));
-            assert_eq!(other.slots[1].point, point(7, 8));
-            assert_ne!(other.slots[0].point, point(200, 50));
-            assert!(other.slots[11].point.is_some());
-            assert_eq!(other.slots[13].point, None);
-            assert_eq!(other.menu.open_mark, None);
+            let profile = swap(&settings, id);
+            assert_eq!(profile.found.as_ref(), Some(&found));
+            // No defaults, and none of the found ones.
+            let points = profile.slots.iter().map(|slot| slot.point);
+            let expected = (0..SLOT_COUNT).map(|index| captured.filter(|_| index == 1));
+            assert!(points.eq(expected));
         }
-        let quick = quick_swap(&settings, 13, Some(window(1920, 0))).unwrap();
-        assert_eq!(quick.slots[13].point, point(200, 50 + 13 * 9));
-        assert_eq!(quick.menu.open_mark, point(11, 62));
-        assert!(quick_swap(&settings, 13, Some(window(1680, 0))).is_none());
+        for (slot, point) in [(1, captured), (13, None)] {
+            let quick = quick_swap(&settings, slot);
+            assert_eq!(quick.slots[usize::from(slot)].point, point);
+            assert_eq!(quick.found.as_ref(), Some(&found));
+        }
         settings.swaps.found_slots = None;
-        assert!(quick_swap(&settings, 13, Some(window(1920, 0))).is_none());
+        assert_eq!(swap(&settings, SwapProfileId::Skip).found, None);
+        assert_eq!(quick_swap(&settings, 0).found, None);
     }
 
     #[test]
     fn the_pace_is_the_chosen_one_but_quick_swap_keeps_its_own() {
-        let window = Some(ScreenRect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        });
         for (chosen, pace) in [
             (SwapPace::Sent, Pace::Sent),
             (SwapPace::Applied, Pace::Applied),
@@ -605,12 +578,9 @@ mod tests {
             let mut settings = Settings::default();
             let id = SwapProfileId::Numbered(0);
             settings.swaps.profiles[0].pace = chosen;
-            assert_eq!(swap(&settings, id, window).pace, pace);
-            assert_eq!(
-                swap(&settings, SwapProfileId::Skip, window).pace,
-                Pace::Sent
-            );
-            let quick = quick_swap(&settings, 0, window).unwrap();
+            assert_eq!(swap(&settings, id).pace, pace);
+            assert_eq!(swap(&settings, SwapProfileId::Skip).pace, Pace::Sent);
+            let quick = quick_swap(&settings, 0);
             assert_eq!(quick.pace, Pace::Fixed);
         }
     }
@@ -672,8 +642,8 @@ mod tests {
     fn the_skip_profile_never_holds_ports() {
         let mut settings = Settings::default();
         settings.swaps.skip.port_3074 = true;
-        assert!(!swap(&settings, SwapProfileId::Skip, None).ports.up_3074);
-        let numbered = swap(&settings, SwapProfileId::Numbered(0), None);
+        assert!(!swap(&settings, SwapProfileId::Skip).ports.up_3074);
+        let numbered = swap(&settings, SwapProfileId::Numbered(0));
         assert!(numbered.ports.up_3074);
     }
 }

@@ -1,5 +1,68 @@
 //! Macro and timer logic as pure state machines.
 //!
+//! # Round 5 interface
+//!
+//! Loadouts are found on the screen by themselves in every swap, and guns are
+//! recognised by a list of looks. Where this differs from round 4 below, this
+//! counts.
+//!
+//! ## What breaks
+//!
+//! Only [`Damage75Config`]: `duality` and `lorentz` are now `Vec<GunIcon>`, one
+//! entry per look (ornament). At least one each. Put a picture that the user took
+//! first. No `enum` has a new variant that the app matches on.
+//!
+//! ## Loadouts
+//!
+//! A swap, QuickSwap and Dialogue Skip now look for the loadout slots after the
+//! loadout key, and click only once they were seen, at the middle of the slots
+//! that were seen. Nobody has to capture points or search first.
+//!
+//! 1. These macros now send [`Action::RequestImage`] with [`ImageArea::Loadouts`]
+//!    and [`Action::SearchSlots`], and wait for [`Event::Image`] (or
+//!    [`Event::ImageFailed`]) and [`Event::SlotsSeen`], just like [`SlotFinder`].
+//!    They also send [`Action::RequestSample`] with [`SampleArea::Inventory`]. Send
+//!    the answers to the macro that asked. Without them a swap ends after about 3 s
+//!    without a click.
+//! 2. Set [`SwapProfile::found`] to the saved [`FoundSlots`], whatever window they
+//!    are for. They are looked at first, which is faster. It can be `None`.
+//! 3. After a swap or Dialogue Skip has ended, call [`SwapMacro::take_found`] or
+//!    [`DialogueSkip::take_found`]. If there is something, save it in place of the
+//!    old one.
+//! 4. Put only points that the user captured into [`LoadoutSlot::point`], or
+//!    `None`: no longer those from [`slot_points`], and no defaults. They are only
+//!    used if the slots cannot be told apart, but the page is open around those
+//!    points. A slot without a point is no longer an error.
+//! 5. [`SwapProfile::quick_swap`] takes a [`Point`], an `Option<Point>` or `None`.
+//! 6. [`SlotFinder`] no longer moves the mouse and needs no
+//!    [`Event::MouseMoved`]. It is a test of the same search.
+//!    [`FoundSlots::open_mark`] and [`MenuTiming::open_mark`] are not used any more.
+//!    [`MenuTiming::loadout_presses`] and [`MenuTiming::loadout_key_gap`] are only
+//!    for Quick Open.
+//! 7. If the page does not open, the swap ends with [`EndReason::TimedOut`], and
+//!    its status text says which step failed and what was seen.
+//!
+//! [`ImageArea::Loadouts`] is now larger: from the left edge of the window to 1000
+//! of 2560 reference pixels.
+//!
+//! ## 75 Damage
+//!
+//! It can start with any gun in the energy slot, and equips Duality first. A round
+//! counts once the slot shows Lorentz Driver after the shot. After a failed step it
+//! releases the ports and starts again from Duality by itself, with a new
+//! [`Action::Status`] ("try 2 of 5"). After 5 failures in a row it ends with
+//! [`EndReason::TimedOut`] and says at which step, and for a gun that was not found
+//! also its best similarity.
+//!
+//! [`Damage75`] reacts to the left mouse button that the user holds, so send it
+//! [`Event::Input`] while it runs. Without that it works, but does not wait for the
+//! button, and a click that is lost costs a try.
+//!
+//! The matcher looks at shapes now and leaves out what the game draws over an icon,
+//! so the official 96x96 icons work. Once a look has matched, only that one is
+//! looked for until something fails. A search takes about 50 ms the first time
+//! and then under 10 ms.
+//!
 //! # Round 4 interface
 //!
 //! Finding the loadout slots ([`SlotFinder`]) and swapping at the pace of the 30K
@@ -57,25 +120,16 @@
 //!    [`SlotSearch::run`] on the thread that reads the screen, never on the one that
 //!    drives the macros, and answer with [`Event::SlotsSeen`]. It takes up to about
 //!    half a second.
-//! 3. It asks for [`ImageArea::Loadouts`], which is larger than the other parts:
-//!    760 of 2560 pixels wide and as high as the window. Copy it with the same
-//!    kind of capture as always.
-//! 4. While it runs, send it [`Event::MouseMoved`] and [`Event::Input`], as for
-//!    [`WishWall`]. Escape stops it, and a moved mouse repeats a check.
+//! 3. It asks for [`ImageArea::Loadouts`], which is larger than the other parts and
+//!    as high as the window. Copy it with the same kind of capture as always.
+//! 4. While it runs, send it [`Event::Input`]. Escape stops it.
 //! 5. When it ends, [`SlotFinder::take_found`] has the result, or
 //!    [`SlotFinder::failure`] says which step failed. On a failure keep what was
 //!    saved before.
 //!
 //! Save [`FoundSlots`] once for all profiles. All its fields are numbers. It is
-//! only right for exactly one window size; the window can move. Then:
-//!
-//! - [`slot_points`] gives the points to click: captured by hand, then found,
-//!   then the defaults. It replaces the app's own merging with
-//!   [`default_slot_points`].
-//! - Set [`MenuTiming::open_mark`] to [`FoundSlots::open_mark_in`]. A swap then
-//!   starts to click as soon as the page is open. If the mark does not show within
-//!   500 ms it clicks anyway, and says that the slots may have to be searched for
-//!   again.
+//! only right for exactly one window size; the window can move. [`slot_points`] is
+//! only for showing the points to the user.
 //!
 //! [`Capture`] stays as it is, for when the search does not work.
 //!
@@ -147,7 +201,8 @@
 //! [`GameKeys`] holds Destiny's key bindings. The app reads them from
 //! `cvars.xml` or the user's settings and passes them in with `configure`.
 //!
-//! [`GunIcon`] is a picture of a gun that the user takes from their own screen:
+//! [`GunIcon`] is an official icon, or a picture that the user takes from their own
+//! screen:
 //! with the gun equipped and the inventory open, copy
 //! [`ImageArea::EnergyIcon`] and hand the pixels to [`GunIcon::new`]. Save
 //! [`GunIcon::rgb`] and load it with `GunIcon::new(96, 96, ..)`. The mouse must
@@ -199,6 +254,7 @@ mod guns;
 mod image;
 mod keys;
 mod load;
+mod opening;
 mod release_shot;
 mod script;
 mod sends;

@@ -1,7 +1,7 @@
 //! Loadout swap macro.
 //!
-//! Holds the chosen ports, opens the loadouts menu, clicks through loadouts
-//! until the end condition, finishes on the ending loadout, closes the
+//! Holds the chosen ports, opens the loadouts menu and finds the slots on it
+//! ([`Opening`]), clicks through loadouts until the end condition, finishes on the ending loadout, closes the
 //! inventory and then releases the ports.
 //!
 //! What the game sends on 30K sets the pace, see [`Pace`]. Without a 30K
@@ -10,6 +10,8 @@
 use std::time::{Duration, Instant};
 
 use crate::core::Core;
+use crate::finder::FoundSlots;
+use crate::opening::{Opened, Opening};
 use crate::sends::Sends;
 use crate::types::{
     after, Action, Direction, EndReason, Event, Input, Macro, Module, MouseButton, Point, Port,
@@ -32,17 +34,8 @@ const HOVER_LIMIT: Duration = Duration::from_millis(60);
 const FLASH: u8 = 35;
 const RECLICK: Duration = Duration::from_millis(15);
 const EQUIP_LIMIT: Duration = Duration::from_millis(300);
-/// QuickSwap: time between looks for the open inventory, how long to look, and
-/// how many of the 10 points have to match.
-const INVENTORY_CHECK: Duration = Duration::from_millis(6);
+/// QuickSwap: how long to look for the open inventory.
 const INVENTORY_LIMIT: Duration = Duration::from_millis(2000);
-const INVENTORY_POINTS: u32 = 5;
-/// The open page: time between looks at its mark, and how long to look.
-const MARK_CHECK: Duration = Duration::from_millis(5);
-const MARK_LIMIT: Duration = Duration::from_millis(500);
-/// The darkest channel of the mark. It was at least 200 when it was found, and
-/// a part of it at most 143 without the page.
-const MARK_BRIGHT: u8 = 170;
 /// Pace: a click without a send after this long was missed. After so many in a
 /// row, clicks stay at least this far apart.
 const SEND_LIMIT: Duration = Duration::from_millis(180);
@@ -61,7 +54,8 @@ const ENDING_WAITS: [u64; 8] = [200, 50, 50, 10, 10, 10, 10, 10];
 pub struct LoadoutSlot {
     /// Included when the order is [`SwapOrder::Slots`].
     pub enabled: bool,
-    /// Where to click.
+    /// Where the user said the slot is. Only used if the slots on the page cannot be
+    /// told apart, but the page is open around the points. Never a guess.
     pub point: Option<Point>,
 }
 
@@ -183,25 +177,33 @@ pub struct MenuTiming {
     pub inventory_key: Input,
     /// Destiny's key for opening loadouts from the inventory.
     pub loadout_key: Input,
-    /// How many times the loadout key is pressed.
+    /// How many times BobLimt presses the loadout key. A swap presses it once, and
+    /// again only while the page is not open.
     pub loadout_presses: u8,
-    /// How long each key is held. BobLimt presses and releases at once.
+    /// How long each key is held, but at least 70 ms.
     pub key_hold: Duration,
-    /// Wait after each loadout keypress.
+    /// Wait after each of `loadout_presses`.
     pub loadout_key_gap: Duration,
-    /// After the inventory key, look for the open inventory on the screen for up
-    /// to this long before `inventory_settle` starts. `None` = do not look.
-    /// Only QuickSwap does it.
+    /// How long to look for the open inventory before it goes on without having
+    /// seen it. `None` = 600 ms, as a swap does.
     pub inventory_watch: Option<Duration>,
-    /// Wait after the inventory key, or after it was seen to open.
+    /// Shortest wait after the inventory was seen to open.
     pub inventory_settle: Duration,
-    /// Wait after the loadout keypresses, before the first click.
+    /// Shortest wait after the loadout key, before the first click.
     pub loadout_settle: Duration,
-    /// A pixel that is bright once the loadout page is open, from
-    /// [`FoundSlots::open_mark_in`](crate::FoundSlots::open_mark_in). Clicking
-    /// then starts as soon as it is, or after 500 ms, instead of after
-    /// `loadout_settle`.
+    /// Not used any more.
     pub open_mark: Option<Point>,
+}
+
+impl MenuTiming {
+    /// How long a key is held at least: the game may only look once per frame, and
+    /// this is two frames at 30 per second.
+    const SHORTEST: Duration = Duration::from_millis(70);
+
+    /// How long a key of the menu is held.
+    pub(crate) fn hold(&self) -> Duration {
+        self.key_hold.max(Self::SHORTEST)
+    }
 }
 
 impl Default for MenuTiming {
@@ -225,6 +227,9 @@ impl Default for MenuTiming {
 pub struct SwapProfile {
     /// Slots 1-20, at index 0-19.
     pub slots: [LoadoutSlot; SLOT_COUNT],
+    /// Where the slots were the last time, from [`SwapMacro::take_found`] or
+    /// [`SlotFinder::take_found`](crate::SlotFinder::take_found). Looked at first.
+    pub found: Option<FoundSlots>,
     /// Click order.
     pub order: SwapOrder,
     /// When to stop.
@@ -274,12 +279,15 @@ pub struct SwapProfile {
     pub ports: SwapPorts,
     /// Menu keys and waits.
     pub menu: MenuTiming,
+    /// Set by [`SwapProfile::quick_swap`]: even waits between the ending clicks.
+    pub quick: bool,
 }
 
 impl Default for SwapProfile {
     fn default() -> Self {
         Self {
             slots: [LoadoutSlot::default(); SLOT_COUNT],
+            found: None,
             order: SwapOrder::Slots,
             end_on: EndOn::Time {
                 duration: Duration::from_millis(2000),
@@ -303,6 +311,7 @@ impl Default for SwapProfile {
             close_inventory: false,
             ports: SwapPorts::default(),
             menu: MenuTiming::default(),
+            quick: false,
         }
     }
 }
@@ -325,11 +334,12 @@ impl SwapProfile {
     /// QuickSwap: opens the menu, equips one loadout and closes the menu. Holds
     /// no ports. As in BobLimt it watches the screen for up to 2 s for the
     /// inventory to open. `open_delay`, 500 ms in BobLimt, is an extra wait after
-    /// that, whether or not it was seen. The key settings are the ones in
-    /// [`SwapProfile::menu`].
-    pub fn quick_swap(slot: u8, point: Point, open_delay: Duration) -> Self {
+    /// that, whether or not it was seen. `point` is [`LoadoutSlot::point`]. The key
+    /// settings are the ones in [`SwapProfile::menu`].
+    pub fn quick_swap(slot: u8, point: impl Into<Option<Point>>, open_delay: Duration) -> Self {
         let mut profile = Self {
             order: SwapOrder::Custom(vec![slot]),
+            quick: true,
             // Straight to the ending clicks.
             end_on: EndOn::Time {
                 duration: Duration::ZERO,
@@ -356,7 +366,7 @@ impl SwapProfile {
             .checked_sub(1)
             .and_then(|index| profile.slots.get_mut(index))
         {
-            target.point = Some(point);
+            target.point = point.into();
         }
         profile
     }
@@ -370,9 +380,6 @@ impl SwapProfile {
         for &slot in order.iter().chain(&self.ending_loadout) {
             if !(1..=SLOT_COUNT).contains(&usize::from(slot)) {
                 return Err(format!("Loadout {slot} does not exist. Use 1 to 20."));
-            }
-            if self.point(slot).is_none() {
-                return Err(format!("Loadout {slot} has no click point."));
             }
         }
         match self.end_on {
@@ -404,10 +411,6 @@ impl SwapProfile {
                 .map(|(number, _)| number)
                 .collect(),
         }
-    }
-
-    fn point(&self, slot: u8) -> Option<Point> {
-        self.slots.get(usize::from(slot).checked_sub(1)?)?.point
     }
 
     /// The ending loadout, if the last counted swap is reserved for it.
@@ -455,34 +458,10 @@ pub struct SwapProgress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Idle,
-    InventoryDown {
-        until: Instant,
-    },
-    /// Looking for the open inventory. One request at a time.
-    InventoryWatch {
-        sample: Option<u64>,
-        sample_at: Instant,
-        until: Instant,
-    },
-    InventorySettle {
-        until: Instant,
-    },
-    LoadoutDown {
-        left: u8,
-        until: Instant,
-    },
-    LoadoutGap {
-        left: u8,
-        until: Instant,
-    },
-    LoadoutSettle {
-        until: Instant,
-    },
-    /// Looking for the mark of the open page. One request at a time.
-    LoadoutWatch {
-        mark: Point,
-        sample: Option<u64>,
-        sample_at: Instant,
+    /// See [`SwapMacro::opening`].
+    Opening,
+    /// The page did not open, and the inventory key is down to close the menu.
+    GiveUp {
         until: Instant,
     },
     Clicking {
@@ -559,6 +538,13 @@ pub struct SwapMacro {
     profile: SwapProfile,
     order: Vec<u8>,
     step: Step,
+    opening: Option<Opening>,
+    /// Where to click for each slot, once the page is open.
+    points: Vec<Option<Point>>,
+    /// Slots that were not known before this run.
+    found: Option<FoundSlots>,
+    /// Why nothing was clicked.
+    problem: Option<String>,
     pending: Pending,
     position: usize,
     clicks: u32,
@@ -574,8 +560,6 @@ pub struct SwapMacro {
     clicking_until: Option<Instant>,
     elapsed: Duration,
     timed_out: bool,
-    /// The mark of the open page did not show.
-    no_mark: bool,
     sends: Sends,
     /// Whether there was a 30K connection when the clicking began.
     connected: bool,
@@ -615,6 +599,10 @@ impl SwapMacro {
             profile,
             order: Vec::new(),
             step: Step::Idle,
+            opening: None,
+            points: Vec::new(),
+            found: None,
+            problem: None,
             pending: Pending::Nothing,
             position: 0,
             clicks: 0,
@@ -629,7 +617,6 @@ impl SwapMacro {
             clicking_until: None,
             elapsed: Duration::ZERO,
             timed_out: false,
-            no_mark: false,
             sends: Sends::default(),
             connected: false,
             answer: Answer::NoClick,
@@ -659,6 +646,17 @@ impl SwapMacro {
         }
         self.profile = profile;
         true
+    }
+
+    /// Removes and returns the slots that the last run found, if they are not the ones
+    /// in [`SwapProfile::found`]. Save them for the next run.
+    pub fn take_found(&mut self) -> Option<FoundSlots> {
+        self.found.take()
+    }
+
+    fn point(&self, slot: u8) -> Option<Point> {
+        let index = usize::from(slot).checked_sub(1)?;
+        self.points.get(index).copied().flatten()
     }
 
     /// Swap counter numbers.
@@ -754,10 +752,6 @@ impl SwapMacro {
         if !self.connected && self.profile.pace != Pace::Fixed {
             text += " No 30K connection was seen, so it used the fixed timing.";
         }
-        if self.no_mark {
-            text += " The loadout page was not recognised. If clicks missed the slots, search \
-                     for them again.";
-        }
         text
     }
 
@@ -772,6 +766,7 @@ impl SwapMacro {
 
     fn finish(&mut self, reason: EndReason, text: String) {
         self.step = Step::Idle;
+        self.opening = None;
         self.pending = Pending::Nothing;
         self.next_sample = None;
         self.core.end(reason, text);
@@ -1157,7 +1152,7 @@ impl SwapMacro {
                 next: after(now, ENDING_DELAY),
             };
             self.aimed_at = self.profile.ending_loadout;
-            if let Some(point) = self.aimed_at.and_then(|slot| self.profile.point(slot)) {
+            if let Some(point) = self.aimed_at.and_then(|slot| self.point(slot)) {
                 self.core.push(Action::MoveMouse(point));
                 self.click(point, now);
             }
@@ -1174,7 +1169,7 @@ impl SwapMacro {
     }
 
     fn is_quick(&self) -> bool {
-        self.profile.menu.inventory_watch.is_some()
+        self.profile.quick
     }
 
     /// The wait before an ending click, with this many left including it, or
@@ -1197,22 +1192,46 @@ impl SwapMacro {
         Duration::from_millis(ENDING_WAITS.get(index).copied().unwrap_or(last))
     }
 
-    fn settle_inventory(&mut self, now: Instant) {
-        self.step = Step::InventorySettle {
-            until: after(now, self.profile.menu.inventory_settle),
-        };
-    }
-
-    /// Takes the answer to a look for the open inventory.
-    fn see_inventory(&mut self, id: u64, matching: u32, now: Instant) {
-        if let Step::InventoryWatch { sample, .. } = &mut self.step {
-            if *sample == Some(id) {
-                *sample = None;
-                if matching >= INVENTORY_POINTS {
-                    self.settle_inventory(now);
+    /// The page is open, or it is not and will not be.
+    fn opened(&mut self, result: Opened, now: Instant) {
+        let game = self.opening.take().and_then(|opening| opening.game());
+        let (problem, close) = match result {
+            Opened::Yes { points, grid } => {
+                self.points = points;
+                let count = grid.as_ref().map(|grid| grid.slots.len());
+                if let (Some(grid), Some(game)) = (grid, game) {
+                    let found = FoundSlots::new(&grid.slots, game);
+                    self.found = Some(found).filter(|f| self.profile.found.as_ref() != Some(f));
                 }
+                let slots = self.order.iter().chain(&self.profile.ending_loadout);
+                let missing = slots.copied().find(|slot| self.point(*slot).is_none());
+                let Some(slot) = missing else {
+                    self.begin_clicking(now);
+                    return;
+                };
+                let problem = match count {
+                    Some(count) => {
+                        format!("Loadout {slot} is not there: the page shows {count} slots.")
+                    }
+                    None => format!(
+                        "The slots on the loadout page cannot be told apart, and loadout {slot} \
+                         was not captured by hand."
+                    ),
+                };
+                (problem, true)
             }
-        }
+            Opened::No { problem, close } => (problem, close),
+        };
+        // Nothing was clicked, so there is nothing to wait for.
+        self.release_ports(Direction::Up);
+        self.release_ports(Direction::Down);
+        self.problem = Some(problem);
+        let until = if close {
+            self.press_for(self.profile.menu.inventory_key, now)
+        } else {
+            now
+        };
+        self.step = Step::GiveUp { until };
     }
 
     /// One pass of the clicking step. Returns true if something changed.
@@ -1265,7 +1284,7 @@ impl SwapMacro {
         self.step = Step::Clicking {
             next: after(now, self.click_delay()),
         };
-        if let Some(point) = slot.and_then(|slot| self.profile.point(slot)) {
+        if let Some(point) = slot.and_then(|slot| self.point(slot)) {
             if self.profile.hover_confirm {
                 self.pending = Pending::Hover {
                     point,
@@ -1309,7 +1328,7 @@ impl SwapMacro {
 
     fn press_for(&mut self, key: Input, now: Instant) -> Instant {
         self.core.press(key);
-        after(now, self.profile.menu.key_hold)
+        after(now, self.profile.menu.hold())
     }
 
     fn sequence_done(&mut self, now: Instant) {
@@ -1341,73 +1360,23 @@ impl SwapMacro {
         match self.step {
             Step::Idle => false,
             Step::Clicking { next } => self.click_step(next, now),
-            Step::InventoryDown { until } if now >= until => {
-                self.core.release(menu.inventory_key);
-                match menu.inventory_watch {
-                    Some(limit) => {
-                        self.step = Step::InventoryWatch {
-                            sample: None,
-                            sample_at: now,
-                            until: after(now, limit),
-                        };
+            Step::Opening => {
+                let Some(opening) = &mut self.opening else {
+                    return false;
+                };
+                match opening.advance(&mut self.core, now) {
+                    Ok(more) => more,
+                    Err(result) => {
+                        self.opened(result, now);
+                        true
                     }
-                    None => self.settle_inventory(now),
                 }
-                true
             }
-            Step::InventoryWatch { until, .. } if now >= until => {
-                self.settle_inventory(now);
-                true
-            }
-            Step::InventoryWatch {
-                sample: None,
-                sample_at,
-                until,
-            } if now >= sample_at => {
-                self.step = Step::InventoryWatch {
-                    sample: Some(self.core.request_sample(SampleArea::Inventory)),
-                    sample_at: after(now, INVENTORY_CHECK),
-                    until,
-                };
-                true
-            }
-            Step::InventorySettle { until } if now >= until => {
-                self.press_loadout_key(menu.loadout_presses, now);
-                true
-            }
-            Step::LoadoutDown { left, until } if now >= until => {
-                self.core.release(menu.loadout_key);
-                self.step = Step::LoadoutGap {
-                    left,
-                    until: after(now, menu.loadout_key_gap),
-                };
-                true
-            }
-            Step::LoadoutGap { left, until } if now >= until => {
-                self.press_loadout_key(left, now);
-                true
-            }
-            Step::LoadoutSettle { until } if now >= until => {
-                self.begin_clicking(now);
-                true
-            }
-            Step::LoadoutWatch { until, .. } if now >= until => {
-                self.no_mark = true;
-                self.begin_clicking(now);
-                true
-            }
-            Step::LoadoutWatch {
-                mark,
-                sample: None,
-                sample_at,
-                until,
-            } if now >= sample_at => {
-                self.step = Step::LoadoutWatch {
-                    mark,
-                    sample: Some(self.core.request_sample(SampleArea::Pixel(mark))),
-                    sample_at: after(now, MARK_CHECK),
-                    until,
-                };
+            Step::GiveUp { until } if now >= until => {
+                self.core.release(menu.inventory_key);
+                let problem = self.problem.take().unwrap_or_default();
+                let text = format!("Swap stopped before the first click. {problem}");
+                self.finish(EndReason::TimedOut, text);
                 true
             }
             Step::Ending { first, next } => self.ending_step(first, next, now),
@@ -1420,7 +1389,7 @@ impl SwapMacro {
                         next: after(now, wait),
                     };
                     let slot = self.profile.ending_loadout;
-                    if let Some(point) = slot.and_then(|slot| self.profile.point(slot)) {
+                    if let Some(point) = slot.and_then(|slot| self.point(slot)) {
                         self.core.push(Action::MoveMouse(point));
                         self.click(point, now);
                     }
@@ -1457,41 +1426,9 @@ impl SwapMacro {
         }
     }
 
-    fn press_loadout_key(&mut self, left: u8, now: Instant) {
-        self.step = if left > 0 {
-            Step::LoadoutDown {
-                left: left - 1,
-                until: self.press_for(self.profile.menu.loadout_key, now),
-            }
-        } else if let Some(mark) = self.profile.menu.open_mark {
-            Step::LoadoutWatch {
-                mark,
-                sample: None,
-                sample_at: now,
-                until: after(now, MARK_LIMIT),
-            }
-        } else {
-            Step::LoadoutSettle {
-                until: after(now, self.profile.menu.loadout_settle),
-            }
-        };
-    }
-
     fn run(&mut self, now: Instant) -> Vec<Action> {
         while self.advance(now) {}
         self.core.take()
-    }
-
-    /// Takes the colour of the mark on the page.
-    fn see_mark(&mut self, id: u64, color: Rgb, now: Instant) {
-        if let Step::LoadoutWatch { sample, .. } = &mut self.step {
-            if *sample == Some(id) {
-                *sample = None;
-                if color.r.min(color.g).min(color.b) >= MARK_BRIGHT {
-                    self.begin_clicking(now);
-                }
-            }
-        }
     }
 
     fn see_color(&mut self, color: Rgb, now: Instant) {
@@ -1531,6 +1468,9 @@ impl Macro for SwapMacro {
             return self.core.take();
         }
         self.order = self.profile.click_order();
+        self.points.clear();
+        self.found = None;
+        self.problem = None;
         self.position = 0;
         self.clicks = 0;
         self.confirmed = 0;
@@ -1545,7 +1485,6 @@ impl Macro for SwapMacro {
         self.clicking_until = None;
         self.elapsed = Duration::ZERO;
         self.timed_out = false;
-        self.no_mark = false;
         self.connected = false;
         self.answer = Answer::NoClick;
         self.aimed_at = None;
@@ -1562,8 +1501,19 @@ impl Macro for SwapMacro {
 
         self.core.begin("Opening loadouts");
         self.hold_ports();
-        let until = self.press_for(self.profile.menu.inventory_key, now);
-        self.step = Step::InventoryDown { until };
+        let numbered = (1..).zip(&self.profile.slots);
+        let by_hand = numbered.filter_map(|(number, slot)| Some((number, slot.point?)));
+        let mut opening = Opening::begin(
+            &mut self.core,
+            self.profile.menu,
+            self.profile.found.clone(),
+            by_hand.collect(),
+            now,
+        );
+        let slots = self.order.iter().chain(&self.profile.ending_loadout);
+        opening.highest = slots.copied().max().unwrap_or(0).into();
+        self.opening = Some(opening);
+        self.step = Step::Opening;
         self.run(now)
     }
 
@@ -1586,21 +1536,16 @@ impl Macro for SwapMacro {
             self.see_upload(event, now);
             return self.run(now);
         }
-        if let (Step::LoadoutWatch { .. }, Event::PixelSample { id, color }) = (self.step, event) {
-            if self.core.accept_sample(*id) {
-                self.see_mark(*id, *color, now);
+        if let Some(opening) = &mut self.opening {
+            if let Err(result) = opening.see(&mut self.core, event, now) {
+                self.opened(result, now);
             }
             return self.run(now);
         }
-        let watching = matches!(self.step, Step::InventoryWatch { .. });
-        if !watching && !matches!(self.step, Step::Clicking { .. }) {
+        if !matches!(self.step, Step::Clicking { .. }) {
             return self.core.take();
         }
         match *event {
-            Event::BorderSample { id, white } if watching && self.core.accept_sample(id) => {
-                self.see_inventory(id, white, now);
-            }
-            _ if watching => return self.core.take(),
             Event::PixelSample { id, color } if self.core.accept_sample(id) => {
                 if !self.see_flash(id, color) {
                     self.see_color(color, now);
@@ -1638,26 +1583,8 @@ impl Macro for SwapMacro {
                 self.pending_deadline()
                     .unwrap_or_else(|| self.ending_due(first, next)),
             ),
-            Step::InventoryWatch {
-                sample,
-                sample_at,
-                until,
-            }
-            | Step::LoadoutWatch {
-                sample,
-                sample_at,
-                until,
-                ..
-            } => Some(if sample.is_none() {
-                until.min(sample_at)
-            } else {
-                until
-            }),
-            Step::InventoryDown { until }
-            | Step::InventorySettle { until }
-            | Step::LoadoutDown { until, .. }
-            | Step::LoadoutGap { until, .. }
-            | Step::LoadoutSettle { until }
+            Step::Opening => self.opening.as_ref()?.next_deadline(),
+            Step::GiveUp { until }
             | Step::CloseDown { until }
             | Step::HoldUploads { until }
             | Step::HoldDownloads { until } => Some(until),

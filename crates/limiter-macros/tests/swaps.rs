@@ -3,11 +3,11 @@ mod common;
 use common::*;
 use limiter_macros::*;
 
-const F1: Input = Input::Key(0x70);
-const LEFT: Input = Input::Key(0x25);
+const LEFT: Input = LEFT_KEY;
 
-/// 100 + 5 * 15 + 150 ms with the default timing.
-const FIRST_CLICK: u64 = 325;
+/// 70 ms for the inventory key, 100 ms wait, 70 ms for the loadout key and 150 ms
+/// wait with the default timing. It looks every 15 ms, counted from 70 ms.
+const FIRST_CLICK: u64 = 400;
 
 fn counted(count: u32) -> SwapProfile {
     SwapProfile {
@@ -43,7 +43,8 @@ fn timed_run_from_menu_to_release() {
     assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
     world.assert_clean(&m);
 
-    assert_eq!(world.times(|a| *a == Action::Press(LEFT)).len(), 5);
+    assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [170]);
+    assert_eq!(world.times(|a| *a == Action::Release(LEFT)), [240]);
     let clicks = world.times(|a| matches!(a, Action::Click(_)));
     assert_eq!(clicks[0], FIRST_CLICK);
     assert_eq!(clicks[1], FIRST_CLICK + 60);
@@ -299,7 +300,7 @@ fn stopping_anywhere_with_confirms_cleans_up() {
 fn quick(opens: Option<u64>, until: u64) -> (SwapMacro, World) {
     let mut world = World::new();
     world.inventory_opens = opens;
-    let mut m = SwapMacro::new(SwapProfile::quick_swap(7, point(7), ms(500)));
+    let mut m = SwapMacro::new(SwapProfile::quick_swap(7, None, ms(500)));
     world.send(&mut m, Event::Focus(true));
     world.start(&mut m);
     world.run_to(&mut m, until);
@@ -310,17 +311,19 @@ fn quick(opens: Option<u64>, until: u64) -> (SwapMacro, World) {
 fn quick_swap_equips_one_loadout_and_closes() {
     // It looks every 6 ms, for up to 2 s. The 500 ms come on top either way.
     for (opens, seen) in [
-        (Some(0), 0),
-        (Some(301), 306),
-        (Some(9999), 2000),
-        (None, 2000),
+        (Some(0), 70),
+        (Some(301), 304),
+        (Some(9999), 2070),
+        (None, 2070),
     ] {
         let (m, world) = quick(opens, 20_000);
         assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
         assert_eq!(world.clicked(), [7; 5]);
-        assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [seen + 500; 5]);
+        assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [seen + 500]);
         let clicks = world.times(|a| matches!(a, Action::Click(_)));
-        let first = seen + 700;
+        let first = clicks[0];
+        // 70 ms for the key, 200 ms wait, and the next look.
+        assert!((770..790).contains(&(first - seen)), "{first}, {seen}");
         assert_eq!(clicks, [0, 30, 60, 90, 120].map(|time| first + time));
         assert_eq!(
             world.times(|a| *a == Action::Press(F1)),
@@ -340,7 +343,7 @@ fn quick_swap_ignores_answers_it_did_not_ask_for() {
     let (mut m, mut world) = quick(None, 100);
     let requests = world.times(|a| matches!(a, Action::RequestSample { .. }));
     // One at a time: it waits for the answer.
-    assert_eq!(requests, [0]);
+    assert_eq!(requests, [70]);
     for id in [0, 99] {
         world.send(&mut m, Event::BorderSample { id, white: 10 });
     }
@@ -350,6 +353,195 @@ fn quick_swap_ignores_answers_it_did_not_ask_for() {
     world.assert_clean(&m);
 }
 
+/// Every port held, so that each has to be released again.
+fn all_ports() -> SwapProfile {
+    SwapProfile {
+        ports: SwapPorts {
+            up_3074: true,
+            up_27k: true,
+            down_3074: true,
+            down_27k: true,
+            auto_disable_buffering: true,
+            down_extra_delay: ms(200),
+            ..SwapPorts::default()
+        },
+        ..profile()
+    }
+}
+
+fn with_menu(profile: SwapProfile, change: impl Fn(&mut World), until: u64) -> (SwapMacro, World) {
+    let mut world = World::new();
+    change(&mut world);
+    let mut m = SwapMacro::new(profile);
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.run_to(&mut m, until);
+    (m, world)
+}
+
+/// The game is slow: it opens the inventory, but misses the first loadout keys.
+#[test]
+fn the_loadout_key_is_pressed_until_the_page_is_open() {
+    for deaf in 0..5 {
+        for page_delay in [0, 120, 300] {
+            let change = |world: &mut World| {
+                world.menu.deaf = deaf;
+                world.menu.page_delay = page_delay;
+            };
+            let (m, world) = with_menu(all_ports(), change, 20_000);
+            let name = format!("{deaf} missed, page after {page_delay} ms");
+            let status = m.status();
+            assert_eq!(
+                status.state,
+                RunState::Ended(EndReason::Completed),
+                "{name}"
+            );
+            let presses = world.times(|a| *a == Action::Press(LEFT));
+            // One too many would close it again.
+            assert_eq!(presses.len(), deaf + 1, "{name}");
+            assert!(presses.windows(2).all(|p| p[1] - p[0] >= 450), "{name}");
+            let first = world.times(|a| matches!(a, Action::MoveMouse(_)))[0];
+            let last = presses[deaf];
+            // As soon as it is seen, but not before the usual wait is over.
+            let open = (last + page_delay).max(last + 70 + 150);
+            assert!(
+                (open..=open + 80).contains(&first),
+                "{name}: {first}, {open}"
+            );
+            world.assert_clean(&m);
+        }
+    }
+}
+
+#[test]
+fn a_page_that_does_not_open_is_never_clicked() {
+    type Change = fn(&mut World);
+    let cases: [(Change, usize, &[&str]); 5] = [
+        (
+            |w| w.menu.deaf = 99,
+            2,
+            &["The inventory opened", "pressed 7 times"],
+        ),
+        // Nothing was seen, so there is nothing to close.
+        (
+            |w| w.menu.inventory_works = false,
+            1,
+            &["inventory was not recognised"],
+        ),
+        (
+            |w| w.menu.picture = Picture::Failed,
+            2,
+            &["screen could not be read"],
+        ),
+        (
+            |w| w.menu.picture = Picture::Never,
+            2,
+            &["screen could not be read"],
+        ),
+        (|w| w.menu.trembles = true, 2, &["did not keep still"]),
+    ];
+    for (change, inventory, texts) in cases {
+        for profile in [all_ports(), SwapProfile::quick_swap(7, point(7), ms(500))] {
+            let quick = profile.quick;
+            let (m, world) = with_menu(profile, change, 20_000);
+            let status = m.status();
+            assert_eq!(status.state, RunState::Ended(EndReason::TimedOut));
+            let click = |a: &Action| matches!(a, Action::MoveMouse(_) | Action::Click(_));
+            assert!(world.times(click).is_empty(), "{}", status.text);
+            assert!(status.text.contains("before the first click"));
+            for text in texts {
+                if !(quick && text.contains("times")) {
+                    assert!(status.text.contains(text), "{}", status.text);
+                }
+            }
+            let presses = world.times(|a| *a == Action::Press(F1));
+            assert_eq!(presses.len(), inventory, "{}", status.text);
+            assert!(!world.menu.is_open(), "{}", status.text);
+            let end = world.log.last().unwrap().0;
+            let limit = if quick { 4400 } else { 3100 };
+            assert!(end <= limit, "{end} ms: {}", status.text);
+            // The ports are free as soon as it gives up.
+            if !quick {
+                assert_eq!(world.set_times(BLOCK_3074_UL, false), [3000]);
+                assert_eq!(world.set_times(BLOCK_3074_DL, false), [3000]);
+            }
+            world.assert_clean(&m);
+        }
+        stop_everywhere(3200, 37, |until| with_menu(all_ports(), change, until));
+    }
+}
+
+/// Without a point by hand, it clicks what it found and offers it to be saved.
+#[test]
+fn slots_are_found_during_the_swap() {
+    let mut settings = profile();
+    for slot in &mut settings.slots {
+        slot.point = None;
+    }
+    let (mut m, world) = with_menu(settings.clone(), |_| {}, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(world.clicked()[..3], [2, 3, 4]);
+    let found = m.take_found().unwrap();
+    assert_eq!(m.take_found(), None);
+    assert!(found.fits(WINDOW));
+    assert_eq!(found.points.len(), 20);
+    // The next time they are known, and there is nothing new. Wrong points by hand
+    // do not matter either.
+    settings.found = Some(found.clone());
+    for slot in &mut settings.slots {
+        slot.point = Some(Point { x: 700, y: 700 });
+    }
+    let (mut m, world) = with_menu(settings.clone(), |_| {}, 20_000);
+    assert_eq!(world.clicked()[..3], [2, 3, 4]);
+    assert_eq!(m.take_found(), None);
+    // They are for another window or place: found again.
+    let mut moved = found.clone();
+    for point in &mut moved.points {
+        point.x += 40;
+    }
+    let other = FoundSlots {
+        width: 1281,
+        ..found.clone()
+    };
+    for old in [moved, other] {
+        settings.found = Some(old);
+        let (mut m, world) = with_menu(settings.clone(), |_| {}, 20_000);
+        assert_eq!(world.clicked()[..3], [2, 3, 4]);
+        assert_eq!(m.take_found(), Some(found.clone()));
+    }
+}
+
+#[test]
+fn a_page_that_slides_in_is_clicked_where_it_stops() {
+    let change = |world: &mut World| world.menu.slides = 400;
+    let (m, world) = with_menu(profile(), change, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    // This panics if one is not on a slot.
+    assert_eq!(world.clicked()[..3], [2, 3, 4]);
+    assert!(world.times(|a| matches!(a, Action::MoveMouse(_)))[0] >= 170 + 380);
+}
+
+#[test]
+fn a_loadout_that_is_not_there_is_not_guessed() {
+    let mut settings = all_ports();
+    settings.order = SwapOrder::Custom(vec![2, 15]);
+    let (m, world) = with_menu(settings.clone(), |w| w.menu.slots = 12, 20_000);
+    let status = m.status();
+    assert_eq!(status.state, RunState::Ended(EndReason::TimedOut));
+    assert!(status
+        .text
+        .contains("Loadout 15 is not there: the page shows 12 slots"));
+    assert!(world.clicked().is_empty() && !world.menu.is_open());
+    world.assert_clean(&m);
+    // Too few to tell them apart: the points by hand count.
+    settings.order = SwapOrder::Custom(vec![2, 3]);
+    for slot in &mut settings.slots[5..] {
+        slot.point = None;
+    }
+    let (m, world) = with_menu(settings, |w| w.menu.slots = 5, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(world.clicked()[..3], [2, 3, 2]);
+}
 #[test]
 fn inventory_points_and_colours_match_the_original() {
     let points = SampleArea::inventory_points(1920, 1080);
@@ -442,8 +634,6 @@ fn leaves_ports_it_did_not_change_alone() {
 fn refuses_bad_settings_and_background_starts() {
     let mut nothing = profile();
     nothing.slots = [LoadoutSlot::default(); SLOT_COUNT];
-    let mut no_point = profile();
-    no_point.slots[2].point = None;
     let mut out_of_range = profile();
     out_of_range.order = SwapOrder::Custom(vec![2, 21]);
     let mut zero = profile();
@@ -453,7 +643,7 @@ fn refuses_bad_settings_and_background_starts() {
     let mut only_ending = counted(3);
     only_ending.reserve_ending = true;
     only_ending.order = SwapOrder::Custom(vec![1]);
-    for bad in [nothing, no_point, out_of_range, zero, no_watch, only_ending] {
+    for bad in [nothing, out_of_range, zero, no_watch, only_ending] {
         let (m, world) = run(bad, Screen::Silent, 100);
         assert_eq!(m.status().state, RunState::Ended(EndReason::NotConfigured));
         assert!(matches!(world.log[..], [(0, Action::Status(_))]));
@@ -488,6 +678,7 @@ fn zero_and_huge_durations_are_safe() {
 fn can_run_again() {
     let (mut m, mut world) = run(counted(5), Screen::PerSwap, 20_000);
     assert!(m.set_profile(counted(2)));
+    world.menu.close();
     world.start(&mut m);
     assert!(!m.set_profile(counted(3)));
     assert_eq!(m.progress(world.now).clicks, 0);

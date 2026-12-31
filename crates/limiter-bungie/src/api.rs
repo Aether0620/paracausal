@@ -31,7 +31,7 @@ pub enum Host {
 pub struct Request {
     pub host: Host,
     pub method: Method,
-    /// Starts with `/Platform/`.
+    /// Starts with `/Platform/`, or with `/common/` for a file.
     pub path: String,
     /// JSON.
     pub body: Option<String>,
@@ -523,6 +523,7 @@ fn run_player(entry: &Value, outcome: &Outcome) -> RunPlayer {
     let played = count(values, "timePlayedSeconds");
     RunPlayer {
         name: name.unwrap_or("Unknown player").to_owned(),
+        is_user: false,
         class: text(&player["characterClass"]).unwrap_or("").to_owned(),
         completed: outcome.completed,
         time_played: played.map(|s| Duration::from_secs(s.into())),
@@ -595,7 +596,8 @@ pub fn players(report: &Value, user: i64) -> Option<Report> {
     }
     if let Some(index) = known.get(&user).copied() {
         // The user comes first.
-        let player = players.remove(index);
+        let mut player = players.remove(index);
+        player.is_user = true;
         players.insert(0, player);
     }
     let complete = players.iter().any(|p| p.precision_kills.is_some());

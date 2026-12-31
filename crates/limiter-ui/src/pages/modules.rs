@@ -2,8 +2,8 @@
 
 use eframe::egui::{pos2, vec2, Color32, Rect, Ui};
 use limiter_model::{
-    Chord, DialogueTrigger, FoundKey, GameKey, Gun, HoldSettings, KeyTarget, OffSword, PixelTarget,
-    Port, UiCommand, WISHES,
+    Chord, DialogueTrigger, FoundKey, GameKey, Gun, GunIcons, HoldSettings, KeyTarget, OffSword,
+    PixelTarget, Port, UiCommand, WISHES,
 };
 
 use super::{bind_field, Capture, Cx};
@@ -262,28 +262,26 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     });
 
     section(ui, accent, "75 Damage", |card| {
-        for gun in Gun::ALL {
-            gun_row(card, cx, gun);
-        }
-        let missing: Vec<_> = Gun::ALL
-            .into_iter()
-            .filter(|gun| !cx.snapshot.guns.contains_key(gun))
-            .map(Gun::label)
-            .collect();
-        if !missing.is_empty() {
-            card.warning(&format!(
-                "Still needs a picture of {}. It does not start without it.",
-                missing.join(" and ")
-            ));
-        }
-        card.note(
-            "How to take a picture: click Capture, equip that gun in the energy slot in Destiny \
-             and open the inventory. Point at the gun to check that it is the right one, move the pointer away from it, and press F2. Take both again if you change your resolution or \
-             the look of a gun.",
-        );
+        recognition_row(card, cx);
         card.note(
             "Only for Duality and Lorentz Driver, both in the energy slot. While it runs it uses \
              7500 and 3074 UL, the mouse and your inventory key (Swaps > Timing).",
+        );
+        card.note(
+            "You can start it with any gun equipped: it equips Duality first. Before it clicks a \
+             gun it waits up to 2 seconds for you to let go of the left mouse button. If a step \
+             fails, it starts again from Duality, and it stops after 5 failures in a row. A \
+             failed swap to Lorentz Driver still costs one shot, because it only shows when the \
+             inventory opens after the shot.",
+        );
+        for gun in Gun::ALL {
+            gun_row(card, cx, gun);
+        }
+        card.note(
+            "Your own pictures are optional, for a look that is not recognised. Click Capture, \
+             equip that gun in the energy slot in Destiny, open the inventory, move the pointer \
+             away from the gun, and press F2. Take it again if you change your resolution or the \
+             look of the gun.",
         );
     });
 
@@ -327,13 +325,36 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     }
 }
 
-/// A gun's picture with its buttons.
+/// Whether the guns are recognised. The first time this is on the screen, the app
+/// gets the pictures it needs.
+fn recognition_row(card: &mut Card<'_>, cx: &mut Cx<'_>) {
+    let mut row = card.row("Duality and Lorentz Driver", "");
+    let (hint, color) = match &cx.snapshot.gun_icons {
+        GunIcons::Ready => (
+            "Recognised automatically",
+            cx.accent.readable(cx.accent.main),
+        ),
+        GunIcons::Missing | GunIcons::Loading => ("Getting their pictures from Bungie", HINT),
+        GunIcons::Failed(_) => ("Not recognised yet", WARNING),
+    };
+    row.long_hint(hint, color);
+    let seen = row.ui.is_rect_visible(row.rect);
+    if cx.snapshot.gun_icons == GunIcons::Missing && seen && !cx.state.gun_icons_wanted {
+        cx.state.gun_icons_wanted = true;
+        cx.send(UiCommand::LoadGunIcons);
+    }
+    if let GunIcons::Failed(why) = &cx.snapshot.gun_icons {
+        card.warning(why);
+    }
+}
+
+/// The user's own picture of a gun with its buttons.
 fn gun_row(card: &mut Card<'_>, cx: &mut Cx<'_>, gun: Gun) {
     let picture = cx.snapshot.guns.get(&gun);
     let capture = Capture::Pixel(PixelTarget::GunPicture(gun));
     let capturing = cx.state.capture == Some(capture);
-    let mut row = card.row_of(56.0, gun.label());
-    let clear = row.button_if("Clear", picture.is_some()).clicked();
+    let mut row = card.row_of(56.0, &format!("Own picture of {}", gun.label()));
+    let clear = row.button_if("Remove", picture.is_some()).clicked();
     let label = if capturing { "Press F2..." } else { "Capture" };
     let start = row.button(label).clicked();
     if let Some(picture) = picture {
@@ -343,9 +364,9 @@ fn gun_row(card: &mut Card<'_>, cx: &mut Cx<'_>, gun: Gun) {
         row.ui
             .painter()
             .image(texture.id(), rect, uv, Color32::WHITE);
-        row.long_hint("picture saved", HINT);
+        row.long_hint("used first", HINT);
     } else {
-        row.long_hint("no picture yet", WARNING);
+        row.long_hint("optional", HINT);
     }
     if start {
         cx.toggle_capture(capture);

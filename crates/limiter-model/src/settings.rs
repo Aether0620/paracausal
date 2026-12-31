@@ -551,7 +551,8 @@ pub struct WindowPoint {
     pub y: i32,
 }
 
-/// Loadout slots that "Find my loadouts" found on the screen.
+/// Loadout slots that were recognised on the screen the last time. Swaps look
+/// for them there first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundSlots {
     /// [`FoundSlots::VERSION`] when they were found.
@@ -561,7 +562,7 @@ pub struct FoundSlots {
     pub height: u32,
     /// Slots 1, 2, 3 and so on.
     pub points: Vec<WindowPoint>,
-    /// A pixel that is bright while the loadout page is open.
+    /// No longer used. In settings of older versions.
     #[serde(default)]
     pub open_mark: Option<WindowPoint>,
 }
@@ -573,6 +574,12 @@ impl FoundSlots {
     /// Whether they are for a window of this size. It may have moved.
     pub fn fits(&self, window: ScreenRect) -> bool {
         (self.width, self.height) == (window.width, window.height)
+    }
+
+    /// How many slots are side by side. They are in rows from left to right.
+    pub fn columns(&self) -> usize {
+        let next_row = self.points.windows(2).position(|p| p[1].x <= p[0].x);
+        next_row.map_or(self.points.len(), |last| last + 1)
     }
 
     fn is_valid(&self) -> bool {
@@ -599,7 +606,7 @@ settings! {
         loadout_key: Chord = Chord::new(["Left"]);
         quick_swap: QuickSwapSettings = QuickSwapSettings::default();
         quick_open: QuickOpenSettings = QuickOpenSettings::default();
-        /// For all profiles. `None` until a search has worked.
+        /// For all profiles. `None` until they were recognised once.
         found_slots: Option<FoundSlots> = None;
     }
 }
@@ -667,7 +674,7 @@ settings! {
         y: f32 = 0.5, in 0, 1;
         scale: f32 = 1.0, in WIDGET_SCALE.0, WIDGET_SCALE.1;
         opacity: f32 = 1.0, in 0.1, 1.0;
-        /// Instead of the overlay's highlight colour.
+        /// Instead of the overlay's colour.
         color: Option<Rgb> = None;
         /// Instead of the overlay's background colour.
         background_color: Option<Rgb> = None;
@@ -729,7 +736,7 @@ settings! {
         /// Show even while Destiny is not in front.
         always_visible: bool = false;
         hide_from_recordings: bool = false;
-        /// Of icons, times and what is on. `None` = the app's accent.
+        /// Of texts, icons and times. `None` = the app's accent, and white texts.
         color: Option<Rgb> = None;
         /// Behind every widget.
         background_color: Rgb = Rgb(0x0E, 0x0F, 0x11);

@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use limiter_macros::{
     ActivityTimer, Capture, CaptureConfig, CaptureRequest, CaptureTarget, Damage75, DialogueSkip,
-    DripFlush, FirstInputState, FirstInputTimer, GroundSkate, LoadManipulation, Macro, ReleaseShot,
-    ReleaseShotConfig, RunState, RunTimer, ShotSync, SlotFinder, SmoothRelease, SwapMacro,
-    SwapProfile, Throttle, WishWall,
+    DripFlush, FirstInputState, FirstInputTimer, FoundSlots, GroundSkate, LoadManipulation, Macro,
+    ReleaseShot, ReleaseShotConfig, RunState, RunTimer, ShotSync, SlotFinder, SmoothRelease,
+    SwapMacro, SwapProfile, Throttle, WishWall,
 };
-use limiter_model::{ScreenRect, Settings, SwapProfileId, TimerState};
+use limiter_model::{Settings, SwapProfileId, TimerState};
 
 use crate::configure::{self, Found};
 use crate::map::MacroId;
@@ -52,7 +52,7 @@ fn quick_open_config(settings: &Settings) -> QuickOpenConfig {
 impl Macros {
     pub fn new(settings: &Settings, bests: Bests) -> Self {
         let first_input_config = configure::first_input(settings);
-        let skip = configure::swap(settings, SwapProfileId::Skip, None);
+        let skip = configure::swap(settings, SwapProfileId::Skip);
         let run_auto = settings.general.run_timer;
         let found = Found::default();
         Self {
@@ -131,13 +131,8 @@ impl Macros {
 
     /// Hands out the settings. False if a macro is busy: then call this again
     /// once it has ended. The swap macro gets its profile when it starts.
-    pub fn configure(
-        &mut self,
-        settings: &Settings,
-        window: Option<ScreenRect>,
-        found: &Found,
-    ) -> bool {
-        let skip = configure::swap(settings, SwapProfileId::Skip, window);
+    pub fn configure(&mut self, settings: &Settings, found: &Found) -> bool {
+        let skip = configure::swap(settings, SwapProfileId::Skip);
         self.quick_open.configure(quick_open_config(settings));
         let first_input = configure::first_input(settings);
         let first_input_done = if self.first_input_config == first_input {
@@ -168,6 +163,17 @@ impl Macros {
         ]
         .iter()
         .all(|done| *done)
+    }
+
+    /// Loadout slots that a swap or a test found, once it has ended.
+    pub fn take_found_slots(&mut self) -> Option<FoundSlots> {
+        let running = [MacroId::Swap, MacroId::Dialogue, MacroId::SlotFinder];
+        if running.into_iter().any(|id| self.running(id)) {
+            return None;
+        }
+        let swap = self.swap.take_found();
+        let swap = swap.or_else(|| self.dialogue.take_found());
+        swap.or_else(|| self.slot_finder.take_found())
     }
 
     /// A fresh capture. An old one can still think that a key is held, because
@@ -228,13 +234,14 @@ impl Macros {
             || self.first_input.state() == FirstInputState::Armed
             || self.running(MacroId::ShotSync)
             || self.running(MacroId::WishWall)
+            || self.running(MacroId::Damage75)
             || self.running(MacroId::SlotFinder)
             || self.running(MacroId::Capture)
     }
 
     /// Whether a macro has to know when the user moves the mouse.
     pub fn needs_mouse(&self) -> bool {
-        self.running(MacroId::WishWall) || self.running(MacroId::SlotFinder)
+        self.running(MacroId::WishWall)
     }
 
     /// Whether a macro looks at packets.

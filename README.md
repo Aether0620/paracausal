@@ -2,7 +2,10 @@
 
 A Windows desktop app for testing how Destiny 2 reacts to network problems. It can block, delay and replay the game's traffic by port group (3074, 27K, 30K, 7500). It also has loadout swap macros, Game Pause, timers, an overlay, a crosshair and an AutoHotkey script manager.
 
-Everything runs on your PC: no sign-in, no uploads, no automatic updates. The app makes no internet requests of its own, with one optional exception: if you enter your own Bungie API key, it looks up your activity, fireteam and recent runs at Bungie (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
+Everything runs on your PC: no sign-in, no uploads, no automatic updates. The app makes no internet requests of its own, with two exceptions, both only to Bungie:
+
+- Six small pictures of the guns that 75 Damage uses, once, without a key. See [Gun pictures](#gun-pictures).
+- Only if you enter your own Bungie API key: your activity, fireteam and recent runs (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
 > **Not yet tested in the game.** The automated tests pass, but no block or macro has been confirmed with Destiny running. See [STATUS.txt](STATUS.txt).
 
@@ -31,15 +34,11 @@ windivert\
 
 Keybinds only work while Destiny is in front, unless you turn on Background binds. The Game Pause keybind always works. The Help page describes every module.
 
-## Find my loadouts
+## Loadout positions
 
-Limiter can find the loadout slots on your screen, so that you do not have to set each click point by hand.
+Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear within about 3 seconds, nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed.
 
-1. Start Destiny and load in with a character.
-2. In Limiter, go to **Swaps > Find loadouts** and click **Find my loadouts**.
-3. Leave the mouse and keyboard alone until it is done. Limiter opens the loadouts and moves the mouse over the slots. It never clicks. **Stop search** or Escape ends it.
-
-The click points are saved for all profiles. They only count for the window size they were found in, so run the search again after changing Destiny's resolution. You can still set a slot by hand with **Edit**, for one profile. That point is then used first.
+If a swap says that it did not find them, go to **Swaps > Advanced** and click **Test detection** with a character loaded in Destiny. It opens the loadout page, shows how many slots, columns and rows it found, and never clicks. On the same page you can capture click points by hand with **Edit** or **Capture all**, for each profile. They are only used if the detection fails.
 
 ## Swap pace
 
@@ -51,15 +50,25 @@ The click points are saved for all profiles. They only count for the window size
 
 QuickSwap always uses fixed times. The result of the last swap stays at the top of the Swaps page.
 
-## Gun pictures for 75 Damage
+## 75 Damage
 
-75 Damage needs a picture of Duality and of Lorentz Driver, and does not start without them. For each gun:
+You can start it with any gun equipped, as long as Duality and Lorentz Driver are both in the energy slot or its inventory. It equips Duality first.
+
+- Before it clicks a gun it waits up to 2 seconds for you to let go of the left mouse button.
+- If a step fails, it releases the ports and starts again from Duality. After 5 failures in a row it stops and says which step failed last.
+- A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot.
+
+### Gun pictures
+
+75 Damage recognises Duality and Lorentz Driver by Bungie's own pictures of them: the plain gun and two ornaments each. The first time you start 75 Damage or scroll to it on the Modules page, Limiter downloads these six pictures from `www.bungie.net` over HTTPS and keeps them. It needs no API key for that, never sends yours along, and does not ask again. If the download fails, the next start of 75 Damage tries again.
+
+If a gun is not recognised, you can add your own picture, which is then used first:
 
 1. Go to **Modules > 75 Damage** and click **Capture** beside the gun's name.
 2. In Destiny, equip the gun in the energy slot and open the inventory.
 3. Move the mouse off the gun and press F2.
 
-Take both again if you change your resolution or the look of a gun.
+Take it again if you change your resolution or the look of the gun. **Remove** deletes it.
 
 ## Game Pause
 
@@ -69,14 +78,14 @@ Closing the app normally unfreezes the game. **Turn Game Pause off before ending
 
 ## Bungie lookups (optional)
 
-The Home page shows whether you are in an instance and for how long, from the game's own connection. With an API key it also shows the activity's name, your fireteam and the last 50 runs of all your characters. **All** and **Completed** choose which of them are listed. Click a run for its players and their results, and a player for their weapons.
+The Home page shows whether you are in an instance and for how long, from the game's own connection. With an API key it also shows the activity's name, your fireteam and the last 50 runs of all your characters. **All** and **Completed** choose which of them are listed. Click a run for its players and their results, and a player for their weapons. They open in a window of their own that you can move to any monitor. Escape closes it.
 
 1. Get a free API key at <https://www.bungie.net/developer>.
 2. Enter it with your Bungie name (`Name#1234`) on the General page, under Bungie.
 
 The app then sends the key and lookups for that name to `www.bungie.net` over HTTPS, and nothing to anyone else. Only if Bungie redirects the details of a run does it ask Bungie's `stats.bungie.net` instead, and then for the details of all runs until you restart Limiter. It only reads. The current activity is looked up about every 5 seconds while Destiny runs, recent runs once your account is found, when an activity ends and when you press Refresh, the players of a run only when you open it, and the names of weapons only for the player you open. Private profiles can show less.
 
-The key is stored encrypted for your Windows account, not in the settings or backups. **Remove** on the General page deletes it and stops all requests.
+The key is stored encrypted for your Windows account, not in the settings or backups. **Remove** on the General page deletes it and stops all lookups.
 
 ## Your data
 
@@ -89,7 +98,7 @@ Everything is in `%APPDATA%\Limiter`:
 | `bungie-key.dat` | Your Bungie API key, encrypted. Only if you entered one |
 | `Backups` | Settings backups you made, and one made before each restore |
 | `Ahk` | Your AutoHotkey scripts |
-| `Guns` | The pictures of Duality and Lorentz Driver you took for 75 Damage |
+| `Guns` | Pictures of Duality and Lorentz Driver for 75 Damage: yours, and Bungie's in `Bungie` |
 | `Crashes` | Crash logs |
 
 ## Building

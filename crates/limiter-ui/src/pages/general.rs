@@ -167,7 +167,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         row.long_hint(KEY_PAGE, crate::theme::HINT);
         card.note(
             "Optional, for the activity, fireteam and recent runs on the Home page. Limiter then \
-             asks bungie.net, and only looks things up. Without a key it makes no requests. The \
+             asks bungie.net, and only looks things up. Without a key it looks nothing up. The \
              key is stored encrypted for your Windows account, not in the settings or backups.",
         );
     });

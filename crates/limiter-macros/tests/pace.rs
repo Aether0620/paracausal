@@ -8,8 +8,8 @@ use std::net::SocketAddr;
 use common::*;
 use limiter_macros::*;
 
-/// 100 + 5 * 15 + 150 ms with the default timing.
-const FIRST_CLICK: u64 = 325;
+/// With the default timing, see `swaps.rs`.
+const FIRST_CLICK: u64 = 400;
 
 /// The game and its server: a click on a loadout that is not equipped sends
 /// 2400 bytes in two parts.
@@ -54,7 +54,7 @@ impl Link {
         loop {
             for (time, action) in &world.log[read..] {
                 match action {
-                    Action::MoveMouse(to) => mouse = u8::try_from(to.x / 10).unwrap(),
+                    Action::MoveMouse(to) => mouse = slot_at(*to),
                     Action::Click(_) | Action::Press(LMB) => {
                         let deaf = self.deaf.contains(&clicks) || self.dead == Some(mouse);
                         clicks += 1;
@@ -465,40 +465,8 @@ fn screen_checks_that_30k_replaces_are_off() {
     let (_, world) = Link::new().play(settings, 20_000);
     assert_eq!(gaps(&world), [31; 5]);
     let samples = world.times(|a| matches!(a, Action::RequestSample { .. }));
-    assert!(samples.is_empty());
-}
-
-#[test]
-fn the_mark_starts_the_clicking() {
-    let mark = Point { x: 700, y: 100 };
-    let mut settings = five(Pace::Fixed);
-    settings.menu.open_mark = Some(mark);
-    let open = |color, answers: bool| {
-        let mut world = World::new();
-        let mut m = SwapMacro::new(settings.clone());
-        world.start(&mut m);
-        // The last loadout key is at 160 ms, and its gap ends at 175.
-        world.run_to(&mut m, 200);
-        let asked = world.log.iter().rev().find_map(|(_, a)| match a {
-            Action::RequestSample { id, area } if *area == SampleArea::Pixel(mark) => Some(*id),
-            _ => None,
-        });
-        assert!(clicks(&world).is_empty());
-        if answers {
-            let id = asked.unwrap();
-            world.send(&mut m, Event::PixelSample { id, color });
-        }
-        world.run_to(&mut m, 20_000);
-        (clicks(&world)[0], m.status().text)
-    };
-    let (first, text) = open(WHITE, true);
-    assert_eq!(first, 200);
-    assert!(!text.contains("not recognised"), "{text}");
-    for (color, answers) in [(BLACK, true), (WHITE, false)] {
-        let (first, text) = open(color, answers);
-        assert_eq!(first, 175 + 500);
-        assert!(text.contains("not recognised"), "{text}");
-    }
+    // Only the look for the inventory.
+    assert_eq!(samples, [70]);
 }
 
 #[test]
@@ -616,6 +584,7 @@ fn a_second_run_starts_fresh() {
     upload(&mut world, &mut m, 0, 0);
     for run in 1..=2 {
         let start = world.elapsed();
+        world.menu.close();
         world.start(&mut m);
         world.run_to(&mut m, start + FIRST_CLICK);
         upload(&mut world, &mut m, run * 2400, 0);

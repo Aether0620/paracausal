@@ -1,10 +1,10 @@
 Limiter build status
 Last updated: 2026-12-31
 
-Items 1 to 26 of the next version are built and reviewed. Items 19 to 26 are
-waiting for the user's check: the two previews the user has tried were both from
-before them, so they have not been seen on screen or tried in the game.
-No block or macro has been confirmed in the game.
+Items 1 to 26 of the next version are built and reviewed. The user has tried them
+in preview 3. Items 27 to 34 come from that and are being worked on.
+No block has been confirmed in the game. Of the macros, only the sequence of
+75 Damage has.
 
 Confirmed by the user in preview 1
   keybinds work
@@ -18,8 +18,18 @@ features work fine"). The features they were asked about:
   starting after the Windows question for administrator rights
   the accent colour in General > Appearance
   the place name in the "Current instance" row
-They did not say what orbit shows. The Dark modules (items 9 to 14) were left
+They did not say what orbit shows. The Dark modules (items 10 to 14) were left
 off in that preview and are not confirmed.
+
+Confirmed by the user in preview 3
+  the status on the title bar (item 22)
+  opening the report of a run (item 24). The earlier "no report" did not come
+  back. Which of Bungie's two addresses answered is not known.
+  the colours of the overlay's widgets in general (item 26). That texts stay
+  white is item 27.
+  75 Damage: its sequence works in the game (item 10). See items 32 and 34.
+Not confirmed: Find my loadouts (it failed, item 30), the timing of swaps,
+GroundSkate, Wish Wall, Smooth release and the timed 30K modules.
 
 NEXT VERSION
 This is the only to-do list. Every item is "to do" until it is verified.
@@ -54,9 +64,9 @@ New
     activity, its start time and the fireteam (GetProfile, components 204 and
     1000), recent runs (activity history) and their results. The players of a
     run (PGCR) are only looked up when the user opens it, see item 24. Lookups
-    over HTTPS to Bungie only: no uploads, no sign-in, no request without a
-    key. Live data about every 5 s while Destiny runs,
-    history when an activity ends or on refresh. The key is stored encrypted
+    over HTTPS to Bungie only: no uploads, no sign-in, no lookup without a
+    key (for the gun pictures, see item 34). Live data about every 5 s while
+    Destiny runs, history when an activity ends or on refresh. The key is stored encrypted
     for the Windows user and never in settings, backups, logs or errors.
     This is an exception to the no-cloud rule, for this feature only.
     Written. The user has confirmed what is listed above, and nothing else.
@@ -67,7 +77,8 @@ New
     mouse pointer over Destiny, looked at every 50 ms, as BobLimt does.
 
 Dark modules, built
-10. [to do] 75 Damage. Written. The user takes a picture of both guns first.
+10. [sequence confirmed by the user] 75 Damage. Written. The user takes a picture
+    of both guns first; items 32 and 34 change that.
 11. [to do] GroundSkate. Written.
 12. [to do] Wish Wall. Written.
 13. [to do] 7500 Smooth release. Written.
@@ -84,8 +95,7 @@ After the preview
 18. [confirmed by the user] Always start as administrator, after the normal
     Windows question.
 
-Requested after preview 2. Items 19 to 26 are all built and reviewed, and waiting
-for the user's check.
+Requested after preview 2. Items 19 to 26 are all built and reviewed.
 19. [to do] Home > Instance: remove the 30K speed and run timer rows. Only from
     Home: the port speeds and timers on the overlay stay.
     Built and reviewed.
@@ -106,17 +116,17 @@ for the user's check.
     page.
     Note: Dark itself does not wait for each loadout. It clicks at a set pace,
     counts what the game sends, and checks only the ending loadout.
-22. [to do] Home: move the status items into a small, compact version on the
-    title bar. Built and reviewed: Driver, Admin and Destiny, and a running swap
-    with a button to stop it. A problem is red, with the full text on hover and
-    in a card on Home.
+22. [confirmed by the user] Home: move the status items into a small, compact
+    version on the title bar. Built and reviewed: Driver, Admin and Destiny, and
+    a running swap with a button to stop it. A problem is red, with the full text
+    on hover and in a card on Home.
 23. [to do] Home > Bungie: a switch between completed runs and all runs.
     Built and reviewed. Shows all at first.
     User feedback on preview 2: a list that scrolls instead of only 5 runs.
     Built and reviewed: the last 50 runs of all characters together, 7 rows at
     once. "Completed" shows those of them that were completed.
-24. [to do] Home > Bungie: clicking a run opens a floating window with the run's
-    details, similar to https://raidhub.io/. Built and reviewed: a panel inside
+24. [confirmed by the user] Home > Bungie: clicking a run opens a floating
+    window with the run's details, similar to https://raidhub.io/. Built and reviewed: a panel inside
     Limiter's window that can be moved, without pictures. Opening a player's row
     shows their weapons with kills and precision kills, most kills first. The
     names of the weapons are looked up only for that player. What Bungie does not
@@ -126,13 +136,51 @@ for the user's check.
     for almost every failure. Built and reviewed: each failure has a text of its
     own, with the numbers of an unexpected error. If www.bungie.net redirects a
     report, Limiter asks stats.bungie.net. That it does so is a guess so far.
+    In preview 3 reports opened. Items 28 and 29 change the window and its layout.
 25. [to do] Overlay: elements scale in size, with a lower and an upper limit, so
     that they are never barely visible or too large. Built and reviewed: the size
     follows the height of the game, times the user's 75 to 175 %.
-26. [to do] Overlay: the user can choose the colour and the background colour of
-    overlay elements, separately from the accent and background colours of the
-    app. Built and reviewed: one pair for the overlay, and one for each widget if
+26. [confirmed by the user] Overlay: the user can choose the colour and the
+    background colour of overlay elements, separately from the accent and
+    background colours of the app. Built and reviewed: one pair for the overlay, and one for each widget if
     wanted.
+
+Requested after preview 3. Items 27 to 34 are built and covered by tests, but not
+yet reviewed and not tried in the game.
+27. [to do] Overlay: texts take the colour chosen for the overlay or a widget, not
+    only the icons. Written: the colour is used as it is, with a thin outline if
+    it is close to the background. Less important texts are a dimmer shade.
+    Warnings stay red. Without a chosen colour, texts stay white.
+28. [to do] Home > Bungie: the details of a run in a window that can be moved
+    anywhere, also to another monitor. Written: a window of its own that can be
+    resized and stays open on other pages. Its place is remembered until Limiter
+    is closed.
+29. [to do] Home > Bungie: clearer details of a run. Written: a table of the
+    players, and the weapons of the opened one side by side, with the kills under
+    each name. Precision, abilities and time played are in one small line.
+30. [to do] Find my loadouts fails although the loadout page opens. Likely cause:
+    the search expected 2 columns, and the user's page has 4 columns and 5 rows.
+    Written: the search finds the number of columns and rows itself, and no longer
+    moves the mouse. It is now called Test detection.
+31. [to do] Swaps: check that the loadout page is open, and press the key again if
+    it is not. Written: a swap clicks only once it has seen the page. If the page
+    does not appear within about 3 s, nothing is clicked, the ports are released
+    and the message says which step failed and what was seen.
+32. [to do] 75 Damage: equip Duality first if needed, and try again after a failed
+    weapon swap. Written: it can start with any gun equipped and equips Duality
+    first. Before a click on a gun it waits up to 2 s until the user lets go of the
+    left button. After a failed step it starts again from Duality, and after 5
+    failures in a row it stops and says at which step. A failed swap to Lorentz
+    Driver still costs one shot: it can only be confirmed once the inventory opens
+    after the shot.
+33. [to do] Swaps: the loadouts are found automatically during a swap, without a
+    search or a capture. Written: also for QuickSwap and Dialogue Skip. Swaps >
+    Advanced has a test of the detection, and points captured by hand for when it
+    fails. The positions found last are saved and looked at first.
+34. [to do] 75 Damage: Duality and Lorentz Driver are recognised without pictures
+    from the user. Written: Limiter gets Bungie's own pictures of both guns and
+    their ornaments once, without a key, and 75 Damage looks for all of them. A
+    picture that the user took is optional and is tried first.
 
 Dropped by the user
     Damage UL Slow
@@ -209,7 +257,7 @@ all ports
 macros
   Only one macro that sends keys or mouse input runs at a time: loadout swap,
   7500 Release Shot, Dialogue Skip (also while it waits for a load's dialogue),
-  GroundSkate, Wish Wall, 75 Damage, Find my loadouts. Quick Open gives way to
+  GroundSkate, Wish Wall, 75 Damage, Test detection. Quick Open gives way to
   them.
   game pauser
   dialogue skip
@@ -224,7 +272,7 @@ macros
 
 swaps
   swap profiles 1-5, and the Skip profile
-  Find my loadouts (item 20)
+  finding the loadouts on the screen (items 20, 30, 33)
   next click when the loadout is sent or confirmed (item 21)
   result of the last swap on the Swaps page
   loadout pixel capture, 20 slots
@@ -295,21 +343,27 @@ note on Weasel
 
 Check in game
 
-Find my loadouts (item 20)
-  whether a slot gets brighter with the mouse on it, which the search relies on.
+finding the loadouts (items 20, 30, 33)
+  whether Swaps > Advanced > Test detection finds all slots, with the right
+  number of columns and rows.
   what it makes of slots that are unused or still locked.
+  whether the loadout key opens the page reliably.
   HDR, ultrawide and 16:10 screens.
-  whether Limiter sees the user's mouse while Destiny is in front. If not, the
-  search goes on when the mouse is moved.
 pace of swaps (item 21)
   whether each loadout sends at least 2,000 bytes on 30K, and one that is
   already equipped sends nothing. Limiter counts sent loadouts that way.
   whether "confirmed" by the server really means equipped, also while 3074 or
   27K is blocked.
   please pass on the result on the Swaps page: clicks, sent, confirmed, missed.
-  whether the first click comes too early. A swap starts to click when a marker
-  point on the loadout page is bright, and bright scenery at that point can look
-  the same. Only with slots from Find my loadouts.
+  whether the first click comes at the right time. A swap starts to click once it
+  has seen the loadout slots on the screen.
+75 Damage (items 32 and 34)
+  whether Bungie's pictures match what the game shows, for the plain guns and
+  the two ornaments of each, also with the season watermark on the icon.
+  whether the guns are recognised at resolutions other than 1080p, and on HDR,
+  ultrawide and 16:10 screens.
+  whether 1 s is enough for Lorentz Driver to show in the slot after the shot.
+  Longer than that counts as a failed swap.
 75 Damage, GroundSkate, Wish Wall, 7500 Smooth release
   everything: the times, whether Destiny takes the sent keys and mouse
   movement, and whether the guns are found on the screen.
@@ -344,9 +398,12 @@ Bungie lookups, with a real key
   the names of the statistics, which Bungie does not document.
 details of a run (item 24)
   whether the report comes now, from www.bungie.net or stats.bungie.net. If not,
-  the text in the panel says why; please pass it on with its numbers.
+  the text in the window says why; please pass it on with its numbers.
   whether the weapons and their names come, and how long many names take.
-overlay sizes and colours (items 25, 26)
+window with the details of a run (items 28, 29)
+  moving it to another monitor, also one with another scaling, resizing it at
+  its edges, and whether keybinds can be set while it is open.
+overlay sizes and colours (items 25 to 27)
   how they look over the game, on the user's screen.
 Quick Open
   cannot tell opening the inventory from closing it.
@@ -365,7 +422,7 @@ Game Pause and Task Manager
   End task may also end the helper that unfreezes the game. Turn Game Pause off
   first.
 Game Pause and macros
-  turning it on stops Wish Wall and Find my loadouts, but not a running swap.
+  turning it on stops Wish Wall and Test detection, but not a running swap.
 late send in a swap
   if the game sends the loadout of a missed click late, it can be counted for the
   next click.

@@ -70,7 +70,7 @@ pub enum UiCommand {
     CancelCapture,
     RunSwap(SwapProfileId),
     StopSwap,
-    /// Look for the loadout slots on the screen. Shown in the snapshot, and
+    /// Try whether the loadout slots are recognised. Shown in the snapshot, and
     /// answered with [`AppEvent::SlotsFound`] if it works.
     FindSlots,
     StopFindSlots,
@@ -94,7 +94,10 @@ pub enum UiCommand {
     /// Answer with [`AppEvent::SettingsReplaced`].
     RestoreBackup(String),
     OpenBackupsFolder,
-    /// Delete the picture of a gun.
+    /// The user looks at 75 Damage. Get the pictures it needs, if they are
+    /// missing.
+    LoadGunIcons,
+    /// Delete the user's own picture of a gun.
     ClearGunPicture(Gun),
     /// Use and keep this Bungie API key, or forget it.
     SetBungieKey(Option<Secret>),
@@ -121,7 +124,7 @@ pub enum AppEvent {
         target: PixelTarget,
         point: PixelPoint,
     },
-    /// The search for the loadout slots has worked.
+    /// The loadout slots were recognised, in a swap or a test.
     SlotsFound(FoundSlots),
     /// The capture finished, or was cancelled by the user or the app.
     CaptureEnded,

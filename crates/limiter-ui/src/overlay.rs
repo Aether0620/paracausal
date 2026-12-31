@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Key, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Galley, Key, Painter, Pos2, Rect,
+    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use limiter_model::{
     key_label, AppSnapshot, BadgePosition, Direction, Level, MacroStatus, ModuleId, ModuleState,
@@ -21,6 +21,7 @@ use crate::backend::Backend;
 use crate::crosshair;
 use crate::icons::{direction_arrows, Icon};
 use crate::images::Images;
+use crate::pages::run::RunWindow;
 use crate::theme::{
     mono, mono_bold, semibold, ui_font, Accent, WidgetColors, BG, DIVIDER, HINT, TEXT, VALUE,
 };
@@ -43,6 +44,8 @@ pub struct Shared {
     pub editing: AtomicBool,
     /// Widgets changed in edit mode, waiting for the main window to save them.
     pub moved: Mutex<Vec<(WidgetId, WidgetSettings)>>,
+    /// The window with the details of a run.
+    pub run: Mutex<RunWindow>,
     /// Last hide-from-recordings state sent to each open window.
     overlay_protected: Mutex<Option<bool>>,
     crosshair_protected: Mutex<Option<bool>>,
@@ -60,12 +63,13 @@ impl Shared {
             images: Mutex::default(),
             editing: AtomicBool::new(false),
             moved: Mutex::default(),
+            run: Mutex::default(),
             overlay_protected: Mutex::default(),
             crosshair_protected: Mutex::default(),
         }
     }
 
-    fn settings(&self) -> Arc<Settings> {
+    pub fn settings(&self) -> Arc<Settings> {
         self.settings
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -242,7 +246,8 @@ fn show_overlay(ui: &mut Ui, shared: &Shared) {
             (look.x, look.y) = (0.5, 0.02);
         }
         let colors = WidgetColors::new(
-            look.color.unwrap_or(highlight),
+            look.color.or(o.color),
+            highlight,
             look.background_color.unwrap_or(o.background_color),
             o.background_opacity,
         );
@@ -485,8 +490,25 @@ impl Drawing<'_> {
         let galley = self.painter.layout_no_wrap(text.to_owned(), font, color);
         let rect = anchor.anchor_size(pos * self.scale, galley.size());
         let width = rect.width() / self.scale;
-        self.shapes.push(Shape::galley(rect.min, galley, color));
+        self.galley(rect.min, galley, color);
         width
+    }
+
+    /// A text, with a thin outline if the user's colour needs one.
+    fn galley(&mut self, at: Pos2, galley: Arc<Galley>, color: Color32) {
+        if let Some(outline) = self.colors.outline {
+            for side in [
+                vec2(-0.8, 0.0),
+                vec2(0.8, 0.0),
+                vec2(0.0, -0.8),
+                vec2(0.0, 0.8),
+            ] {
+                let (at, galley) = (at + side * self.scale, galley.clone());
+                let shape = Shape::galley_with_override_text_color(at, galley, outline);
+                self.shapes.push(shape);
+            }
+        }
+        self.shapes.push(Shape::galley(at, galley, color));
     }
 
     fn width(&self, text: &str, font: FontId) -> f32 {
@@ -816,7 +838,7 @@ impl Drawing<'_> {
             }
             let at = pos2(24.0, rect.center().y) * self.scale;
             let at = Align2::LEFT_CENTER.anchor_size(at, text.size()).min;
-            self.shapes.push(Shape::galley(at, text, self.colors.text));
+            self.galley(at, text, self.colors.text);
         }
     }
 }

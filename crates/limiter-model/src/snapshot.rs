@@ -270,6 +270,18 @@ impl std::fmt::Debug for GunPicture {
     }
 }
 
+/// Bungie's own pictures of these guns, by which 75 Damage recognises them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum GunIcons {
+    /// Not asked for yet.
+    #[default]
+    Missing,
+    Loading,
+    Ready,
+    /// Why there are none, for the user.
+    Failed(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptInfo {
     pub name: String,
@@ -308,7 +320,8 @@ pub struct AppSnapshot {
     pub macros: Vec<MacroStatus>,
     /// Destiny's own keys, as far as macros need them.
     pub destiny_keys: Arc<DestinyKeys>,
-    /// Pictures the user has taken for 75 Damage.
+    pub gun_icons: GunIcons,
+    /// Pictures the user has taken for 75 Damage. Not needed.
     pub guns: BTreeMap<Gun, GunPicture>,
     /// Platform names of the keys held now.
     pub pressed_keys: Vec<String>,

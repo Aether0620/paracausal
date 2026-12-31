@@ -211,7 +211,7 @@ modules! {
     WishWall: "wish_wall", "Wish Wall", "Wish Wall", Game, None, Toggle,
         "Shoots a wish into the wall in Last Wish. Choose the wish and read where to stand under Modules > Wish Wall. Press again, or Esc, to stop.";
     Damage75: "damage_75", "75 Damage", "75 Dmg", Game, None, Toggle,
-        "Aims Duality, shoots, and swaps between it and Lorentz Driver in the inventory, again and again, with 7500 and 3074 UL. Only for these two guns. Needs a picture of both, see Modules > 75 Damage.";
+        "Swaps from Duality to Lorentz Driver in the inventory, aims and shoots, again and again, with 7500 and 3074 UL. Start it with any gun equipped: it equips Duality first. It recognises both guns by itself, also with an ornament. Stops after 5 failures in a row.";
 }
 
 impl ModuleId {

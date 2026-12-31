@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
+use limiter_bungie::GUN_LOOKS;
 use limiter_model::{CrashLog, Gun, GunPicture, Secret, Settings, GUN_PICTURE_SIZE};
 use limiter_platform::backup::BackupFolder;
 use limiter_platform::config::{self, AutoSaver, ConfigError, Source};
@@ -14,7 +15,7 @@ use limiter_platform::secret;
 use limiter_platform::system::local_time;
 use serde::de::DeserializeOwned;
 
-use crate::world::{Bests, Message};
+use crate::world::{Bests, GunPictures, Message};
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 /// The newest crash logs shown, and how much of each.
@@ -160,10 +161,28 @@ impl Storage {
                 _ => Ok(()),
             };
         };
-        fs::create_dir_all(path.parent().unwrap_or(&self.folder))?;
-        let new = path.with_extension("new");
-        fs::write(&new, to_bmp(picture))?;
-        fs::rename(new, path)
+        write_picture(&path, picture)
+    }
+
+    /// Bungie's pictures of the guns. `None` unless all are there, since then
+    /// they have to be fetched again anyway.
+    pub fn gun_icons(&self) -> Option<GunPictures> {
+        let read = |hash| {
+            let file = fs::File::open(icon_path(&self.folder, hash)).ok()?;
+            let mut bytes = Vec::new();
+            file.take(BMP_SIZE as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            from_bmp(&bytes)
+        };
+        GUN_LOOKS.iter().map(|look| read(look.hash)).collect()
+    }
+
+    pub fn save_gun_icons(&self, icons: &GunPictures) -> io::Result<()> {
+        for (look, picture) in GUN_LOOKS.iter().zip(icons) {
+            write_picture(&icon_path(&self.folder, look.hash), picture)?;
+        }
+        Ok(())
     }
 
     pub fn scripts(&self) -> PathBuf {
@@ -202,6 +221,23 @@ fn gun_path(folder: &Path, gun: Gun) -> PathBuf {
         Gun::Lorentz => "lorentz-driver.bmp",
     };
     folder.join("Guns").join(name)
+}
+
+/// Bungie's picture of the item with this hash.
+fn icon_path(folder: &Path, hash: u32) -> PathBuf {
+    folder
+        .join("Guns")
+        .join("Bungie")
+        .join(format!("{hash}.bmp"))
+}
+
+fn write_picture(path: &Path, picture: &GunPicture) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("new");
+    fs::write(&new, to_bmp(picture))?;
+    fs::rename(new, path)
 }
 
 const BMP_HEADER: usize = 54;
@@ -439,6 +475,29 @@ mod tests {
         storage.save_gun_picture(Gun::Lorentz, None).unwrap();
         storage.save_gun_picture(Gun::Lorentz, None).unwrap();
         assert_eq!(storage.gun_picture(Gun::Lorentz), Ok(None));
+    }
+
+    #[test]
+    fn bungies_pictures_are_kept_and_only_used_if_all_are_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (storage, _) = open(dir.path());
+        assert_eq!(storage.gun_icons(), None);
+        let size = GUN_PICTURE_SIZE * GUN_PICTURE_SIZE * 3;
+        let icons: Vec<_> = (0..GUN_LOOKS.len())
+            .map(|n| GunPicture::new(&vec![n as u8; size]).unwrap())
+            .collect();
+        storage.save_gun_icons(&icons).unwrap();
+        assert_eq!(storage.gun_icons().as_ref(), Some(&icons));
+        // The user's own ones are something else.
+        for gun in Gun::ALL {
+            assert_eq!(storage.gun_picture(gun), Ok(None));
+        }
+        let path = icon_path(dir.path(), GUN_LOOKS[4].hash);
+        fs::write(&path, b"BM").unwrap();
+        assert_eq!(storage.gun_icons(), None);
+        storage.save_gun_icons(&icons).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(storage.gun_icons(), None);
     }
 
     #[test]

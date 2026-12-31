@@ -46,12 +46,16 @@ struct Fake {
     watching: bool,
     keys: DestinyKeys,
     guns: BTreeMap<Gun, GunPicture>,
+    /// Bungie's pictures that were saved.
+    icons: Option<Vec<GunPicture>>,
+    icon_requests: usize,
     /// What the screen reader has to say, for [`Test::wait`].
     answers: Vec<(MacroId, Event)>,
     inventory: Inventory,
-    /// Destiny has loadout slots to draw, and where the mouse is.
-    loadouts: bool,
-    mouse: Option<Point>,
+    /// The loadout page opens, but has no slots.
+    no_loadouts: bool,
+    /// Neither gun is recognised.
+    no_guns: bool,
 }
 
 /// Destiny's inventory with two guns, one in the slot and one beside it.
@@ -154,7 +158,6 @@ impl World for FakeWorld {
             height: 1,
         };
         self.get().inventory.mouse_beside = BESIDE.overlaps(at);
-        self.get().mouse = Some(to);
         self.get().call("move", format!(" {} {}", to.x, to.y))
     }
     fn move_mouse_by(&mut self, dx: i32, dy: i32) -> Outcome {
@@ -184,7 +187,16 @@ impl World for FakeWorld {
         Ok(())
     }
     fn sample(&mut self, request: SampleRequest) {
-        self.get().samples.push(request);
+        let mut fake = self.get();
+        fake.samples.push(request);
+        if request.area == SampleArea::Inventory {
+            let white = if fake.inventory.open { 5 } else { 4 };
+            let seen = Event::BorderSample {
+                id: request.id,
+                white,
+            };
+            fake.answers.push((request.owner, seen));
+        }
     }
     fn pixel(&mut self, _window: ScreenRect, _point: Point) -> Option<Rgb> {
         Some(Rgb { r: 1, g: 2, b: 3 })
@@ -198,8 +210,7 @@ impl World for FakeWorld {
             Event::ImageFailed { id }
         } else {
             let image = if area == ImageArea::Loadouts {
-                let page = fake.loadouts && fake.inventory.page;
-                draw_loadouts(game, page, fake.mouse)
+                draw_loadouts(game, !fake.no_loadouts && fake.inventory.page)
             } else {
                 ScreenImage::new(area_, game, pattern(area_.width * area_.height))
             };
@@ -216,9 +227,10 @@ impl World for FakeWorld {
         let seen = |area| GunSeen {
             score: 900,
             area: Some(area),
+            ..GunSeen::default()
         };
         let mut guns = GunsSeen::default();
-        if inventory.open {
+        if inventory.open && !fake.no_guns {
             let place = if inventory.slot { SLOT } else { BESIDE };
             if inventory.slot == inventory.lorentz_equipped {
                 guns.lorentz = seen(place);
@@ -251,6 +263,17 @@ impl World for FakeWorld {
     fn gun_picture(&mut self, gun: Gun) -> Outcome<Option<GunPicture>> {
         self.get().call("gun picture", format!(" {gun:?}"))?;
         Ok(self.get().guns.get(&gun).cloned())
+    }
+    fn gun_icons(&mut self) -> Option<Vec<GunPicture>> {
+        self.get().icons.clone()
+    }
+    fn save_gun_icons(&mut self, icons: &Vec<GunPicture>) -> Outcome {
+        self.get().call("save gun icons", String::new())?;
+        self.get().icons = Some(icons.clone());
+        Ok(())
+    }
+    fn load_gun_icons(&mut self) {
+        self.get().icon_requests += 1;
     }
     fn save_gun_picture(&mut self, gun: Gun, picture: Option<&GunPicture>) -> Outcome {
         self.get().call("save gun picture", format!(" {gun:?}"))?;
@@ -733,8 +756,9 @@ fn cancelling_a_swap_releases_keys_and_blocks() {
     }
     let snapshot = test.snapshot();
     assert!(snapshot.swap.unwrap().done > 0);
-    // Loadout 2 at its default point.
-    assert!(test.calls().contains(&"move 240 340".to_owned()));
+    // Loadout 2, where it was seen.
+    let calls = test.calls();
+    assert!(first_move_is_to(&calls, WINDOW, 1), "{calls:?}");
     test.commands();
     test.fire(swap);
     assert!(test.world.get().held.is_empty());
@@ -1209,7 +1233,7 @@ fn a_new_instance_starts_what_runs_by_itself() {
 }
 
 #[test]
-fn quick_swap_uses_default_points_and_asks_for_the_inventory() {
+fn quick_swap_asks_for_the_inventory_and_needs_no_points() {
     let mut settings = Settings::default();
     for slot in [2, 12] {
         settings.swaps.quick_swap.slots[slot].enabled = true;
@@ -1217,31 +1241,22 @@ fn quick_swap_uses_default_points_and_asks_for_the_inventory() {
     }
     let mut test = Test::new(settings);
     assert_eq!(test.world.get().bindings.len(), 2);
-    test.fire(KeyTarget::QuickSwap(12));
-    assert!(!test.controller.macros.running(MacroId::Swap));
-    assert_eq!(test.snapshot().notifications.len(), 1);
-
-    test.fire(KeyTarget::QuickSwap(2));
-    test.wait(Duration::from_millis(20));
-    let request = *test.world.get().samples.last().unwrap();
-    assert_eq!(request.area, SampleArea::Inventory);
-    assert_eq!(request.owner, MacroId::Swap);
-    assert_eq!(test.snapshot().swap, None, "not a profile");
-    assert_eq!(test.snapshot().macros[0].name, "QuickSwap 3");
-    let event = Event::BorderSample {
-        id: request.id,
-        white: 10,
-    };
-    test.controller
-        .message(Message::Sample(request.owner, event), test.now);
-    test.calls();
-    // Without the answer it would still be looking for the inventory.
-    test.wait(Duration::from_millis(1200));
-    let calls = test.calls();
-    assert!(calls.contains(&"move 140 440".to_owned()), "{calls:?}");
-    test.wait(Duration::from_secs(1));
-    assert!(!test.controller.macros.running(MacroId::Swap));
-    assert!(test.world.get().held.is_empty());
+    for slot in [2u8, 12] {
+        test.world.get().samples.clear();
+        test.fire(KeyTarget::QuickSwap(slot));
+        test.wait(Duration::from_millis(100));
+        let request = test.world.get().samples[0];
+        assert_eq!(request.area, SampleArea::Inventory);
+        assert_eq!(request.owner, MacroId::Swap);
+        assert_eq!(test.snapshot().swap, None, "not a profile");
+        let name = format!("QuickSwap {}", slot + 1);
+        assert_eq!(test.snapshot().macros[0].name, name);
+        test.calls();
+        test.wait(Duration::from_secs(5));
+        let calls = test.calls();
+        assert!(first_move_is_to(&calls, WINDOW, slot.into()), "{calls:?}");
+        assert!(!test.controller.macros.running(MacroId::Swap));
+    }
 }
 
 #[test]
@@ -1722,6 +1737,10 @@ fn pattern(pixels: i32) -> Vec<u8> {
     bytes.collect()
 }
 
+fn icons() -> Vec<GunPicture> {
+    vec![picture(); limiter_bungie::GUN_LOOKS.len()]
+}
+
 fn picture() -> GunPicture {
     let side = i32::try_from(GUN_PICTURE_SIZE).unwrap();
     GunPicture::new(&pattern(side * side)).unwrap()
@@ -1752,6 +1771,7 @@ fn prepare(fake: &mut Fake) {
     let keys = keys.map(|(key, name)| (key, FoundKey::Key(name.into())));
     fake.keys.keys = keys.into();
     fake.guns = Gun::ALL.map(|gun| (gun, picture())).into();
+    fake.icons = Some(icons());
 }
 
 fn ready() -> Test {
@@ -1977,27 +1997,74 @@ fn damage_75_holds(test: &mut Test) {
 }
 
 #[test]
-fn damage_75_needs_both_pictures_and_swaps_between_the_guns() {
-    for missing in [&Gun::ALL[..], &[Gun::Duality], &[Gun::Lorentz]] {
-        let mut test = Test::with(ready_settings(), true, prepare);
-        for gun in missing {
-            test.ui(UiCommand::ClearGunPicture(*gun));
-        }
+fn damage_75_gets_its_pictures_when_it_is_first_started() {
+    let asked = |test: &Test| test.world.get().icon_requests;
+    // Without any of the user's own pictures, or with only one of them.
+    for own in [&[][..], &[Gun::Duality], &[Gun::Lorentz]] {
+        let mut test = Test::with(ready_settings(), true, |fake| {
+            prepare(fake);
+            fake.icons = None;
+            fake.guns.retain(|gun, _| own.contains(gun));
+        });
+        assert_eq!(test.snapshot().gun_icons, GunIcons::Missing);
+        assert_eq!(asked(&test), 0, "not before they are needed");
         test.forget();
-        test.fire(bind(ModuleId::Damage75));
-        test.wait(Duration::from_millis(100));
+        for _ in 0..3 {
+            test.fire(bind(ModuleId::Damage75));
+            test.wait(Duration::from_millis(100));
+        }
         assert!(!test.running(MacroId::Damage75));
         assert_eq!(test.commands(), [], "7500 is not touched");
-        // In the window and over the game.
+        let text = "75 Damage is getting pictures of its guns. Try again in a moment";
+        assert_eq!(test.last_note(), text);
+        assert_eq!(test.snapshot().gun_icons, GunIcons::Loading);
+        test.ui(UiCommand::LoadGunIcons);
+        assert_eq!(asked(&test), 1);
+
+        // It says what is wrong, and only a start asks again.
+        let answer = Message::GunIcons(Err("nobody answered".into()));
+        test.controller.message(answer, test.now);
         let error = test.snapshot().errors[0].message.clone();
-        assert!(error.starts_with("75 Damage needs a picture of"), "{error}");
-        assert_eq!(test.last_note(), error);
-        for gun in Gun::ALL {
-            let named = error.contains(gun.label());
-            assert_eq!(named, missing.contains(&gun), "{error}");
-        }
+        assert!(error.contains("nobody answered"), "{error}");
+        assert_eq!(test.snapshot().gun_icons, GunIcons::Failed(error));
+        test.ui(UiCommand::LoadGunIcons);
+        assert_eq!(asked(&test), 1);
+        test.fire(bind(ModuleId::Damage75));
+        assert_eq!(asked(&test), 2);
+
+        let answer = Message::GunIcons(Ok(icons()));
+        test.controller.message(answer, test.now);
+        assert_eq!(test.snapshot().gun_icons, GunIcons::Ready);
+        assert_eq!(test.world.get().icons, Some(icons()));
+        test.wait(Duration::from_millis(100));
+        test.fire(bind(ModuleId::Damage75));
+        assert!(test.running(MacroId::Damage75));
+        test.ui(UiCommand::LoadGunIcons);
+        assert_eq!(asked(&test), 2, "never again");
     }
 
+    // The user's own pictures are enough, and those that cannot be saved too.
+    let mut test = Test::with(ready_settings(), true, |fake| {
+        prepare(fake);
+        fake.icons = None;
+        fake.fail.push("save gun icons");
+    });
+    test.ui(UiCommand::LoadGunIcons);
+    test.controller
+        .message(Message::GunIcons(Ok(icons())), test.now);
+    assert_eq!(test.snapshot().gun_icons, GunIcons::Ready);
+    assert_eq!(test.snapshot().errors.len(), 1);
+    let mut test = Test::with(ready_settings(), true, |fake| {
+        prepare(fake);
+        fake.icons = None;
+    });
+    test.fire(bind(ModuleId::Damage75));
+    assert!(test.running(MacroId::Damage75));
+    assert_eq!(asked(&test), 1);
+}
+
+#[test]
+fn damage_75_swaps_between_the_guns() {
     let mut test = ready();
     damage_75_holds(&mut test);
     test.wait(Duration::from_secs(20));
@@ -2019,6 +2086,99 @@ fn damage_75_needs_both_pictures_and_swaps_between_the_guns() {
     for module in [ModuleId::Block7500, ModuleId::Ul3074] {
         assert!(!test.controller.is_on(module), "{module:?}");
     }
+}
+
+#[test]
+fn damage_75_does_not_click_while_the_user_holds_the_left_button() {
+    let left = |test: &mut Test, down| {
+        let event = HotkeyEvent::Input {
+            key: Key::from_name("MouseLeft").unwrap(),
+            down,
+            cursor: (0, 0),
+        };
+        test.controller.hotkey(event, test.now);
+    };
+    let clicked = |test: &Test| test.calls().contains(&"press Mouse(Left)".to_owned());
+    // It is pressed while the macro runs, or was held before that.
+    for before in [false, true] {
+        let mut test = ready();
+        let held = if before {
+            vec!["MouseLeft".to_owned()]
+        } else {
+            vec![]
+        };
+        test.world.get().user_holds = held.clone();
+        test.fire(bind(ModuleId::Damage75));
+        assert!(test.calls().contains(&"input events true".to_owned()));
+        test.wait(KEY_GAP);
+        if !before {
+            left(&mut test, true);
+        }
+        test.wait(Duration::from_millis(1500));
+        assert!(!clicked(&test), "held before: {before}");
+        assert!(test.running(MacroId::Damage75));
+        left(&mut test, false);
+        test.wait(Duration::from_millis(100));
+        assert!(clicked(&test), "held before: {before}");
+    }
+
+    // One that was held at some time before is not held any more.
+    let mut test = ready();
+    left(&mut test, true);
+    test.fire(bind(ModuleId::Damage75));
+    test.wait(Duration::from_millis(1500));
+    assert!(clicked(&test));
+}
+
+#[test]
+fn damage_75_says_which_step_failed_after_5_failures() {
+    let mut test = ready();
+    test.world.get().no_guns = true;
+    test.tap(ModuleId::Damage75);
+    for _ in 0..600 {
+        if !test.running(MacroId::Damage75) {
+            break;
+        }
+        test.wait(Duration::from_millis(100));
+    }
+    assert!(!test.running(MacroId::Damage75));
+    let text = test.controller.macros.damage_75.status().text;
+    for part in ["5 failures in a row", "energy slot", "best match"] {
+        assert!(text.contains(part), "{text}");
+    }
+    // Long enough to read it in the game, and in Limiter until it is dismissed.
+    test.wait(Duration::from_secs(10));
+    assert_eq!(test.last_note(), text);
+    let errors = test.snapshot().errors.clone();
+    assert_eq!(errors.last().map(|error| &error.message), Some(&text));
+    assert!(test.world.get().held.is_empty());
+    for module in [ModuleId::Block7500, ModuleId::Ul3074] {
+        assert!(!test.controller.is_on(module), "{module:?}");
+    }
+}
+
+#[test]
+fn a_swap_without_a_loadout_page_says_why_and_lets_go_of_the_ports() {
+    let mut settings = ready_settings();
+    settings.swaps.profiles[0].port_3074 = true;
+    let mut test = Test::with(settings, true, prepare);
+    test.world.get().no_loadouts = true;
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.wait(Duration::from_secs(5));
+    assert!(!test.running(MacroId::Swap));
+    let text = test.controller.macros.swap.status().text;
+    for part in ["before the first click", "did not open", "Best match"] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert_eq!(test.last_note(), text);
+    let result = test.snapshot().swap_result.clone().unwrap();
+    assert_eq!((result.text, result.good), (text, false));
+    let commands = test.commands();
+    let ul = |on| Command::Set(Switch::PveOutbound, on);
+    assert_eq!(commands.last(), Some(&ul(false)), "{commands:?}");
+    assert!(commands.contains(&ul(true)));
+    assert!(!test.controller.is_on(ModuleId::Ul3074));
+    assert!(test.world.get().held.is_empty());
 }
 
 #[test]
@@ -2552,39 +2712,49 @@ const HALF: ScreenRect = ScreenRect {
     height: 720,
 };
 
-fn drawn_slot(index: i32) -> Point {
+/// The middle of a slot, in a game window that is this large.
+fn drawn_slot(game: Area, index: i32) -> Point {
+    let scaled = |n: i32| n * game.height / 720;
     Point {
-        x: 195 + index % 2 * 64,
-        y: 275 + index / 2 * 64,
+        x: game.x + scaled(79 + index % 4 * 64),
+        y: game.y + scaled(258 + index / 4 * 64),
     }
 }
 
-/// Destiny in [`HALF`], with 12 loadout slots if its page is open. The one with
-/// the mouse on it is lit.
-fn draw_loadouts(game: Area, page: bool, mouse: Option<Point>) -> Option<ScreenImage> {
+/// Destiny with 20 loadout slots in 4 columns, if their page is open. Equal
+/// pictures are only drawn once.
+fn draw_loadouts(game: Area, page: bool) -> Option<ScreenImage> {
+    static DRAWN: Mutex<Vec<(Area, bool, ScreenImage)>> = Mutex::new(Vec::new());
+    let mut drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner());
+    let known = drawn.iter().find(|(g, p, _)| (*g, *p) == (game, page));
+    if let Some((.., image)) = known {
+        return Some(image.clone());
+    }
     let area = ImageArea::Loadouts.area(game)?;
     let count = usize::try_from(area.width * area.height).ok()?;
-    let mut gray = vec![if page { 30 } else { 60 }; count];
-    let mut fill = |x: i32, y: i32, w: i32, h: i32, level: u8| {
-        for y in y - area.y..y - area.y + h {
-            for x in x - area.x..x - area.x + w {
+    let mut gray = vec![if page { 50 } else { 90 }; count];
+    let mut fill = |x: i32, y: i32, size: i32, level: u8| {
+        for y in y - area.y..y - area.y + size {
+            for x in x - area.x..x - area.x + size {
                 gray[usize::try_from(y * area.width + x).unwrap()] = level;
             }
         }
     };
     if page {
-        let title = drawn_slot(0);
-        fill(title.x - 29, title.y - 70, 90, 16, 240);
-        for Point { x, y } in (0..12).map(drawn_slot) {
-            let near = |m: Point| m.x.abs_diff(x) < 29 && m.y.abs_diff(y) < 29;
-            let level = if mouse.is_some_and(near) { 230 } else { 80 };
-            fill(x - 28, y - 28, 58, 58, level);
-            fill(x - 27, y - 27, 56, 56, 40);
-            fill(x - 14, y - 14, 25, 25, 130);
+        let size = 58 * game.height / 720;
+        for index in 0..20 {
+            let Point { x, y } = drawn_slot(game, index);
+            let (x, y) = (x - size / 2, y - size / 2);
+            fill(x, y, size, 197);
+            let level = [30, 140, 90, 200, 60][usize::try_from(index % 5).unwrap()];
+            fill(x + 2, y + 2, size - 4, level);
+            fill(x + size / 3, y + size / 4, size / 3, 240);
         }
     }
     let rgb = gray.into_iter().flat_map(|level| [level; 3]).collect();
-    ScreenImage::new(area, game, rgb)
+    let image = ScreenImage::new(area, game, rgb)?;
+    drawn.push((game, page, image.clone()));
+    Some(image)
 }
 
 /// The real search. It is slow without optimisation, so each is done once.
@@ -2617,7 +2787,6 @@ fn before_search() -> Test {
     settings.swaps.found_slots = Some(old_slots());
     Test::with(settings, true, |fake| {
         prepare(fake);
-        fake.loadouts = true;
         fake.game.window = Some(HALF);
     })
 }
@@ -2650,9 +2819,8 @@ fn loadouts_are_found_saved_and_used() {
     test.calls();
     test.ui(UiCommand::FindSlots);
     assert!(test.calls().contains(&"focus".to_owned()));
-    assert!(test.world.get().watching);
     test.focus(true);
-    test.wait(Duration::from_secs(3));
+    test.wait(Duration::from_millis(100));
     let search = test.snapshot().slot_search.clone().unwrap();
     assert!(search.running && !search.failed && !search.text.is_empty());
     // A second click changes nothing.
@@ -2663,21 +2831,24 @@ fn loadouts_are_found_saved_and_used() {
     test.wait(Duration::from_secs(40));
     let search = test.snapshot().slot_search.clone().unwrap();
     assert!(!search.running && !search.failed, "{search:?}");
-    assert!(search.text.contains("Found 12"), "{search:?}");
+    assert!(search.text.contains("20"), "{search:?}");
     let calls = test.calls();
-    let clicks = |call: &String| call.starts_with("click") || call.contains("Mouse(");
-    assert!(!calls.iter().any(clicks), "{calls:?}");
+    let mouse = |call: &String| {
+        let mut kinds = ["click", "move", "turn"].into_iter();
+        kinds.any(|kind| call.starts_with(kind)) || call.contains("Mouse(")
+    };
+    assert!(!calls.iter().any(mouse), "{calls:?}");
     assert!(test.world.get().held.is_empty());
-    assert!(!test.world.get().watching);
 
     let found = found_slots(test.shared.take_events());
     let [found] = &found[..] else {
         panic!("not one result: {found:?}");
     };
     assert_eq!((found.width, found.height), (1280, 720));
-    assert_eq!(found.points.len(), 12);
+    assert_eq!((found.points.len(), found.columns()), (20, 4));
+    let game = map::macro_area(HALF);
     for (index, point) in (0..).zip(&found.points) {
-        let real = drawn_slot(index);
+        let real = drawn_slot(game, index);
         let off = (point.x + 100).abs_diff(real.x) + (point.y + 50).abs_diff(real.y);
         assert!(off <= 2, "{point:?} is not {real:?}");
     }
@@ -2689,36 +2860,74 @@ fn loadouts_are_found_saved_and_used() {
     test.ui(UiCommand::SettingsChanged(Box::new(settings)));
     let saved = test.world.get().saved.clone().unwrap();
     assert_eq!(saved.swaps.found_slots.as_ref(), Some(found));
+}
 
-    // Loadout 2, in this window, after it has moved, and in another one.
-    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
-    let second = found.points[1];
-    let mut first_move = |window: ScreenRect| {
-        test.world.get().game.window = Some(window);
-        test.calls();
-        test.fire(swap);
-        test.wait(Duration::from_secs(2));
-        let calls = test.calls();
-        test.fire(swap);
-        assert!(!test.running(MacroId::Swap));
-        let mut moves = calls.into_iter().filter(|call| call.starts_with("move"));
-        moves.next().unwrap()
+/// Whether the first mouse movement is to this loadout (zero-based).
+fn first_move_is_to(calls: &[String], window: ScreenRect, index: i32) -> bool {
+    let mut moves = calls.iter().filter_map(|call| call.strip_prefix("move "));
+    let Some((x, y)) = moves.next().and_then(|at| at.split_once(' ')) else {
+        return false;
     };
-    let at = |x: i32, y: i32| format!("move {} {}", second.x + x, second.y + y);
-    assert_eq!(first_move(HALF), at(100, 50));
+    let real = drawn_slot(map::macro_area(window), index);
+    let near = |at: &str, real: i32| at.parse().is_ok_and(|at: i32| at.abs_diff(real) <= 2);
+    near(x, real.x) && near(y, real.y)
+}
+
+#[test]
+fn a_swap_finds_the_loadouts_by_itself_and_they_are_saved() {
+    let mut test = before_search();
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    // Loadout 2, in this window, after it has moved, and in another one.
     let moved = ScreenRect {
         x: 0,
         y: 30,
         ..HALF
     };
-    assert_eq!(first_move(moved), at(0, 30));
-    assert_eq!(first_move(WINDOW), "move 240 340", "the default");
+    for (window, saves) in [(HALF, true), (moved, false), (WINDOW, true)] {
+        test.world.get().game.window = Some(window);
+        test.focus(true);
+        test.calls();
+        test.fire(swap);
+        test.wait(Duration::from_secs(3));
+        let calls = test.calls();
+        assert!(first_move_is_to(&calls, window, 1), "{window:?}: {calls:?}");
+        test.fire(swap);
+        assert!(!test.running(MacroId::Swap));
+        test.wait(Duration::from_secs(1));
+        test.world.get().inventory = Inventory::default();
+        let found = found_slots(test.shared.take_events());
+        assert_eq!(found.len(), usize::from(saves), "{window:?}: {found:?}");
+        // The window saves them.
+        if let Some(found) = found.into_iter().next() {
+            assert_eq!((found.width, found.height), (window.width, window.height));
+            let mut settings = test.controller.settings.clone();
+            settings.swaps.found_slots = Some(found);
+            test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+        }
+    }
+
+    // Without slots it clicks nowhere, and what was saved stays.
+    let saved = test.controller.settings.swaps.found_slots.clone();
+    test.world.get().no_loadouts = true;
+    test.calls();
+    test.fire(swap);
+    test.wait(Duration::from_secs(10));
+    assert!(!test.running(MacroId::Swap));
+    let calls = test.calls();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("move")),
+        "{calls:?}"
+    );
+    assert!(!test.snapshot().swap_result.clone().unwrap().good);
+    assert_eq!(found_slots(test.shared.take_events()), []);
+    assert_eq!(test.controller.settings.swaps.found_slots, saved);
+    assert!(test.world.get().held.is_empty());
 }
 
 #[test]
 fn a_search_that_fails_says_why_and_keeps_the_old_slots() {
     let mut test = before_search();
-    test.world.get().loadouts = false;
+    test.world.get().no_loadouts = true;
     test.ui(UiCommand::FindSlots);
     test.wait(Duration::from_secs(95));
     let search = test.snapshot().slot_search.clone().unwrap();
@@ -2732,26 +2941,15 @@ fn a_search_that_fails_says_why_and_keeps_the_old_slots() {
     test.ui(UiCommand::FindSlots);
     test.wait(Duration::from_secs(10));
     let search = test.snapshot().slot_search.clone().unwrap();
-    assert!(search.failed && search.text.contains("Reading the screen"));
+    assert!(search.failed && search.text.contains("screen"));
     assert_kept(&mut test, "no picture");
 
-    // Without a window, and with a mouse that does not rest.
     let mut test = before_search();
     test.world.get().game.window = None;
     test.ui(UiCommand::FindSlots);
     test.wait(Duration::from_secs(10));
     assert!(test.snapshot().slot_search.clone().unwrap().failed);
     assert_kept(&mut test, "no window");
-
-    let mut test = before_search();
-    test.ui(UiCommand::FindSlots);
-    for _ in 0..400 {
-        test.world.get().travel += 3;
-        test.wait(Duration::from_millis(50));
-    }
-    let search = test.snapshot().slot_search.clone().unwrap();
-    assert!(search.text.contains("the mouse was moved"), "{search:?}");
-    assert_kept(&mut test, "a restless mouse");
 }
 
 #[test]
@@ -2781,7 +2979,7 @@ fn a_stopped_search_lets_go_and_keeps_the_old_slots() {
         }),
         ("shutdown", &|test| test.controller.shutdown(test.now)),
     ];
-    for time in [0, 10, 700, 2350, 2800, 3300, 4500, 5300] {
+    for time in [0, 10, 50, 200, 350, 500] {
         for (name, stop) in stop {
             let mut test = before_search();
             test.ui(UiCommand::FindSlots);
@@ -2811,7 +3009,7 @@ fn assert_kept_after(test: &mut Test, name: &str, what: &str) {
 
 #[test]
 fn a_crash_during_a_search_puts_everything_back() {
-    for step in ["press", "move"] {
+    for step in ["press", "release"] {
         let mut test = before_search();
         test.world.get().panic.push(step);
         let run = AssertUnwindSafe(|| {
@@ -2844,7 +3042,7 @@ fn a_search_and_the_other_input_macros_exclude_each_other() {
         assert!(test.running(MacroId::SlotFinder), "disturbed by {id:?}");
         let note = test.last_note();
         assert!(
-            note.ends_with("not started: Find my loadouts is running"),
+            note.ends_with("not started: Test detection is running"),
             "{note}"
         );
 
@@ -2856,14 +3054,14 @@ fn a_search_and_the_other_input_macros_exclude_each_other() {
         assert!(!test.running(MacroId::SlotFinder), "during {id:?}");
         assert!(test.running(id), "{id:?} was disturbed");
         let note = test.last_note();
-        assert!(note.starts_with("Find my loadouts not started: "), "{note}");
+        assert!(note.starts_with("Test detection not started: "), "{note}");
     }
 
     let mut test = before_search();
     test.set(ModuleId::GamePause, true);
     test.ui(UiCommand::FindSlots);
     assert!(!test.running(MacroId::SlotFinder));
-    let text = "Find my loadouts not started: Game Pause is on";
+    let text = "Test detection not started: Game Pause is on";
     assert_eq!(test.last_note(), text);
 }
 
@@ -2907,12 +3105,12 @@ fn a_late_result_of_a_slot_search_is_ignored() {
                 .message(Message::Sample(owner, event), test.now);
         }
         let mut answers = std::mem::take(&mut test.world.get().answers);
-        if let Some(answer) = answers.pop() {
-            break answer;
+        match answers.pop() {
+            Some(answer) if matches!(answer.1, Event::SlotsSeen { .. }) => break answer,
+            other => test.world.get().answers.extend(other),
         }
     };
     assert_eq!(late.0, MacroId::SlotFinder);
-    assert!(matches!(late.1, Event::SlotsSeen { .. }));
     let deliver = |test: &mut Test| {
         let message = Message::Sample(late.0, late.1.clone());
         test.controller.message(message, test.now);
@@ -3020,7 +3218,7 @@ fn a_search_with_blocks_on_shuts_down_cleanly_even_with_panics() {
             test.set(module, true);
         }
         test.ui(UiCommand::FindSlots);
-        test.wait(Duration::from_millis(700));
+        test.wait(Duration::from_millis(200));
         assert!(test.running(MacroId::SlotFinder));
         let on: Vec<Switch> = test
             .controller
@@ -3073,64 +3271,33 @@ fn a_search_with_blocks_on_shuts_down_cleanly_even_with_panics() {
 }
 
 #[test]
-fn found_slots_are_used_by_every_profile_and_by_quick_swap() {
-    let found = limiter_model::FoundSlots {
-        version: limiter_model::FoundSlots::VERSION,
-        width: 1280,
-        height: 720,
-        points: (0..12)
-            .map(|index| limiter_model::WindowPoint {
-                x: 30 + index,
-                y: 40 + index * 2,
-            })
-            .collect(),
-        open_mark: None,
-    };
+fn every_profile_and_quick_swap_find_the_loadouts() {
     let mut settings = ready_settings();
-    settings.swaps.found_slots = Some(found.clone());
-    // The second profile uses loadout 3 only.
+    // The second profile uses loadout 15 only, which had no default point.
     settings.swaps.profiles[1] = settings.swaps.profiles[0].clone();
     settings.swaps.profiles[1].slots[1].enabled = false;
-    settings.swaps.profiles[1].slots[2].enabled = true;
-    // QuickSwap to loadout 2.
-    settings.swaps.quick_swap.slots[1].enabled = true;
-    settings.swaps.quick_swap.slots[1].bind = Chord::new(["F5"]);
-    let mut test = Test::with(settings, true, |fake| {
-        prepare(fake);
-        fake.game.window = Some(HALF);
-    });
-    let at = |index: usize| {
-        let point = found.points[index];
-        format!("move {} {}", point.x + HALF.x, point.y + HALF.y)
-    };
+    settings.swaps.profiles[1].slots[14].enabled = true;
+    // QuickSwap to loadout 18.
+    settings.swaps.quick_swap.slots[17].enabled = true;
+    settings.swaps.quick_swap.slots[17].bind = Chord::new(["F5"]);
+    let mut test = Test::with(settings, true, prepare);
 
-    let swap1 = KeyTarget::Swap(SwapProfileId::Numbered(1));
-    test.fire(swap1);
-    test.wait(Duration::from_secs(2));
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(1));
+    test.fire(swap);
+    test.wait(Duration::from_secs(3));
     let calls = test.calls();
-    assert!(calls.contains(&at(2)), "{:?} is not {}", calls, at(2));
-    assert!(!calls.contains(&at(0)), "the defaults were used: {calls:?}");
-    test.fire(swap1);
+    assert!(first_move_is_to(&calls, WINDOW, 14), "{calls:?}");
+    test.fire(swap);
     assert!(!test.running(MacroId::Swap));
-    test.wait(Duration::from_millis(100));
-    assert!(test.world.get().held.is_empty());
-
-    let quick = KeyTarget::QuickSwap(1);
-    test.fire(quick);
-    test.wait(Duration::from_millis(20));
-    let request = *test.world.get().samples.last().unwrap();
-    assert_eq!(request.area, SampleArea::Inventory);
-    let event = Event::BorderSample {
-        id: request.id,
-        white: 10,
-    };
-    test.controller
-        .message(Message::Sample(request.owner, event), test.now);
-    test.calls();
-    test.wait(Duration::from_millis(1200));
-    let calls = test.calls();
-    assert!(calls.contains(&at(1)), "{:?} is not {}", calls, at(1));
     test.wait(Duration::from_secs(1));
+    assert!(test.world.get().held.is_empty());
+    test.world.get().inventory = Inventory::default();
+    test.calls();
+
+    test.fire(KeyTarget::QuickSwap(17));
+    test.wait(Duration::from_secs(5));
+    let calls = test.calls();
+    assert!(first_move_is_to(&calls, WINDOW, 17), "{calls:?}");
     assert!(!test.running(MacroId::Swap));
     assert!(test.world.get().held.is_empty());
 }
@@ -3139,7 +3306,7 @@ fn found_slots_are_used_by_every_profile_and_by_quick_swap() {
 fn a_settings_change_during_a_search_does_not_stop_it() {
     let mut test = before_search();
     test.ui(UiCommand::FindSlots);
-    test.wait(Duration::from_secs(2));
+    test.wait(Duration::from_millis(100));
     assert!(test.running(MacroId::SlotFinder));
     let mut settings = test.controller.settings.clone();
     settings.swaps.found_slots = None;
@@ -3152,7 +3319,7 @@ fn a_settings_change_during_a_search_does_not_stop_it() {
         panic!("not one result: {found:?}");
     };
     assert_eq!((found.width, found.height), (1280, 720));
-    assert_eq!(found.points.len(), 12);
+    assert_eq!(found.points.len(), 20);
     assert!(!test.running(MacroId::SlotFinder));
     assert!(test.world.get().held.is_empty());
     // What the user changed stays changed until the window saves the result.

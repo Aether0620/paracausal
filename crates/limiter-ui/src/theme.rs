@@ -79,25 +79,44 @@ impl Accent {
     }
 }
 
-/// The colours of an overlay widget. All but the highlight and the background
-/// change with the background, so that they can be read on it.
+/// The colours of an overlay widget. A colour that the user has chosen is used
+/// as it is, also for texts. Without one, texts are light, or dark on a light
+/// background.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WidgetColors {
-    /// Icons, times and what is on: as the user chose it.
+    /// Icons, times and what is on.
     pub highlight: Color32,
     pub text: Color32,
     pub value: Color32,
-    /// Grey: what is off, and labels.
+    /// What is off, and labels: grey, or a dimmer shade of the chosen colour.
     pub off: Color32,
     /// Always a red.
     pub warning: Color32,
     pub background: Color32,
+    /// Around texts whose chosen colour is close to the background.
+    pub outline: Option<Color32>,
 }
 
 impl WidgetColors {
-    pub fn new(highlight: Rgb, background: Rgb, opacity: f32) -> Self {
-        let rgb = Color32::from_rgb;
+    /// `highlight` is for icons if the user has not chosen a colour.
+    pub fn new(chosen: Option<Rgb>, highlight: Rgb, background: Rgb, opacity: f32) -> Self {
         let on = color(background);
+        let colors = Self::with_readable_texts(chosen.unwrap_or(highlight), on, opacity);
+        let Some(chosen) = chosen.map(color) else {
+            return colors;
+        };
+        let hard_to_read = contrast(chosen, on) < MIN_CONTRAST;
+        Self {
+            text: chosen,
+            value: chosen,
+            off: on.lerp_to_gamma(chosen, 0.55),
+            outline: hard_to_read.then(|| first_readable(&[BG, TEXT], chosen)),
+            ..colors
+        }
+    }
+
+    fn with_readable_texts(highlight: Rgb, on: Color32, opacity: f32) -> Self {
+        let rgb = Color32::from_rgb;
         Self {
             highlight: color(highlight),
             text: first_readable(&[TEXT, BG], on),
@@ -123,6 +142,7 @@ impl WidgetColors {
                 on,
             ),
             background: on.gamma_multiply(opacity),
+            outline: None,
         }
     }
 }
@@ -282,7 +302,7 @@ mod tests {
     #[test]
     fn the_default_overlay_colours_are_those_of_the_reference() {
         let o = limiter_model::Settings::default();
-        let colors = WidgetColors::new(o.general.accent, o.overlay.background_color, 1.0);
+        let colors = WidgetColors::new(None, o.general.accent, o.overlay.background_color, 1.0);
         let expected = WidgetColors {
             highlight: color(o.general.accent),
             text: TEXT,
@@ -290,6 +310,7 @@ mod tests {
             off: HINT,
             warning: WARNING,
             background: BG,
+            outline: None,
         };
         assert_eq!(colors, expected);
     }
@@ -300,7 +321,7 @@ mod tests {
         for (r, g) in steps().flat_map(|r| steps().map(move |g| (r, g))) {
             for b in steps() {
                 let on = Rgb(r, g, b);
-                let c = WidgetColors::new(Rgb(1, 2, 3), on, 0.5);
+                let c = WidgetColors::new(None, Rgb(1, 2, 3), on, 0.5);
                 for (name, text) in [
                     ("text", c.text),
                     ("value", c.value),
@@ -320,6 +341,30 @@ mod tests {
         }
         assert!(!stands_out(Rgb(250, 240, 0), Rgb(255, 255, 255)));
         assert!(stands_out(Rgb(250, 240, 0), Rgb(0, 0, 0)));
+    }
+
+    #[test]
+    fn a_chosen_colour_is_used_for_texts_as_it_is() {
+        let (dark, light) = (Rgb(0x0E, 0x0F, 0x11), Rgb(0xF4, 0xF4, 0xF0));
+        let accent = Rgb(9, 9, 9);
+        for (chosen, on, outlined) in [
+            (Rgb(0xFF, 0x60, 0xC0), dark, false),
+            (Rgb(0xFF, 0xF0, 0x20), light, true),
+            (Rgb(0x20, 0x10, 0x30), dark, true),
+            (Rgb(0x20, 0x10, 0x30), light, false),
+        ] {
+            let c = WidgetColors::new(Some(chosen), accent, on, 1.0);
+            assert_eq!([c.highlight, c.text, c.value], [color(chosen); 3]);
+            // Dimmer: closer to the background, but not the same.
+            assert!(contrast(c.off, color(on)) < contrast(c.text, color(on)));
+            assert_ne!(c.off, color(on));
+            assert_eq!(c.outline.is_some(), outlined, "{chosen} on {on}");
+            if let Some(outline) = c.outline {
+                assert!(contrast(outline, c.text) >= MIN_CONTRAST);
+            }
+            let without = WidgetColors::new(None, accent, on, 1.0);
+            assert_eq!(c.warning, without.warning, "still a red");
+        }
     }
 
     #[test]

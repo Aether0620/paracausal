@@ -181,6 +181,8 @@ fn dialogue_auto_starts_on_each_new_instance() {
         world.run_to(&mut m, round * 30_000);
         assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
         world.assert_clean(&m);
+        assert!(m.take_found().is_some());
+        world.menu.close();
     }
 }
 

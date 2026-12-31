@@ -130,6 +130,8 @@ pub struct RunWeapon {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunPlayer {
     pub name: String,
+    /// The player whose runs these are.
+    pub is_user: bool,
     /// Such as `Warlock`. May be empty.
     pub class: String,
     /// Stayed until the activity was completed.

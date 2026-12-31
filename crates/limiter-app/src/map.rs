@@ -27,7 +27,7 @@ pub enum MacroId {
     GroundSkate,
     WishWall,
     Damage75,
-    /// "Find my loadouts".
+    /// "Test detection" of the loadout slots.
     SlotFinder,
     /// Game Pause.
     Throttle,

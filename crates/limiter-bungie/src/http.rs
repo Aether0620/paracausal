@@ -8,6 +8,7 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::*;
 
 use crate::api::{parse_key, Host, Method, Request, Response, Transport, Unreachable};
+use crate::icons::IconTransport;
 
 /// The only hosts this ever connects to.
 fn address(host: Host) -> PCWSTR {
@@ -25,6 +26,8 @@ const ANSWER_TIMEOUT: i32 = 10_000;
 const READ_TIME: Duration = Duration::from_secs(20);
 /// Larger answers are not what was asked for.
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
+/// The same for a picture of a gun. They have about 6 KB.
+const MAX_ICON: usize = 256 * 1024;
 
 struct Handle(*mut c_void);
 
@@ -135,17 +138,15 @@ impl WinHttp {
         )?;
         Ok(handle)
     }
-}
 
-impl Transport for WinHttp {
-    fn send(&mut self, request: &Request, key: &Secret) -> Result<Response, Unreachable> {
-        // Checked again, since it becomes part of the headers.
-        let key = parse_key(key.expose()).ok_or(Unreachable)?;
+    /// Sends a request with these headers, and reads at most this many bytes.
+    fn exchange(
+        &mut self,
+        request: &Request,
+        headers: &str,
+        limit: usize,
+    ) -> Result<Response, Unreachable> {
         let handle = self.open(request)?;
-        let headers = format!(
-            "X-API-Key: {}\r\nAccept: application/json\r\nContent-Type: application/json\r\n",
-            key.expose()
-        );
         let headers: Vec<u16> = headers.encode_utf16().collect();
         let body = request.body.as_deref().unwrap_or("").as_bytes();
         let length = u32::try_from(body.len()).map_err(|_| Unreachable)?;
@@ -192,7 +193,7 @@ impl Transport for WinHttp {
                 break;
             }
             answer.extend_from_slice(&buffer[..(read as usize).min(buffer.len())]);
-            if answer.len() > MAX_ANSWER || started.elapsed() > READ_TIME {
+            if answer.len() > limit || started.elapsed() > READ_TIME {
                 return Err(Unreachable);
             }
         }
@@ -200,6 +201,31 @@ impl Transport for WinHttp {
             status: u16::try_from(status).unwrap_or(0),
             body: answer,
         })
+    }
+}
+
+impl Transport for WinHttp {
+    fn send(&mut self, request: &Request, key: &Secret) -> Result<Response, Unreachable> {
+        // Checked again, since it becomes part of the headers.
+        let key = parse_key(key.expose()).ok_or(Unreachable)?;
+        let headers = format!(
+            "X-API-Key: {}\r\nAccept: application/json\r\nContent-Type: application/json\r\n",
+            key.expose()
+        );
+        self.exchange(request, &headers, MAX_ANSWER)
+    }
+}
+
+/// Has no key to send.
+impl IconTransport for WinHttp {
+    fn icon(&mut self, path: &str) -> Result<Response, Unreachable> {
+        let request = Request {
+            host: Host::Www,
+            method: Method::Get,
+            path: path.to_owned(),
+            body: None,
+        };
+        self.exchange(&request, "Accept: image/jpeg\r\n", MAX_ICON)
     }
 }
 
@@ -225,6 +251,14 @@ mod tests {
         let name = |host| unsafe { address(host).to_string() }.unwrap();
         assert_eq!(name(Host::Www), "www.bungie.net");
         assert_eq!(name(Host::Stats), "stats.bungie.net");
+    }
+
+    /// Contacts www.bungie.net, so it only runs when asked for.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn bungie_has_all_pictures_of_the_guns() {
+        let icons = crate::load_gun_icons(&mut WinHttp::new()).unwrap();
+        assert_eq!(icons.len(), crate::GUN_LOOKS.len());
     }
 
     #[test]

@@ -19,6 +19,9 @@ use crate::map::MacroId;
 /// An error as text for the user.
 pub type Outcome<T = ()> = Result<T, String>;
 
+/// Bungie's pictures, one for each of [`limiter_bungie::GUN_LOOKS`].
+pub type GunPictures = Vec<GunPicture>;
+
 /// Best times by activity.
 pub type Bests = BTreeMap<String, Duration>;
 
@@ -35,6 +38,8 @@ pub enum Message {
     Picked(FileTarget, Outcome<Option<PathBuf>>),
     /// There is news from Bungie.
     Bungie(BungieState),
+    /// Bungie's pictures of the guns, or why there are none.
+    GunIcons(Outcome<GunPictures>),
     /// Something failed in the background.
     Problem(String),
     /// Shut down.
@@ -124,6 +129,11 @@ pub trait World: Send {
 
     /// The picture the user took of a gun.
     fn gun_picture(&mut self, gun: Gun) -> Outcome<Option<GunPicture>>;
+    /// Bungie's pictures of the guns, if they were saved.
+    fn gun_icons(&mut self) -> Option<GunPictures>;
+    fn save_gun_icons(&mut self, icons: &GunPictures) -> Outcome;
+    /// Asks Bungie for them. Always answered with [`Message::GunIcons`].
+    fn load_gun_icons(&mut self);
     /// Saves the picture, or deletes it.
     fn save_gun_picture(&mut self, gun: Gun, picture: Option<&GunPicture>) -> Outcome;
 

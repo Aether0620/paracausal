@@ -15,7 +15,7 @@ use limiter_model::{
 use crate::backend::{Backend, Waker};
 use crate::icons::Icon;
 use crate::overlay::{lock, Shared, Windows};
-use crate::pages::{self, Capture, Cx, Page, UiState};
+use crate::pages::{self, run, Capture, Cx, Page, UiState};
 use crate::theme::*;
 use crate::widgets::{click_area, text, text_elided};
 use crate::APP_NAME;
@@ -170,6 +170,7 @@ impl UiApp {
             .send(UiCommand::SettingsChanged(Box::new(self.settings.clone())));
         ctx.request_repaint_of(crate::overlay::overlay_viewport());
         ctx.request_repaint_of(crate::overlay::crosshair_viewport());
+        ctx.request_repaint_of(run::run_viewport());
     }
 
     /// Takes over widget positions changed on the overlay.
@@ -387,8 +388,12 @@ impl eframe::App for UiApp {
         self.apply_moved_widgets(ctx);
         self.sync_settings(ctx);
         let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
-        if hidden && self.plan_windows(ctx, &self.shared.backend.snapshot()) != self.windows {
-            // Only `ui` can open, move or close the overlay windows.
+        let outdated = || {
+            lock(&self.shared.run).is_outdated()
+                || self.plan_windows(ctx, &self.shared.backend.snapshot()) != self.windows
+        };
+        if hidden && outdated() {
+            // Only `ui` can open, move or close the other windows.
             ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
         }
     }
@@ -434,6 +439,8 @@ impl eframe::App for UiApp {
         }
         self.windows = self.plan_windows(&ctx, &snapshot);
         self.windows.show(&ctx, &self.shared);
+        let capturing = self.state.capture.is_some();
+        run::show(&ctx, &self.shared, &snapshot, capturing);
     }
 }
 
@@ -853,6 +860,60 @@ mod tests {
         assert_eq!(h.app.accent.main, color(Settings::default().general.accent));
     }
 
+    #[test]
+    fn a_chosen_colour_is_also_that_of_the_texts() {
+        use limiter_model::{Level, Notification, Rgb};
+        let mut settings = Settings::default();
+        settings.overlay.net_monitor.enabled = true;
+        settings.overlay.activity_timer.enabled = true;
+        settings.overlay.notifications.enabled = true;
+        let mut h = Harness::new(settings);
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            snapshot.game.focused = true;
+            snapshot.rates.insert(
+                limiter_model::Port::P3074,
+                limiter_model::PortRate {
+                    download: 1500.0,
+                    upload: 0.0,
+                },
+            );
+            snapshot.notifications = vec![Notification {
+                text: "Careful".into(),
+                level: Level::Warning,
+            }];
+        }
+        let colors = |h: &mut Harness| {
+            let output = overlay_output(h, vec2(1920.0, 1079.0), 1.0);
+            [
+                "3074", "1.5 KB/s", "0 B/s", "ACTIVITY", "0:00", "Careful", "!",
+            ]
+            .map(|text| text_colors(&output, text)[0])
+        };
+        // Nothing is chosen: as it was.
+        let before = colors(&mut h);
+        assert_eq!(before, [VALUE, TEXT, HINT, HINT, TEXT, TEXT, WARNING]);
+
+        // For all widgets, and then another one for one of them.
+        let (pink, yellow) = (Rgb(0xFF, 0x60, 0xC0), Rgb(0xF0, 0xE0, 0x40));
+        let dim = |chosen| {
+            let background = Settings::default().overlay.background_color;
+            WidgetColors::new(Some(chosen), chosen, background, 1.0).off
+        };
+        h.app.settings.overlay.color = Some(pink);
+        let (main, dimmed) = (color(pink), dim(pink));
+        let expected = [main, main, dimmed, dimmed, main, main, WARNING];
+        assert_eq!(colors(&mut h), expected);
+        h.app.settings.overlay.net_monitor.color = Some(yellow);
+        let own = color(yellow);
+        let expected = [own, own, dim(yellow), dimmed, main, main, WARNING];
+        assert_eq!(colors(&mut h), expected);
+        h.app.settings.overlay.color = None;
+        let expected = [own, own, dim(yellow), HINT, TEXT, TEXT, WARNING];
+        assert_eq!(colors(&mut h), expected);
+    }
+
     // ---- Title bar ----
 
     /// What was asked of the main window.
@@ -1108,7 +1169,7 @@ mod tests {
         let (id, rect) = moved[3];
         h.click(rect.center().x, rect.center().y);
         assert_eq!(h.sent(), [UiCommand::OpenRun(Some(id))]);
-        h.app.state.open_run = None;
+        lock(&h.app.shared.run).open = None;
         h.frame(vec![]);
 
         // The filter starts at the top again.
@@ -1129,21 +1190,128 @@ mod tests {
         assert!(label(&mut h) < before);
     }
 
+    /// The run window as Windows would show it.
+    struct RunFrame {
+        /// Where it is, in pixels.
+        at: Pos2,
+        size: egui::Vec2,
+        pixels_per_point: f32,
+        closed_by_windows: bool,
+    }
+
+    const RUN_FRAME: RunFrame = RunFrame {
+        at: pos2(48.0, 48.0),
+        size: vec2(640.0, 640.0),
+        pixels_per_point: 1.0,
+        closed_by_windows: false,
+    };
+
+    fn is_run_open(h: &mut Harness) -> bool {
+        let output = h.frame(vec![]);
+        output.viewport_output.contains_key(&run::run_viewport())
+    }
+
+    /// Draws only the run window.
+    fn run_frame(h: &mut Harness, frame: &RunFrame, events: Vec<Event>) -> FullOutput {
+        let output = h.frame(vec![]);
+        let draw = output.viewport_output[&run::run_viewport()]
+            .viewport_ui_cb
+            .clone()
+            .expect("a deferred viewport, which does not hold up the main window");
+        h.time += 0.05;
+        let scale = frame.pixels_per_point;
+        let info = ViewportInfo {
+            native_pixels_per_point: Some(scale),
+            outer_rect: Some(Rect::from_min_size(frame.at / scale, frame.size)),
+            events: frame
+                .closed_by_windows
+                .then_some(egui::ViewportEvent::Close)
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        let input = RawInput {
+            viewport_id: run::run_viewport(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, frame.size)),
+            viewports: [
+                (ViewportId::ROOT, ViewportInfo::default()),
+                (run::run_viewport(), info),
+            ]
+            .into_iter()
+            .collect(),
+            time: Some(h.time),
+            events,
+            ..Default::default()
+        };
+        let mut output = h.ctx.run_ui(input, |ui| draw(ui));
+        output.textures_delta.clear();
+        output
+    }
+
+    fn run_window(h: &mut Harness) -> FullOutput {
+        run_frame(h, &RUN_FRAME, vec![]);
+        run_frame(h, &RUN_FRAME, vec![])
+    }
+
+    fn primary(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn click_run(h: &mut Harness, at: Pos2) {
+        for event in [
+            Event::PointerMoved(at),
+            primary(at, true),
+            primary(at, false),
+        ] {
+            run_frame(h, &RUN_FRAME, vec![event]);
+        }
+        // It may be closed now.
+        h.frame(vec![]);
+    }
+
+    fn open_run(h: &mut Harness, id: i64) {
+        {
+            let mut window = lock(&h.app.shared.run);
+            window.open = Some(id);
+            window.player = Some(0);
+        }
+        h.frame(vec![]);
+        h.sent();
+    }
+
+    fn opened_run(h: &Harness) -> Option<i64> {
+        lock(&h.app.shared.run).open
+    }
+
+    fn ready(players: Vec<limiter_model::RunPlayer>) -> limiter_model::RunReport {
+        limiter_model::RunReport::Ready(Arc::new(limiter_model::RunDetails {
+            from_start: Some(false),
+            players,
+        }))
+    }
+
     #[test]
-    fn a_run_opens_in_a_panel_that_shows_every_state() {
-        use limiter_model::{RunDetails, RunPlayer, RunReport};
+    fn a_run_opens_in_a_window_that_shows_every_state() {
+        use limiter_model::{RunPlayer, RunReport};
         let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
         let row = find(&h.frame(vec![]), "Control").center();
+        assert!(!is_run_open(&mut h));
         h.sent();
         h.click(row.x, row.y);
         assert_eq!(h.sent(), [UiCommand::OpenRun(Some(5))]);
         let has = |h: &mut Harness, wanted: &str| {
-            h.frame(vec![]);
-            let shown = texts(&h.frame(vec![]));
+            let shown = texts(&run_window(h));
             shown.iter().any(|t| t.contains(wanted))
         };
-        // The header is there at once.
-        assert!(has(&mut h, "lasted 10:05"));
+        // What the list knows is there at once.
+        for wanted in ["Control", "Defeat", "10:05"] {
+            assert!(has(&mut h, wanted), "{wanted}");
+        }
         assert!(has(&mut h, "The players are being looked up."));
         set_report(&h, RunReport::Loading);
         assert!(has(&mut h, "The players are being looked up."));
@@ -1159,12 +1327,13 @@ mod tests {
         set_report(&h, RunReport::Failed("Bungie has no report.".into()));
         assert!(has(&mut h, "Bungie has no report."));
         assert!(!has(&mut h, "looked up"));
-        let retry = find(&h.frame(vec![]), "Try again").center();
-        h.click(retry.x, retry.y);
+        let retry = find(&run_window(&mut h), "Try again").center();
+        click_run(&mut h, retry);
         assert_eq!(h.sent(), [UiCommand::OpenRun(Some(5))]);
 
         let me = RunPlayer {
             name: "Me".into(),
+            is_user: true,
             class: "Titan".into(),
             completed: Some(true),
             time_played: Some(Duration::from_secs(601)),
@@ -1179,50 +1348,71 @@ mod tests {
             completed: Some(false),
             ..Default::default()
         };
-        set_report(
-            &h,
-            RunReport::Ready(Arc::new(RunDetails {
-                from_start: Some(false),
-                players: vec![me, left],
-            })),
-        );
-        h.frame(vec![]);
-        let shown = texts(&h.frame(vec![]));
-        let more = shown.iter().find(|t| t.starts_with("lasted")).unwrap();
-        assert!(more.contains("2 players") && more.contains("from a checkpoint"));
-        for wanted in ["Titan", "20", "8", "3", "2.50", "10:01", "left early"] {
+        set_report(&h, ready(vec![me, left]));
+        let output = run_window(&mut h);
+        let shown = texts(&output);
+        let more = shown.iter().find(|t| t.contains("2 players")).unwrap();
+        assert!(more.contains("from a checkpoint"));
+        for wanted in ["Titan", "20", "8", "3", "2.50", "left early"] {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         let count = |shown: &[String], wanted: &str| shown.iter().filter(|t| *t == wanted).count();
-        // Three kinds of kills of the first player, everything of the second,
-        // and the sums, which are not known either.
-        assert_eq!(count(&shown, "-"), 3 + 5 + 4, "{shown:?}");
-        assert_eq!(count(&shown, "0"), 1, "only the grenades: {shown:?}");
+        // The date, and everything of the second player.
+        assert_eq!(count(&shown, "-"), 1 + 5, "{shown:?}");
+        assert_eq!(count(&shown, "0"), 0, "{shown:?}");
+        // The rest is in one line, only for the opened player.
+        let line = "Time played 10:01  \u{b7}  Precision -  \u{b7}  Grenade 0";
+        assert_eq!(shown.iter().filter(|t| t.contains(line)).count(), 1);
+        for hidden in ["Time", "Grenade", "Team"] {
+            assert_eq!(count(&shown, hidden), 0, "{hidden}: {shown:?}");
+        }
+
+        // Every number is under its heading, and the own row stands out.
+        for (heading, value) in [
+            ("Kills", "20"),
+            ("Deaths", "8"),
+            ("Assists", "3"),
+            ("K/D", "2.50"),
+        ] {
+            let (heading, value) = (find(&output, heading), find(&output, value));
+            assert!((heading.right() - value.right()).abs() < 2.0);
+        }
+        let sizes = ["Control", "Me", "Gone", "Kills"].map(|t| {
+            let heights = output.shapes.iter().filter_map(|c| match &c.shape {
+                Shape::Text(s) if s.galley.job.text == t => {
+                    Some(s.galley.job.sections[0].format.font_id.size)
+                }
+                _ => None,
+            });
+            heights.fold(0.0, f32::max)
+        });
+        assert!(sizes.windows(2).all(|s| s[0] > s[1]), "{sizes:?}");
+        let mark = fills(&output).into_iter().find(|r| r.rect.width() == 3.0);
+        let mark = mark.expect("a mark beside the own row");
+        assert_eq!(mark.fill, h.app.accent.main);
+        assert!(mark.rect.y_range().contains(find(&output, "Me").center().y));
 
         // More about the other player instead.
-        let other = find(&h.frame(vec![]), "Gone").center();
-        h.click(other.x, other.y);
+        let other = find(&output, "Gone").center();
+        click_run(&mut h, other);
         assert_eq!(h.sent(), [UiCommand::OpenPlayer(Some(1))]);
-        h.frame(vec![]);
-        let shown = texts(&h.frame(vec![]));
-        assert_eq!((count(&shown, "-"), count(&shown, "0")), (4 + 5 + 4, 0));
+        let shown = texts(&run_window(&mut h));
+        assert!(shown.iter().any(|t| t.starts_with("Time played -")));
+        assert!(!shown.iter().any(|t| t.contains("10:01")));
         assert!(!shown.iter().any(|t| t.contains("use of")), "{shown:?}");
     }
 
     #[test]
-    fn an_opened_player_shows_the_weapons_and_many_can_be_scrolled() {
-        use limiter_model::{RunDetails, RunPlayer, RunReport, RunWeapon};
+    fn weapons_are_side_by_side_and_wrap() {
+        use limiter_model::{RunPlayer, RunWeapon};
         let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
-        let ready = |weapons: Vec<RunWeapon>| {
+        let report = |weapons: Vec<RunWeapon>| {
             let player = |name: &str, weapons| RunPlayer {
                 name: name.into(),
                 weapons,
                 ..Default::default()
             };
-            RunReport::Ready(Arc::new(RunDetails {
-                from_start: None,
-                players: vec![player("Me", weapons), player("Other", Vec::new())],
-            }))
+            ready(vec![player("Me", weapons), player("Other", Vec::new())])
         };
         let weapon = |hash, name: Option<&str>, kills, precision_kills| RunWeapon {
             hash,
@@ -1230,149 +1420,184 @@ mod tests {
             kills,
             precision_kills,
         };
-        set_report(
-            &h,
-            ready(vec![
-                weapon(1, Some("Big Gun"), Some(41), Some(17)),
-                weapon(2, None, Some(23), None),
-                weapon(3, Some("Unknown weapon"), None, None),
-            ]),
-        );
-        h.app.state.open_run = Some(5);
-        h.app.state.run_player = Some(0);
-        h.frame(vec![]);
-        let output = h.frame(vec![]);
-        let line = |name: &str| find(&output, name).center().y;
-        for (name, number) in [("Big Gun", "41"), ("Big Gun", "17"), ("Looking up", "23")] {
-            let gap = line(name) - line(number);
-            assert!(gap.abs() < 4.0, "{name} and {number}: {gap}");
+        let long = "A weapon with a name that is much longer than its place has room for";
+        let some = vec![
+            weapon(1, Some("Big Gun"), Some(41), Some(17)),
+            weapon(2, None, Some(23), None),
+            weapon(3, Some(long), Some(22), None),
+            weapon(4, Some("Fourth"), Some(21), None),
+            weapon(5, Some("Unknown weapon"), None, None),
+        ];
+        set_report(&h, report(some));
+        open_run(&mut h, 5);
+        let output = run_window(&mut h);
+        let place = |output: &FullOutput, name: &str| find(output, name);
+        // The kills are right under the name, and larger.
+        for (name, kills) in [("Big Gun", "41"), ("Looking up", "23"), (long, "22")] {
+            let (name, kills) = (place(&output, name), place(&output, kills));
+            assert!((name.left() - kills.left()).abs() < 3.0, "{name} {kills}");
+            let gap = kills.top() - name.bottom();
+            assert!((-6.0..8.0).contains(&gap), "{name} {kills}");
+            assert!(kills.height() > name.height());
         }
-        assert!(line("Big Gun") < line("Looking up"));
-        assert!(line("Looking up") < line("Unknown weapon"));
-        // One of the second weapon and two of the third. The rest is as without.
+        assert!(!texts(&output).iter().any(|t| t == "17"), "no precision");
+        // One of the fifth weapon, the date, and both players.
         let dashes = texts(&output).iter().filter(|t| *t == "-").count();
-        assert_eq!(dashes, 3 + 5 + 4 + 5 + 4);
+        assert_eq!(dashes, 1 + 1 + 5 + 5);
+        // Four fit, and the fifth is on the next line below the first.
+        let names = ["Big Gun", "Looking up", long, "Fourth", "Unknown weapon"];
+        let at = names.map(|name| place(&output, name));
+        for pair in at[..4].windows(2) {
+            assert!((pair[0].center().y - pair[1].center().y).abs() < 2.0);
+            assert!(pair[0].right() < pair[1].left(), "{pair:?}");
+        }
+        assert!(at[4].top() > place(&output, "41").bottom());
+        assert!((at[4].left() - at[0].left()).abs() < 2.0);
+        // Fewer in a narrow window.
+        let narrow = RunFrame {
+            size: vec2(520.0, 640.0),
+            ..RUN_FRAME
+        };
+        run_frame(&mut h, &narrow, vec![]);
+        let output = run_frame(&mut h, &narrow, vec![]);
+        assert!(place(&output, "Fourth").top() > place(&output, "Big Gun").bottom());
+
+        // The full name on hover.
+        let over = place(&run_window(&mut h), long).center();
+        run_frame(&mut h, &RUN_FRAME, vec![Event::PointerMoved(over)]);
+        for _ in 0..30 {
+            run_frame(&mut h, &RUN_FRAME, vec![]);
+        }
+        let output = run_frame(&mut h, &RUN_FRAME, vec![]);
+        let whole = output.shapes.iter().any(|c| match &c.shape {
+            Shape::Text(t) => t.galley.job.text == long && !t.galley.elided,
+            _ => false,
+        });
+        assert!(whole, "{:?}", texts(&output));
+        run_frame(&mut h, &RUN_FRAME, vec![Event::PointerGone]);
 
         // Why it takes long.
         let help = limiter_model::BungieStatus::Maintenance.help();
-        assert!(!texts(&output).iter().any(|t| t == help));
-        let status = |status| {
+        assert!(!texts(&run_window(&mut h)).iter().any(|t| t == help));
+        {
             let mut snapshot = lock(&h.fake.snapshot);
             let mut state = (*snapshot.bungie).clone();
-            state.status = status;
+            state.status = limiter_model::BungieStatus::Maintenance;
             snapshot.bungie = Arc::new(state);
-        };
-        status(limiter_model::BungieStatus::Maintenance);
-        let shown = texts(&h.frame(vec![]));
-        // Also in the card behind the panel.
-        assert_eq!(shown.iter().filter(|t| *t == help).count(), 2, "{shown:?}");
+        }
+        assert!(texts(&run_window(&mut h)).iter().any(|t| t == help));
 
         // Closed, and nothing about weapons is left.
-        let me = find(&output, "Me").center();
+        let me = find(&run_window(&mut h), "Me").center();
         h.sent();
-        h.click(me.x, me.y);
+        click_run(&mut h, me);
         assert_eq!(h.sent(), [UiCommand::OpenPlayer(None)]);
-        assert!(!texts(&h.frame(vec![])).iter().any(|t| t == "Big Gun"));
+        let output = run_window(&mut h);
+        assert!(!texts(&output).iter().any(|t| t == "Big Gun"));
         // A player without any.
-        let other = find(&h.frame(vec![]), "Other").center();
-        h.click(other.x, other.y);
-        let shown = texts(&h.frame(vec![]));
+        let other = find(&output, "Other").center();
+        click_run(&mut h, other);
+        let shown = texts(&run_window(&mut h));
         assert!(shown.iter().any(|t| t == "No weapons in the report."));
 
         // Far more than there is room for.
-        let long = "A weapon with a name that is much longer than the panel has room for, really";
         let mut many: Vec<_> = (0..80)
             .map(|n| weapon(n + 10, Some(long), Some(9), Some(9)))
             .collect();
         many.push(weapon(9, Some("Last Gun"), Some(1), None));
-        set_report(&h, ready(many));
-        h.app.state.run_player = Some(0);
-        for _ in 0..3 {
-            h.frame(vec![]);
-        }
-        let output = h.frame(vec![]);
-        let border = fills(&output)
-            .into_iter()
-            .find(|rect| rect.stroke.color == DROP_BORDER)
-            .expect("the border of the panel")
-            .rect;
-        assert!(
-            border.bottom() < 792.0 && border.width() < 601.0,
-            "{border}"
-        );
+        set_report(&h, report(many));
+        lock(&h.app.shared.run).player = Some(0);
         let visible = |output: &FullOutput| {
             output.shapes.iter().any(|c| match &c.shape {
                 Shape::Text(t) if t.galley.job.text == "Last Gun" => {
-                    let rect = t.visual_bounding_rect();
-                    c.clip_rect.contains_rect(rect) && border.contains_rect(rect)
+                    c.clip_rect.contains_rect(t.visual_bounding_rect())
                 }
                 _ => false,
             })
         };
-        assert!(!visible(&output));
+        assert!(!visible(&run_window(&mut h)));
         for _ in 0..60 {
-            h.frame(vec![
-                Event::PointerMoved(border.center()),
-                Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, -100.0),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Wheel,
-                    modifiers: Modifiers::NONE,
-                },
-            ]);
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -100.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            };
+            let over = Event::PointerMoved(pos2(300.0, 400.0));
+            run_frame(&mut h, &RUN_FRAME, vec![over, wheel]);
         }
-        let mut found = false;
-        // The other player is below the weapons, so it may be just above.
-        for _ in 0..10 {
-            found |= visible(&h.frame(vec![]));
-        }
-        assert!(found, "the last weapon can be scrolled to");
+        assert!(visible(&run_window(&mut h)), "can be scrolled to");
+    }
+
+    fn run_commands(output: &FullOutput) -> &[ViewportCommand] {
+        &output.viewport_output[&run::run_viewport()].commands
     }
 
     #[test]
-    fn the_run_panel_can_be_moved_and_closed() {
-        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
-        let open = |h: &mut Harness| {
-            h.app.state.open_run = Some(5);
-            for _ in 0..4 {
-                h.frame(vec![]);
+    fn the_run_window_can_be_moved_resized_and_closed() {
+        let runs = vec![
+            bungie_run(5, "Control", Some(true)),
+            bungie_run(6, "Clash", Some(true)),
+        ];
+        let mut h = with_runs(runs);
+        open_run(&mut h, 5);
+        let output = h.frame(vec![]);
+        let builder = &output.viewport_output[&run::run_viewport()].builder;
+        assert_eq!(builder.resizable, Some(true));
+        assert!(builder.min_inner_size.is_some());
+        assert_eq!(builder.decorations, Some(false));
+        // An ordinary window: not over the game, and it takes clicks.
+        assert_eq!(builder.window_level, None);
+        assert_eq!(builder.mouse_passthrough, None);
+
+        run_window(&mut h);
+        for (at, wanted) in [
+            (pos2(300.0, 20.0), ViewportCommand::StartDrag),
+            (
+                pos2(638.0, 300.0),
+                ViewportCommand::BeginResize(egui::ResizeDirection::East),
+            ),
+            (
+                pos2(637.0, 637.0),
+                ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast),
+            ),
+        ] {
+            run_frame(&mut h, &RUN_FRAME, vec![Event::PointerMoved(at)]);
+            let mut asked = Vec::new();
+            for event in [
+                primary(at, true),
+                Event::PointerMoved(at + vec2(-20.0, 8.0)),
+                primary(at + vec2(-20.0, 8.0), false),
+            ] {
+                let output = run_frame(&mut h, &RUN_FRAME, vec![event]);
+                asked.extend(run_commands(&output).to_vec());
             }
-            h.sent();
-        };
-        let place = |h: &mut Harness| {
-            let output = h.frame(vec![]);
-            let text = output.shapes.iter().find_map(|c| match &c.shape {
-                Shape::Text(t) if t.galley.job.text.starts_with("lasted") => Some(t.pos),
-                _ => None,
-            });
-            text.expect("the panel is open")
-        };
-        open(&mut h);
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let before = place(&mut h);
-        let drag = |h: &mut Harness, from: Pos2, by: egui::Vec2| {
-            h.frame(vec![Event::PointerMoved(from)]);
-            h.frame(vec![button(from, true)]);
-            h.frame(vec![Event::PointerMoved(from + by * 0.5)]);
-            h.frame(vec![Event::PointerMoved(from + by)]);
-            h.frame(vec![button(from + by, false)]);
-            h.frame(vec![Event::PointerGone]);
-        };
-        drag(&mut h, pos2(400.0, 125.0), vec2(20.0, 200.0));
-        let after = place(&mut h);
-        assert!((after - before - vec2(20.0, 200.0)).length() < 2.0);
-        // Never over the title bar or out of the window.
-        drag(&mut h, pos2(420.0, 325.0), vec2(300.0, -900.0));
-        let after = place(&mut h);
-        assert!(after.y > 90.0 && after.x < 400.0, "{after}");
+            assert_eq!(asked, [wanted]);
+        }
         assert_eq!(h.sent(), [], "moving is not a click");
 
+        // Another run in the same window, which comes to the front. The window
+        // is not made again.
+        let output = h.frame(vec![]);
+        let before = output.viewport_output[&run::run_viewport()].builder.clone();
+        let other = find(&output, "Clash").center();
+        h.frame(vec![Event::PointerMoved(other)]);
+        h.frame(vec![primary(other, true)]);
+        let output = h.frame(vec![primary(other, false)]);
+        assert!(run_commands(&output).contains(&ViewportCommand::Focus));
+        assert_eq!(h.sent(), [UiCommand::OpenRun(Some(6))]);
+        let output = h.frame(vec![]);
+        let after = &output.viewport_output[&run::run_viewport()];
+        assert_eq!(after.builder.position, before.position);
+        assert!(
+            !after.commands.contains(&ViewportCommand::Focus),
+            "only once"
+        );
+        assert!(texts(&run_window(&mut h)).iter().any(|t| t == "Clash"));
+
+        // Escape closes it, but not while a key is captured, nor in the main
+        // window.
         let escape = Event::Key {
             key: egui::Key::Escape,
             physical_key: None,
@@ -1380,34 +1605,96 @@ mod tests {
             repeat: false,
             modifiers: Modifiers::NONE,
         };
-        h.frame(vec![escape]);
-        assert_eq!(h.app.state.open_run, None);
+        h.frame(vec![escape.clone()]);
+        assert_eq!(opened_run(&h), Some(6));
+        h.app.state.capture = Some(Capture::Key(KeyTarget::Bind(BindAction::ArmTimer)));
+        run_frame(&mut h, &RUN_FRAME, vec![escape.clone()]);
+        assert_eq!(opened_run(&h), Some(6));
+        h.app.state.capture = None;
+        run_frame(&mut h, &RUN_FRAME, vec![escape]);
         assert_eq!(h.sent(), [UiCommand::OpenRun(None)]);
+        assert!(!is_run_open(&mut h));
 
-        // The cross, on the right of the title.
-        open(&mut h);
-        let title = place(&mut h);
-        h.click(title.x, title.y);
-        assert_eq!(h.app.state.open_run, Some(5));
-        let output = h.frame(vec![]);
-        let border = fills(&output)
-            .into_iter()
-            .find(|rect| rect.stroke.color == DROP_BORDER)
-            .expect("the border of the panel");
-        let cross = border.rect.right_top() + vec2(-22.0, 22.0);
-        h.click(cross.x, cross.y);
-        assert_eq!(h.app.state.open_run, None);
+        // The cross, and what Windows offers.
+        open_run(&mut h, 5);
+        run_window(&mut h);
+        click_run(&mut h, pos2(616.0, 20.0));
         assert_eq!(h.sent(), [UiCommand::OpenRun(None)]);
+        assert!(!is_run_open(&mut h));
+        open_run(&mut h, 5);
+        let closed = RunFrame {
+            closed_by_windows: true,
+            ..RUN_FRAME
+        };
+        run_frame(&mut h, &closed, vec![]);
+        assert!(!is_run_open(&mut h));
+        h.sent();
 
-        // Another page, or a run that is no longer in the list.
-        open(&mut h);
+        // It stays on other pages, but not without its run.
+        open_run(&mut h, 5);
         h.app.open_page(Page::Log);
-        h.frame(vec![]);
+        assert!(is_run_open(&mut h));
+        assert_eq!(h.sent(), []);
+        lock(&h.app.shared.run).open = Some(77);
+        assert!(!is_run_open(&mut h));
         assert_eq!(h.sent(), [UiCommand::OpenRun(None)]);
-        h.app.open_page(Page::Home);
-        h.app.state.open_run = Some(77);
+    }
+
+    #[test]
+    fn the_run_window_opens_again_where_it_was() {
+        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
+        let builder = |h: &mut Harness| {
+            let output = h.frame(vec![]);
+            let builder = &output.viewport_output[&run::run_viewport()].builder;
+            (builder.position.unwrap(), builder.inner_size.unwrap())
+        };
+        let position = |output: &FullOutput| {
+            run_commands(output).iter().find_map(|c| match c {
+                ViewportCommand::OuterPosition(at) => Some(*at),
+                _ => None,
+            })
+        };
+        open_run(&mut h, 5);
+        let first = builder(&mut h);
+        // The user moves it to another monitor and makes it larger.
+        let moved = RunFrame {
+            at: pos2(-900.0, 300.0),
+            size: vec2(700.0, 800.0),
+            pixels_per_point: 1.0,
+            closed_by_windows: false,
+        };
+        let output = run_window(&mut h);
+        assert_eq!(position(&output), None);
+        let output = run_frame(&mut h, &moved, vec![]);
+        assert_eq!(position(&output), None, "it goes where the user wants");
+        assert_eq!(builder(&mut h), first, "and is not moved back");
+        lock(&h.app.shared.run).open = None;
+        assert!(!is_run_open(&mut h));
+        open_run(&mut h, 5);
+        assert_eq!(builder(&mut h), (moved.at, moved.size));
+
+        // Windows put it elsewhere, because of a scaling of 150 %.
+        let elsewhere = RunFrame {
+            at: pos2(-600.0, 200.0),
+            pixels_per_point: 1.5,
+            ..moved
+        };
+        run_frame(&mut h, &elsewhere, vec![]);
+        let state = lock(&h.app.shared.run).open;
+        assert_eq!(state, Some(5));
+    }
+
+    #[test]
+    fn the_run_window_opens_and_closes_while_the_main_one_is_hidden() {
+        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
+        open_run(&mut h, 5);
+        run_window(&mut h);
+        assert!(!lock(&h.app.shared.run).is_outdated());
+        lock(&h.app.shared.run).open = None;
+        // The main window is asked to draw, or the other one would stay.
+        assert!(lock(&h.app.shared.run).is_outdated());
         h.frame(vec![]);
-        assert_eq!(h.app.state.open_run, None);
+        assert!(!lock(&h.app.shared.run).is_outdated());
     }
 
     #[test]
@@ -1551,10 +1838,10 @@ mod tests {
         let names = shown.iter().filter(|t| *t == "Last Wish");
         assert_eq!(names.count(), 1, "only once: {shown:?}");
         assert!(!shown.iter().any(|t| t == "Friend"));
-        h.app.state.open_run = Some(5);
-        h.frame(vec![]);
-        assert!(texts(&h.frame(vec![])).iter().any(|t| t == "Friend"));
-        h.app.state.open_run = None;
+        open_run(&mut h, 5);
+        assert!(texts(&run_window(&mut h)).iter().any(|t| t == "Friend"));
+        assert!(!texts(&h.frame(vec![])).iter().any(|t| t == "Friend"));
+        lock(&h.app.shared.run).open = None;
 
         // Without the fireteam the activity stays. On errors the local clock is
         // used and the reason shown.
@@ -1776,34 +2063,46 @@ mod tests {
             width,
             height: 1080,
             points: (0..count)
-                .map(|n| limiter_model::WindowPoint { x: 5, y: n })
+                .map(|n| limiter_model::WindowPoint {
+                    x: 100 + n % 2 * 90,
+                    y: 200 + n / 2 * 90,
+                })
                 .collect(),
             open_mark: None,
         }
     }
 
     #[test]
-    fn loadouts_are_searched_for_shown_and_cleared() {
+    fn loadouts_need_no_setup_and_detection_can_be_tested() {
         use crate::pages::swaps::Tab;
         use limiter_model::SlotSearch;
-        let mut h = swaps_page(Tab::Sequence);
-        let button = find(&h.frame(vec![]), "Find my loadouts").center();
-        h.click(button.x, button.y);
-        assert_eq!(h.sent(), [UiCommand::FindSlots]);
-        assert_eq!(h.app.state.swaps.tab, Tab::Find);
-
         let has = |h: &mut Harness, wanted: &str| {
             let shown = texts(&h.frame(vec![]));
             shown.iter().any(|t| t.contains(wanted))
         };
+        // Nothing to capture or to search for beside the loadouts.
+        let mut h = swaps_page(Tab::Sequence);
+        assert!(has(&mut h, "found automatically in every swap"));
+        for gone in ["Edit", "Capture all", "Test detection", "by hand"] {
+            assert!(!has(&mut h, gone), "{gone}");
+        }
+        h.click(120.0, 520.0);
+        let on = h.app.settings.swaps.profiles[0].slots[0].enabled;
+        assert_ne!(on, Settings::default().swaps.profiles[0].slots[0].enabled);
+
+        let mut h = swaps_page(Tab::Advanced);
         for wanted in [
-            "a character loaded",
-            "Leave the mouse alone",
+            "by itself",
             "never clicks",
-            "none yet",
+            "nothing yet",
+            "only used if detection fails",
+            "Capture all",
         ] {
             assert!(has(&mut h, wanted), "{wanted}");
         }
+        let button = find(&h.frame(vec![]), "Test detection").center();
+        h.click(button.x, button.y);
+        assert_eq!(h.sent(), [UiCommand::FindSlots]);
         let search = |running, failed, text: &str| {
             Some(SlotSearch {
                 running,
@@ -1811,54 +2110,49 @@ mod tests {
                 text: text.into(),
             })
         };
-        lock(&h.fake.snapshot).slot_search = search(true, false, "Checking slot 3 of 12");
-        assert!(has(&mut h, "Checking slot 3 of 12"));
-        let stop = find(&h.frame(vec![]), "Stop search").center();
+        lock(&h.fake.snapshot).slot_search = search(true, false, "Opening the loadout page");
+        assert!(has(&mut h, "Opening the loadout page"));
+        let stop = find(&h.frame(vec![]), "Stop test").center();
         h.click(stop.x, stop.y);
         assert_eq!(h.sent(), [UiCommand::StopFindSlots]);
-        let why = "Checking the slots failed: only 4 of 12 lit up under the mouse.";
+        let why = "Finding the slots failed: no loadout slots were recognised.";
         lock(&h.fake.snapshot).slot_search = search(false, true, why);
         assert_eq!(text_colors(&h.frame(vec![]), why), [WARNING]);
-        find(&h.frame(vec![]), "Find my loadouts");
+        find(&h.frame(vec![]), "Test detection");
+        // All of it, above the next row.
+        let why = format!(
+            "Finding the slots failed. {LONG_PROBLEM} Check the inventory key and the loadout key."
+        );
+        lock(&h.fake.snapshot).slot_search = search(false, true, &why);
+        let output = h.frame(vec![]);
+        let next = find(&output, "Last found");
+        assert!(find(&output, &why).bottom() <= next.top(), "{next}");
 
-        // A result is saved for all profiles.
-        let count = |h: &mut Harness, wanted: &str| {
-            let shown = texts(&h.frame(vec![]));
-            shown.iter().filter(|t| *t == wanted).count()
+        // What was found is kept for all profiles, beside the captured points.
+        let point = limiter_model::PixelPoint {
+            x: 3,
+            y: 4,
+            color: limiter_model::Rgb(0, 0, 0),
         };
-        assert_eq!((count(&mut h, "default"), count(&mut h, "none")), (12, 8));
-        let window = |width| {
-            Some(limiter_model::ScreenRect {
-                x: 0,
-                y: 0,
-                width,
-                height: 1080,
-            })
-        };
-        lock(&h.fake.snapshot).game.window = window(1920);
+        h.app.settings.swaps.profiles[0].slots[0].point = Some(point);
+        h.frame(vec![]);
+        h.sent();
+        let mut expected = h.app.settings.clone();
         lock(&h.fake.events).push(AppEvent::SlotsFound(some_slots(1920, 14)));
         h.frame(vec![]);
-        let mut expected = Settings::default();
         expected.swaps.found_slots = Some(some_slots(1920, 14));
         let sent = UiCommand::SettingsChanged(Box::new(expected));
         assert_eq!(h.sent(), [sent]);
-        assert_eq!((count(&mut h, "found"), count(&mut h, "none")), (14, 6));
-        assert!(has(&mut h, "14 slots, for a window of 1920 x 1080"));
-        assert!(!has(&mut h, "Run the search again"));
-
-        lock(&h.fake.snapshot).game.window = window(2560);
-        assert!(has(&mut h, "Destiny's window is 2560 x 1080 now"));
-        assert_eq!((count(&mut h, "found"), count(&mut h, "default")), (0, 12));
-
-        let clear = find(&h.frame(vec![]), "Clear").center();
-        h.click(clear.x, clear.y);
-        assert_eq!(h.app.settings, Settings::default());
+        let shown = "14 slots, 2 columns x 7 rows, in a window of 1920 x 1080";
+        assert!(has(&mut h, shown));
+        let texts = texts(&h.frame(vec![]));
+        assert_eq!(texts.iter().filter(|t| *t == "by hand").count(), 1);
     }
 
     #[test]
     fn captured_points_are_cleared_one_by_one_or_all_at_once() {
         use crate::pages::swaps::Tab;
-        let mut h = swaps_page(Tab::Find);
+        let mut h = swaps_page(Tab::Advanced);
         let point = limiter_model::PixelPoint {
             x: 3,
             y: 4,
@@ -1934,16 +2228,27 @@ mod tests {
         the ending loadout. It may have been on already. The loadout page was not recognised. If \
         clicks missed the slots, search for them again.";
 
+    /// The longest reason why the loadout page was not seen.
+    const LONG_PROBLEM: &str = "The loadout page did not open. The inventory was not recognised, \
+        and the loadout key was pressed 7 times. Best match: 10 columns and 10 rows, 20 squares of \
+        100 px, 100 px apart, the first at 1000, 1000 in a window of 3840 x 2160, match 100 % \
+        (without light borders).";
+
     #[test]
     fn the_result_of_a_swap_is_shown_in_full() {
         use crate::pages::swaps::Tab;
-        let result = limiter_model::SwapResult {
-            name: "QuickSwap 20".into(),
-            text: LONG_RESULT.into(),
-            good: false,
-        };
-        let wanted = format!("QuickSwap 20: {LONG_RESULT}");
-        for tab in [Tab::Sequence, Tab::Timing, Tab::Find] {
+        let stopped = format!("Swap stopped before the first click. {LONG_PROBLEM}");
+        let tabs = [Tab::Sequence, Tab::Timing, Tab::Advanced];
+        for (tab, text) in tabs
+            .into_iter()
+            .flat_map(|tab| [(tab, LONG_RESULT), (tab, &stopped)])
+        {
+            let result = limiter_model::SwapResult {
+                name: "QuickSwap 20".into(),
+                text: text.into(),
+                good: false,
+            };
+            let wanted = format!("QuickSwap 20: {text}");
             let mut h = swaps_page(tab);
             lock(&h.fake.snapshot).swap_result = Some(result.clone());
             let output = h.frame(vec![]);
@@ -2010,7 +2315,9 @@ mod tests {
 
     #[test]
     fn the_new_macros_say_what_they_still_need() {
-        use limiter_model::{DestinyKeys, FoundKey, GameKey, Gun, GunPicture, GUN_PICTURE_SIZE};
+        use limiter_model::{
+            DestinyKeys, FoundKey, GameKey, Gun, GunIcons, GunPicture, GUN_PICTURE_SIZE,
+        };
         let mut h = Harness::new(Settings::default());
         let shown = modules_page(&mut h);
         let has = |shown: &[String], wanted: &str| shown.iter().any(|t| t.contains(wanted));
@@ -2019,13 +2326,16 @@ mod tests {
             "Swap off sword",
             "choose one first",
             "aim at the top left symbol",
-            "picture of Duality and Lorentz Driver",
+            "Getting their pictures from Bungie",
+            "Your own pictures are optional",
             "press F2",
             "not found in Destiny",
         ] {
             assert!(has(&shown, wanted), "{wanted}: {shown:?}");
         }
         assert!(!has(&shown, "INFINITE 30K") && !has(&shown, "Infinite 30K"));
+        // The app is told once that the pictures are wanted now.
+        assert_eq!(h.sent(), [UiCommand::LoadGunIcons]);
 
         h.app.settings.modules.wish_wall.wish = 7;
         h.app
@@ -2035,6 +2345,7 @@ mod tests {
             let mut snapshot = lock(&h.fake.snapshot);
             let picture = GunPicture::new(&[90; GUN_PICTURE_SIZE * GUN_PICTURE_SIZE * 3]);
             snapshot.guns.insert(Gun::Duality, picture.unwrap());
+            snapshot.gun_icons = GunIcons::Failed("Nobody answered.".into());
             let keys = [
                 (GameKey::Jump, FoundKey::Key("Space".into())),
                 (
@@ -2053,14 +2364,21 @@ mod tests {
         let shown = modules_page(&mut h2);
         for wanted in [
             "Go to Riven",
-            "picture saved",
-            "Still needs a picture of Lorentz Driver.",
+            "used first",
+            "Not recognised yet",
+            "Nobody answered.",
             "from Destiny",
             "set by you",
             "\"mouse wheel up\", which cannot be pressed",
         ] {
             assert!(has(&shown, wanted), "{wanted}: {shown:?}");
         }
+        assert_eq!(h2.sent(), [], "a failure is not tried again from here");
+        lock(&h2.fake.snapshot).gun_icons = GunIcons::Ready;
+        let shown = modules_page(&mut h2);
+        assert!(has(&shown, "Recognised automatically"));
+        assert!(!has(&shown, "Nobody answered."));
+        assert_eq!(h2.sent(), []);
     }
 
     #[test]

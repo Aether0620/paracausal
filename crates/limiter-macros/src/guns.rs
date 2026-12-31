@@ -3,15 +3,18 @@
 //! The picture is shrunk to one pixel per 4 reference pixels ("fine"), and once
 //! more to half of that ("coarse"). There are two ways to compare:
 //!
-//! - **Whole icon**: the icon slides over the coarse picture in several sizes.
-//!   The best places are compared again on the fine one. Corners that the game
-//!   draws over (element, power) do not count.
+//! - **Whole icon**: the icon slides over the coarse picture in several sizes, by
+//!   its colours. The best places are compared again on the fine one, by the
+//!   strength and direction of their edges: exotic guns share a background, but
+//!   not a shape. What the game draws over the icon does not count: the border, the
+//!   season mark, the diamonds on the left and the symbol at the lower right.
 //! - **Covered icon**: only near the fixed places of the menu, but the icon is
 //!   cut into 7x7 cells and only the best cells count. For when the mouse or a
 //!   tooltip hides a part.
 //!
-//! Both use normalised cross-correlation of all three colours, so brightness and
-//! contrast do not matter.
+//! Both use normalised cross-correlation, so brightness and contrast do not matter.
+//!
+//! Each gun has a list of looks (ornaments). The best one counts.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -32,16 +35,22 @@ const CELLS: usize = 7;
 /// The part of the icon that has to be visible, by weight.
 const VISIBLE: f32 = 0.4;
 
+// The thresholds, all in one place. Measured on a real picture of 1920x1080 with the
+// official icons: the right gun has 0.91 and 0.95, any other gun in it at most 0.49,
+// and any of 143 other exotic icons at most 0.61. By its visible parts the right gun
+// has 0.87 or more, any other gun in it at most 0.63, and any other icon at most 0.74.
 /// A whole icon counts from this similarity.
-const WHOLE_MIN: f32 = 0.74;
-/// Above this no other size is tried.
+pub(crate) const WHOLE_MIN: f32 = 0.70;
+/// Above this no other size or look is tried.
 const WHOLE_SURE: f32 = 0.86;
 /// A covered icon counts from this similarity,
-const COVERED_MIN: f32 = 0.73;
+const COVERED_MIN: f32 = 0.80;
 /// if it is this much better than the other gun.
 const COVERED_LEAD: f32 = 0.08;
-/// Less variation than this is one flat colour.
+/// Less variation than this is one flat colour,
 const FLAT: f32 = 25.0;
+/// and less than this has no edges.
+const NO_EDGES: f32 = 6.0;
 
 /// Places worth a second look, per size.
 const PEAKS: usize = 4;
@@ -49,8 +58,8 @@ const PEAKS: usize = 4;
 const PEAK_GAP: usize = 4;
 
 /// Top left corners of the nine places beside the slot, in reference pixels.
-const PLACES_X: [f64; 3] = [485.0, 350.0, 215.0];
-const PLACES_Y: [f64; 3] = [628.0, 763.5, 899.0];
+const PLACES_X: [f64; 3] = [480.0, 344.0, 208.0];
+const PLACES_Y: [f64; 3] = [628.0, 764.0, 900.0];
 /// The same for the slot itself.
 const SLOT: (f64, f64) = (628.0, 628.0);
 /// Why a picture cannot be used as a gun icon.
@@ -96,7 +105,7 @@ impl GunIcon {
         }
         let step = (width as f64 / ICON as f64, height as f64 / ICON as f64);
         let picture = Picture::shrink(rgb, width, step, (ICON, ICON));
-        if Template::new(&picture, 32).is_none() {
+        if Template::new(&picture, 32, false).is_none() {
             return Err(IconError::NoDetail);
         }
         let [red, green, blue] = &picture.channels;
@@ -132,15 +141,6 @@ pub(crate) enum Gun {
     Lorentz,
 }
 
-impl Gun {
-    pub fn other(self) -> Gun {
-        match self {
-            Gun::Duality => Gun::Lorentz,
-            Gun::Lorentz => Gun::Duality,
-        }
-    }
-}
-
 /// One search for both guns in one picture. Made by [`Damage75`]; the app only
 /// runs it.
 ///
@@ -150,8 +150,10 @@ pub struct GunSearch {
     pub(crate) image: Arc<ScreenImage>,
     /// What the picture shows.
     pub(crate) part: ImageArea,
-    /// Duality and Lorentz Driver.
-    pub(crate) icons: [GunIcon; 2],
+    /// The looks of Duality and of Lorentz Driver.
+    pub(crate) icons: Arc<[Vec<GunIcon>; 2]>,
+    /// Only try this look of each.
+    pub(crate) looks: [Option<usize>; 2],
     /// Only look for this one.
     pub(crate) only: Option<Gun>,
     /// Look here first.
@@ -180,12 +182,20 @@ impl GunSearch {
         let width = usize::try_from(area.width).ok()?;
         let fine = Picture::shrink(self.image.rgb(), width, (step, step), size);
         let coarse = fine.half();
-        let (fine, coarse) = (Sums::new(fine), Sums::new(coarse));
+        let pictures = Pictures {
+            edges: Sums::new(fine.edges()),
+            fine,
+            coarse: Sums::new(coarse),
+        };
 
-        let icons = [self.icons[0].picture(), self.icons[1].picture()];
+        let icons = [0, 1].map(|gun: usize| -> Vec<(usize, Picture)> {
+            let looks = self.icons[gun].iter().enumerate();
+            let looks = looks.filter(|(look, _)| self.looks[gun].is_none_or(|l| l == *look));
+            looks.map(|(look, icon)| (look, icon.picture())).collect()
+        });
         let view = View { area, step };
         let mut seen = GunsSeen::default();
-        for (icon, (gun, seen)) in icons.iter().zip([
+        for (looks, (gun, seen)) in icons.iter().zip([
             (Gun::Duality, &mut seen.duality),
             (Gun::Lorentz, &mut seen.lorentz),
         ]) {
@@ -193,16 +203,21 @@ impl GunSearch {
                 continue;
             }
             let near = self.near.map(|near| view.near(near));
-            let mut best = near.and_then(|near| whole(icon, &fine, &coarse, Some(near)));
-            if !self.only_near && best.is_none_or(|hit| hit.score < WHOLE_MIN) {
-                best = whole(icon, &fine, &coarse, None).or(best);
+            let mut best = None;
+            if near.is_some() {
+                best = best_look(looks, |icon| whole(icon, &pictures, near.clone()));
+            }
+            if !self.only_near && best.is_none_or(|(_, hit)| hit.score < WHOLE_MIN) {
+                best = best_look(looks, |icon| whole(icon, &pictures, None)).or(best);
             }
             *seen = view.seen(best, WHOLE_MIN);
         }
         if self.covered && seen.duality.area.is_none() && seen.lorentz.area.is_none() {
             let places = self.places(&view);
-            let hits = [0, 1].map(|gun| covered(&icons[gun], &fine, &places));
-            let score = hits.map(|hit| hit.map_or(0.0, |hit| hit.score));
+            let hits = [0, 1].map(|gun: usize| {
+                best_look(&icons[gun], |icon| covered(icon, &pictures.fine, &places))
+            });
+            let score = hits.map(|hit| hit.map_or(0.0, |(_, hit)| hit.score));
             let min = |other: usize| COVERED_MIN.max(score[other] + COVERED_LEAD);
             seen = GunsSeen {
                 duality: view.seen(hits[0], min(1)),
@@ -235,6 +250,32 @@ impl GunSearch {
     }
 }
 
+/// The part of the screen in the ways it is compared.
+struct Pictures {
+    fine: Picture,
+    /// The edges in `fine`.
+    edges: Sums,
+    coarse: Sums,
+}
+
+/// The look with the best similarity. Stops at one that is sure.
+fn best_look(
+    looks: &[(usize, Picture)],
+    find: impl Fn(&Picture) -> Option<Hit>,
+) -> Option<(usize, Hit)> {
+    let mut best: Option<(usize, Hit)> = None;
+    for (look, icon) in looks {
+        let Some(hit) = find(icon) else { continue };
+        if best.is_none_or(|(_, best)| hit.score > best.score) {
+            best = Some((*look, hit));
+        }
+        if hit.score > WHOLE_SURE {
+            break;
+        }
+    }
+    best
+}
+
 /// Where the fine picture is on the screen.
 struct View {
     area: Area,
@@ -261,13 +302,14 @@ impl View {
         (around(x), around(y))
     }
 
-    fn seen(&self, hit: Option<Hit>, min: f32) -> GunSeen {
-        let Some(hit) = hit else {
+    fn seen(&self, hit: Option<(usize, Hit)>, min: f32) -> GunSeen {
+        let Some((look, hit)) = hit else {
             return GunSeen::default();
         };
         let pixels = |fine: usize| (fine as f64 * self.step).round() as i32;
         GunSeen {
             score: (hit.score * 1000.0) as i32,
+            look,
             area: (hit.score >= min).then(|| Area {
                 x: self.area.x + pixels(hit.x),
                 y: self.area.y + pixels(hit.y),
@@ -290,13 +332,13 @@ struct Hit {
 /// Slides the whole icon over the picture. `near` limits the coarse positions.
 fn whole(
     icon: &Picture,
-    fine: &Sums,
-    coarse: &Sums,
+    pictures: &Pictures,
     near: Option<(Range<usize>, Range<usize>)>,
 ) -> Option<Hit> {
+    let Pictures { edges, coarse, .. } = pictures;
     let mut best: Option<Hit> = None;
     for size in SIZES {
-        let Some(template) = Template::new(icon, size) else {
+        let Some(template) = Template::new(icon, size, false) else {
             continue;
         };
         let mut peaks: Vec<Hit> = Vec::new();
@@ -314,15 +356,16 @@ fn whole(
         if peaks.is_empty() {
             continue;
         }
-        let finer = [2 * size, 2 * size - 1, 2 * size + 1].map(|size| Template::new(icon, size));
+        let finer =
+            [2 * size, 2 * size - 1, 2 * size + 1].map(|size| Template::new(icon, size, true));
         for peak in peaks {
             for template in finer.iter().flatten() {
                 let size = template.size;
-                let (columns, rows) = fine.positions(size);
+                let (columns, rows) = edges.positions(size);
                 let around = |at: usize| (2 * at).saturating_sub(2)..2 * at + 3;
                 for y in around(peak.y).filter(|y| *y < rows) {
                     for x in around(peak.x).filter(|x| *x < columns) {
-                        let score = template.score(fine, x, y);
+                        let score = template.score(edges, x, y);
                         if best.is_none_or(|best| score > best.score) {
                             best = Some(Hit { score, x, y, size });
                         }
@@ -354,15 +397,15 @@ fn add_peak(peaks: &mut Vec<Hit>, hit: Hit) {
 }
 
 /// Compares the icon in cells at each place and a little around it.
-fn covered(icon: &Picture, fine: &Sums, places: &[(i32, i32)]) -> Option<Hit> {
+fn covered(icon: &Picture, fine: &Picture, places: &[(i32, i32)]) -> Option<Hit> {
     let mut best: Option<Hit> = None;
     for size in COVERED_SIZES {
         let cells = Cells::new(icon, size);
-        let (columns, rows) = fine.positions(size);
+        let (columns, rows) = positions(fine, size);
         let hit = |x: i32, y: i32| {
             let x = usize::try_from(x).ok().filter(|x| *x < columns)?;
             let y = usize::try_from(y).ok().filter(|y| *y < rows)?;
-            let score = cells.score(&fine.picture, x, y);
+            let score = cells.score(fine, x, y);
             Some(Hit { score, x, y, size })
         };
         let better = |a: &Hit, b: &Hit| a.score.total_cmp(&b.score);
@@ -383,6 +426,13 @@ fn covered(icon: &Picture, fine: &Sums, places: &[(i32, i32)]) -> Option<Hit> {
     }
     best
 }
+
+/// How many columns and rows an icon of this size can start at.
+fn positions(picture: &Picture, size: usize) -> (usize, usize) {
+    let count = |length: usize| (length + 1).saturating_sub(size);
+    (count(picture.width), count(picture.height))
+}
+
 /// Pixels as numbers, one list per colour.
 #[derive(Clone)]
 struct Picture {
@@ -453,6 +503,31 @@ impl Picture {
             }
             to
         });
+        Self {
+            width,
+            height,
+            channels,
+        }
+    }
+
+    /// How much brighter it gets to the right and downwards at each pixel. The third
+    /// list is empty of any change.
+    fn edges(&self) -> Self {
+        let [red, green, blue] = &self.channels;
+        let colors = red.iter().zip(green).zip(blue);
+        let gray: Vec<f32> = colors
+            .map(|((r, g), b)| 0.299 * r + 0.587 * g + 0.114 * b)
+            .collect();
+        let (width, height) = (self.width, self.height);
+        let mut channels = [(); 3].map(|()| vec![0.0; gray.len()]);
+        for y in 0..height {
+            for x in 0..width {
+                let at = |x: usize, y: usize| gray[y * width + x];
+                let here = y * width + x;
+                channels[0][here] = at((x + 1).min(width - 1), y) - at(x.saturating_sub(1), y);
+                channels[1][here] = at(x, (y + 1).min(height - 1)) - at(x, y.saturating_sub(1));
+            }
+        }
         Self {
             width,
             height,
@@ -535,10 +610,8 @@ impl Sums {
         Self { picture, sums }
     }
 
-    /// How many columns and rows an icon of this size can start at.
     fn positions(&self, size: usize) -> (usize, usize) {
-        let count = |length: usize| (length + 1).saturating_sub(size);
-        (count(self.picture.width), count(self.picture.height))
+        positions(&self.picture, size)
     }
 
     fn sum(&self, x: Range<usize>, y: Range<usize>) -> [f64; 4] {
@@ -562,8 +635,10 @@ struct Template {
     size: usize,
     /// The part that counts, without the edge.
     inner: Range<usize>,
-    /// Corners of that part that do not count.
-    corners: [Cut; 2],
+    /// Pieces of that part that do not count.
+    without: [Cut; 3],
+    /// Less variation than this is nothing to compare.
+    flat: f64,
     /// Pixels that count.
     count: f64,
     /// Difference from the average, 0 where it does not count.
@@ -573,20 +648,27 @@ struct Template {
 }
 
 impl Template {
-    /// `None` for an icon of one flat colour.
-    fn new(icon: &Picture, size: usize) -> Option<Self> {
-        let resized = icon.resized(size);
+    /// `None` for an icon of one flat colour. `edges` is for a picture of edges.
+    fn new(icon: &Picture, size: usize, edges: bool) -> Option<Self> {
+        let mut resized = icon.resized(size);
+        if edges {
+            resized = resized.edges();
+        }
+        let flat = f64::from(if edges { NO_EDGES } else { FLAT });
         // First pixel whose middle is behind this part of the icon.
         let edge = |hundredths: usize| (size * hundredths + 50) / 100;
-        let inner = edge(6)..edge(94);
-        let corners = [
-            (inner.start..edge(30), inner.start..edge(38)),
+        let inner = edge(8)..edge(92);
+        let without = [
+            // The diamonds, and the rest of the season mark.
+            (inner.start..edge(25), inner.clone()),
+            (edge(25)..edge(32), inner.start..edge(32)),
+            // Damage type or ammunition.
             (edge(60)..inner.end, edge(70)..inner.end),
         ];
         let counts = |x: usize, y: usize| {
             inner.contains(&x)
                 && inner.contains(&y)
-                && !corners
+                && !without
                     .iter()
                     .any(|(columns, rows)| columns.contains(&x) && rows.contains(&y))
         };
@@ -605,10 +687,11 @@ impl Template {
             }
             difference
         });
-        (squares / (3.0 * count) >= f64::from(FLAT)).then(|| Self {
+        (squares / (3.0 * count) >= flat).then(|| Self {
             size,
             inner,
-            corners,
+            without,
+            flat,
             count,
             channels,
             norm: squares.sqrt(),
@@ -624,11 +707,11 @@ impl Template {
             )
         };
         let all = part(&(self.inner.clone(), self.inner.clone()));
-        let corners = [part(&self.corners[0]), part(&self.corners[1])];
-        let total = [0, 1, 2, 3].map(|i| all[i] - corners[0][i] - corners[1][i]);
+        let [a, b, c] = [0, 1, 2].map(|piece: usize| part(&self.without[piece]));
+        let total = [0, 1, 2, 3].map(|i| all[i] - a[i] - b[i] - c[i]);
         let squares = total[..3].iter().map(|sum| sum * sum).sum::<f64>() / self.count;
         let spread = total[3] - squares;
-        if spread < f64::from(FLAT) * 3.0 * self.count {
+        if spread < self.flat * 3.0 * self.count {
             return 0.0;
         }
         let width = sums.picture.width;
@@ -752,6 +835,8 @@ fn differences(
 pub struct GunSeen {
     /// Best similarity, in thousandths. 1000 is the same picture.
     pub score: i32,
+    /// Which of its looks that is, counted from 0.
+    pub look: usize,
     /// Where it is, if the similarity is high enough.
     pub area: Option<Area>,
 }
