@@ -2,7 +2,7 @@
 //! shoots just before 7500 lets go.
 //!
 //! One round: open the inventory, see that Duality is equipped, find Lorentz Driver
-//! and rest the mouse on it, tick 7500, click, close the inventory, aim for a second,
+//! and rest the mouse on it, tick 7500, click, close the inventory, aim,
 //! shoot, untick 7500. The shorter 7500 is held, the more reliably the shot counts, so
 //! every look at the screen comes before the tick, and so does the wait for the user to
 //! let go of the left button before the click. The game only hears of the swap after the
@@ -70,12 +70,15 @@ const BEFORE_CLICK: Duration = ms(35);
 const CLICK: Duration = ms(25);
 /// The menu takes this long to close.
 const CLOSING: Duration = ms(450);
-const AIM: Duration = ms(1000);
 const SHOT: Duration = ms(100);
 const AFTER_SHOT: Duration = ms(350);
 /// From the shot until 7500, and 3074 upload, let go.
 const RELEASE_7500: Duration = ms(50);
 const RELEASE_3074: Duration = ms(750);
+
+/// Limits for [`Damage75Config::untick_after`].
+pub const MIN_UNTICK_AFTER: Duration = ms(700);
+pub const MAX_UNTICK_AFTER: Duration = ms(3000);
 
 /// 75 Damage settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +90,18 @@ pub struct Damage75Config {
     pub duality: Vec<GunIcon>,
     /// The same for Lorentz Driver.
     pub lorentz: Vec<GunIcon>,
+    /// From the inventory key coming up, which closes the inventory, until 7500
+    /// unticks. 1500 ms by default. Kept from [`MIN_UNTICK_AFTER`] to
+    /// [`MAX_UNTICK_AFTER`]. The shot comes 50 ms before that. Both come later if the
+    /// user holds the left button.
+    pub untick_after: Duration,
+}
+
+impl Damage75Config {
+    /// From the closed inventory to the shot.
+    fn aim(&self) -> Duration {
+        self.untick_after.clamp(MIN_UNTICK_AFTER, MAX_UNTICK_AFTER) - CLOSING - RELEASE_7500
+    }
 }
 
 impl Default for Damage75Config {
@@ -95,6 +110,7 @@ impl Default for Damage75Config {
             inventory: Input::Key(0x70),
             duality: Vec::new(),
             lorentz: Vec::new(),
+            untick_after: ms(1500),
         }
     }
 }
@@ -834,7 +850,7 @@ impl Damage75 {
                 }
                 Step::Closed { until } if now >= until => {
                     self.core.press_if_up(RIGHT);
-                    let until = after(now, AIM);
+                    let until = after(now, self.config.aim());
                     self.step = Step::Aiming { until };
                 }
                 Step::Aiming { until } if now >= until && self.left_down => {

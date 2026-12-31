@@ -19,7 +19,7 @@ use limiter_model::{
     AppError, AppEvent, AppSnapshot, BindAction, BungieState, CrashLog, DriverState, FileTarget,
     GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause, LogChange, MacroStatus,
     ModuleId, ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo, Secret,
-    Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, TimerAction, TimerId, UiCommand,
+    Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, UiCommand,
 };
 use limiter_net::{NetError, NetEvent, Notice};
 use limiter_platform::hotkeys::HotkeyEvent;
@@ -58,9 +58,8 @@ const RESULT_TIME: Duration = Duration::from_secs(12);
 const MAX_MESSAGES: usize = 20;
 
 /// They press keys or move the mouse in the game, so only one may run.
-const ONE_AT_A_TIME: [(MacroId, &str); 7] = [
+const ONE_AT_A_TIME: [(MacroId, &str); 6] = [
     (MacroId::Swap, "a loadout swap"),
-    (MacroId::ReleaseShot, "7500 Release Shot"),
     (MacroId::Dialogue, "Dialogue Skip"),
     (MacroId::GroundSkate, "GroundSkate"),
     (MacroId::WishWall, "Wish Wall"),
@@ -119,14 +118,6 @@ impl EngineState {
     }
 }
 
-/// What the swap macro is running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SwapRun {
-    Profile(SwapProfileId),
-    /// Zero-based loadout.
-    Quick(u8),
-}
-
 /// A macro waits until the keys that started it are up.
 #[derive(Debug)]
 struct StartKey {
@@ -164,7 +155,8 @@ pub struct Controller {
     macros_stale: bool,
     /// Since when each module that is not an engine switch has been on.
     since: BTreeMap<ModuleId, Instant>,
-    swap_run: Option<SwapRun>,
+    /// What the swap macro is running, or ran last.
+    swap_run: Option<SwapProfileId>,
     /// The last start of a swap was not refused.
     swap_ran: bool,
     swap_result: Option<SwapResult>,
@@ -426,26 +418,28 @@ impl Controller {
                 }
             },
             KeyTarget::Bind(BindAction::ArmTimer) => {
-                self.timer(TimerId::FirstInput, TimerAction::Arm, now);
+                self.macros.renew_first_input();
+                let focus = Event::Focus(self.game.focused);
+                self.tell(MacroId::FirstInput, &focus, now);
+                self.start(MacroId::FirstInput, now);
             }
             KeyTarget::Bind(BindAction::PauseTimer) => {
-                self.timer(TimerId::FirstInput, TimerAction::TogglePause, now);
+                let actions = self.macros.first_input.toggle_pause(now);
+                self.act(MacroId::FirstInput, actions);
             }
             KeyTarget::Bind(BindAction::ResetTimer) => {
-                self.timer(TimerId::FirstInput, TimerAction::Reset, now);
+                self.cancel(MacroId::FirstInput, now);
             }
             KeyTarget::Bind(BindAction::ToggleCrosshair) => {
                 self.shared.event(AppEvent::ToggleCrosshair);
             }
             KeyTarget::Swap(id) => {
-                let run = SwapRun::Profile(id);
-                if self.macros.running(MacroId::Swap) && self.swap_run == Some(run) {
+                if self.macros.running(MacroId::Swap) && self.swap_run == Some(id) {
                     self.cancel(MacroId::Swap, now);
                 } else {
-                    self.start_swap(run, now);
+                    self.start_swap(id, now);
                 }
             }
-            KeyTarget::QuickSwap(slot) => self.start_swap(SwapRun::Quick(slot), now),
             // The game's own keys are never registered.
             KeyTarget::Game(_) => {}
         }
@@ -575,9 +569,9 @@ impl Controller {
         if id == MacroId::Damage75 && !self.has_gun_icons(now) {
             return false;
         }
-        if matches!(id, MacroId::ReleaseShot | MacroId::Damage75) {
-            // Its end must not fall into their own hold. They have to know
-            // that 3074 is free again before they start.
+        if id == MacroId::Damage75 {
+            // Its end must not fall into the own hold of 75 Damage, which has to know
+            // that 3074 is free again before it starts.
             self.cancel(MacroId::SmoothRelease, now);
             self.run_queue(now);
         }
@@ -665,10 +659,6 @@ impl Controller {
             }
             UiCommand::StartPixelCapture(target) => self.start_pixel_capture(target, now),
             UiCommand::CancelCapture => self.cancel_captures(now),
-            UiCommand::RunSwap(id) => {
-                self.look(now);
-                self.start_swap(SwapRun::Profile(id), now);
-            }
             UiCommand::StopSwap => self.cancel(MacroId::Swap, now),
             UiCommand::FindSlots => {
                 self.look(now);
@@ -684,7 +674,17 @@ impl Controller {
                 }
             }
             UiCommand::StopFindSlots => self.cancel(MacroId::SlotFinder, now),
-            UiCommand::Timer { timer, action } => self.timer(timer, action, now),
+            UiCommand::FinishRun => {
+                if self.macros.run.finish(now) {
+                    self.save_bests();
+                    let actions = self.macros.run.poll(now);
+                    self.act(MacroId::Run, actions);
+                }
+            }
+            UiCommand::RestartRun => {
+                self.cancel(MacroId::Run, now);
+                self.start(MacroId::Run, now);
+            }
             UiCommand::ClearPersonalBest => {
                 self.macros.clear_bests();
                 self.save_bests();
@@ -844,27 +844,15 @@ impl Controller {
             }
         }
 
-        let (was, is) = (&old.modules, &self.settings.modules);
-        let mut restart = Vec::new();
-        if was.swap_triggers != is.swap_triggers {
-            restart.extend([MacroId::ShotSync, MacroId::DripFlush]);
-        }
-        restart.retain(|id| self.macros.running(*id));
-
-        for id in &restart {
-            self.cancel(*id, now);
-        }
-
         self.configure_macros();
-        for id in restart {
-            self.start(id, now);
-        }
 
         let (was, is) = (&old.general, &self.settings.general);
         let sound_changed = was.tick_sound != is.tick_sound || was.volume != is.volume;
-        let first_input_off = was.first_input_timer && !is.first_input_timer;
         let new_name = was.bungie_name != is.bungie_name;
-        self.macros.set_run_timer(is.run_timer);
+        // Only these switches count, not whether the overlay shows.
+        let (had, has) = (&old.overlay, &self.settings.overlay);
+        let first_input_off = had.first_input_timer.enabled && !has.first_input_timer.enabled;
+        self.macros.set_run_timer(has.run_timer.enabled);
         if sound_changed {
             self.load_sound();
         }
@@ -878,40 +866,6 @@ impl Controller {
         let bindings = map::bindings(&self.settings);
         if bindings != map::bindings(&old) {
             self.world.set_bindings(bindings);
-        }
-    }
-
-    fn timer(&mut self, timer: TimerId, action: TimerAction, now: Instant) {
-        match (timer, action) {
-            (TimerId::FirstInput, TimerAction::Arm) => {
-                self.macros.renew_first_input();
-                let focus = Event::Focus(self.game.focused);
-                self.tell(MacroId::FirstInput, &focus, now);
-                self.start(MacroId::FirstInput, now);
-            }
-            (TimerId::FirstInput, TimerAction::TogglePause) => {
-                let actions = self.macros.first_input.toggle_pause(now);
-                self.act(MacroId::FirstInput, actions);
-            }
-            (TimerId::FirstInput, TimerAction::Reset) => self.cancel(MacroId::FirstInput, now),
-            (TimerId::Run, TimerAction::Finish) => {
-                if self.macros.run.finish(now).is_some() {
-                    self.save_bests();
-                    let actions = self.macros.run.poll(now);
-                    self.act(MacroId::Run, actions);
-                }
-            }
-            (TimerId::Run, TimerAction::Reset) => {
-                self.cancel(MacroId::Run, now);
-                self.start(MacroId::Run, now);
-            }
-            (TimerId::Activity, TimerAction::Reset) => {
-                self.cancel(MacroId::Activity, now);
-                self.start(MacroId::Activity, now);
-            }
-            // The timers do not have these, and the UI does not offer them.
-            (TimerId::Run | TimerId::Activity, TimerAction::Arm | TimerAction::TogglePause)
-            | (TimerId::FirstInput | TimerId::Activity, TimerAction::Finish) => {}
         }
     }
 
@@ -1371,7 +1325,6 @@ impl Controller {
                     | Action::SearchSlots { .. }
                     | Action::FocusGame
                     | Action::SuspendGame
-                    | Action::PlaySound(_)
             );
             *owner != id || !acts
         });
@@ -1399,7 +1352,7 @@ impl Controller {
         }
     }
 
-    fn start_swap(&mut self, run: SwapRun, now: Instant) {
+    fn start_swap(&mut self, id: SwapProfileId, now: Instant) {
         if self.macros.running(MacroId::Swap) {
             let text = "Loadout swap not started: another one is running";
             self.note(text.into(), Level::Warning, now);
@@ -1408,16 +1361,13 @@ impl Controller {
         if !self.may_start(MacroId::Swap, now) {
             return;
         }
-        let profile = match run {
-            SwapRun::Profile(id) => configure::swap(&self.settings, id),
-            SwapRun::Quick(slot) => configure::quick_swap(&self.settings, slot),
-        };
+        let profile = configure::swap(&self.settings, id);
         if profile.ports.up_3074 {
             // Its end would let go of the upload that the swap is to hold.
             self.cancel(MacroId::SmoothRelease, now);
             self.run_queue(now);
         }
-        self.swap_run = Some(run);
+        self.swap_run = Some(id);
         self.macros.swap.set_profile(profile);
         self.start(MacroId::Swap, now);
         self.swap_ran = self.macros.running(MacroId::Swap);
@@ -1656,19 +1606,11 @@ impl Controller {
                 }
                 None => Err("This macro needs something the packet engine cannot do.".into()),
             },
-            Action::FlushPort { port, direction } => self.send(Command::Flush {
-                provider: map::provider_of(port),
-                inbound: Some(map::is_inbound(direction)),
-            }),
-            Action::SendHeldPacket { .. } => {
-                Err("The packet engine cannot send single packets.".into())
-            }
             Action::SuspendGame => self.freeze(id),
             Action::ResumeGame => {
                 let result = self.thaw(id);
                 return self.check(result);
             }
-            Action::PlaySound(limiter_macros::Sound::Tick) => self.world.play_sound(),
             Action::Status(text) => {
                 self.status(id, text, now);
                 Ok(())
@@ -1723,12 +1665,10 @@ impl Controller {
         };
         let (name, mut text) = match id {
             MacroId::Swap if self.swap_ran => {
-                let name = match self.swap_run {
-                    Some(SwapRun::Profile(id)) => format!("Profile {}", id.label()),
-                    Some(SwapRun::Quick(slot)) => format!("QuickSwap {}", u32::from(slot) + 1),
-                    None => return false,
+                let Some(id) = self.swap_run else {
+                    return false;
                 };
-                (name, text.to_owned())
+                (format!("Profile {}", id.label()), text.to_owned())
             }
             MacroId::Dialogue => match text.strip_prefix("Dialogue Skip: ") {
                 Some(text) => ("Skip profile".to_owned(), text.to_owned()),
@@ -2141,9 +2081,7 @@ impl Controller {
     }
 
     fn swap_status(&self, now: Instant) -> Option<SwapStatus> {
-        let Some(SwapRun::Profile(profile)) = self.swap_run else {
-            return None;
-        };
+        let profile = self.swap_run?;
         if !self.macros.running(MacroId::Swap) {
             return None;
         }
@@ -2197,9 +2135,6 @@ impl Controller {
         };
         let modules = [
             ModuleId::LoadManipulation,
-            ModuleId::ShotSync,
-            ModuleId::DripFlush,
-            ModuleId::ReleaseShot7500,
             ModuleId::DialogueSkip,
             ModuleId::GroundSkate,
             ModuleId::WishWall,
@@ -2207,12 +2142,6 @@ impl Controller {
             ModuleId::GamePause,
         ];
         let mut list = Vec::new();
-        if let (Some(SwapRun::Quick(slot)), true) =
-            (self.swap_run, self.macros.running(MacroId::Swap))
-        {
-            let name = format!("QuickSwap {}", u32::from(slot) + 1);
-            list.push(status(name, MacroId::Swap));
-        }
         for module in modules.into_iter().filter(|m| self.is_on(*m)) {
             let name = module.info().badge.to_owned();
             list.push(match map::work(module) {

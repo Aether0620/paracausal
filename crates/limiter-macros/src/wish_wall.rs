@@ -25,6 +25,9 @@ const KEY_ESCAPE: Input = Input::Key(0x1B);
 const MIN_RUN: Duration = Duration::from_millis(500);
 /// Between the hotkey coming up and the first move.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How long the button is held for a shot, and the reload key. The game may only look
+/// once per frame, and would not see them go down and up between two frames.
+const HOLD: Duration = Duration::from_millis(35);
 /// The player has aimed elsewhere if the mouse moved further than this.
 const MAX_MOVED: u32 = 40;
 /// The wishes, in the order of the app's list.
@@ -193,35 +196,44 @@ impl WishWallConfig {
         let shoot = self.keys.shoot.unwrap_or(Input::Mouse(MouseButton::Left));
         let reload = self.keys.reload.unwrap_or(Input::Key(0x52));
         let wait = |ms| Op::Wait(Duration::from_millis(ms));
-        let cycle = Op::Wait(self.speed.cycle());
+        let cycle = self.speed.cycle();
+        let reload = [Op::Press(reload), Op::Wait(HOLD), Op::Release(reload)];
 
         let mut aim = Aim {
             sensitivity,
             at: (0, 0),
         };
         let (mut ops, mut recoil, mut shot) = (Vec::new(), 0, 0);
+        // How long the aim rests. The button is down for the first part of the cycle
+        // after a shot, and the aim only moves on once it is up.
+        let mut rest = cycle;
         for (number, part) in parts(wish).iter().enumerate() {
             if number > 0 {
-                ops.extend([Op::Press(reload), wait(30), Op::Release(reload), wait(2100)]);
+                ops.extend(reload);
+                ops.push(wait(2100));
+                rest = cycle;
             }
             for symbol in *part {
                 match symbol.checked_sub(1).map(usize::from) {
                     None => {
-                        ops.extend([aim.to(REST.0, REST.1 + recoil), cycle]);
+                        ops.extend([aim.to(REST.0, REST.1 + recoil), Op::Wait(rest)]);
+                        rest = cycle;
                         recoil -= i32::from(recoil % 2 == 0);
                     }
                     Some(index) => {
                         let (row, column) = (index / 5, index % 5);
                         let to = aim.to(COLUMNS[column], ROWS[row][column] + recoil);
-                        ops.extend([to, cycle, Op::Tap(shoot)]);
+                        ops.extend([to, Op::Wait(rest), Op::Press(shoot)]);
+                        ops.extend([Op::Wait(HOLD), Op::Release(shoot)]);
+                        rest = cycle - HOLD;
                         recoil += self.speed.recoil(shot);
                         shot += 1;
                     }
                 }
             }
         }
-        ops.extend([Op::Press(reload), wait(30), Op::Release(reload)]);
-        ops.extend([aim.to(REST.0, REST.1 + recoil), cycle, wait(500)]);
+        ops.extend(reload);
+        ops.extend([aim.to(REST.0, REST.1 + recoil), Op::Wait(cycle), wait(500)]);
         Ok(Script::new(ops))
     }
 

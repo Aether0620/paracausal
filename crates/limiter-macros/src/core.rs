@@ -184,6 +184,11 @@ impl Core {
         }
     }
 
+    /// The id that the next sample will have.
+    pub fn next_sample(&self) -> u64 {
+        self.next_sample
+    }
+
     /// Asks for a sample and returns its id.
     pub fn request_sample(&mut self, area: SampleArea) -> u64 {
         let id = self.next_sample;

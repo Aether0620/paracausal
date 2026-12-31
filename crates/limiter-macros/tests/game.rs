@@ -172,9 +172,6 @@ fn dialogue_auto_starts_on_each_new_instance() {
     for round in 1..=2_u64 {
         world.send(&mut m, Event::NewInstance);
         assert_eq!(m.status().state, RunState::Running);
-        // A result left over from the first round must not end the second.
-        world.send(&mut m, Event::LoadingEnded);
-        assert_eq!(m.status().state, RunState::Running);
         let start = world.elapsed();
         world.run_to(&mut m, start + 2000);
         load_packet(&mut world, &mut m);

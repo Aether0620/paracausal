@@ -84,15 +84,6 @@ impl Capture {
         }
     }
 
-    /// Chooses what the next start captures. Returns false while running.
-    pub fn set_request(&mut self, request: CaptureRequest) -> bool {
-        if self.core.running() {
-            return false;
-        }
-        self.request = request;
-        true
-    }
-
     /// Points captured so far. Points taken before a cancel are kept.
     pub fn captured(&self) -> &[(CaptureTarget, Point)] {
         &self.captured

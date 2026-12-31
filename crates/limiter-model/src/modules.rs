@@ -50,19 +50,11 @@ pub enum ModuleGroup {
     P27k,
     P7500,
     P30k,
-    SwapTriggers,
     Game,
 }
 
 impl ModuleGroup {
-    pub const ALL: [Self; 6] = [
-        Self::P3074,
-        Self::P27k,
-        Self::P7500,
-        Self::P30k,
-        Self::SwapTriggers,
-        Self::Game,
-    ];
+    pub const ALL: [Self; 5] = [Self::P3074, Self::P27k, Self::P7500, Self::P30k, Self::Game];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -70,7 +62,6 @@ impl ModuleGroup {
             Self::P27k => "27K",
             Self::P7500 => "7500",
             Self::P30k => "30K",
-            Self::SwapTriggers => "SWAP TRIGGERS",
             Self::Game => "GAME",
         }
     }
@@ -82,7 +73,7 @@ impl ModuleGroup {
             Self::P27k => Some(Port::P27k),
             Self::P7500 => Some(Port::P7500),
             Self::P30k => Some(Port::P30k),
-            Self::SwapTriggers | Self::Game => None,
+            Self::Game => None,
         }
     }
 
@@ -173,37 +164,24 @@ modules! {
         "Holds inventory, loot and equip traffic, and sends it when you untick it.";
     Weasel: "7500_weasel", "7500 Reset", "7500 Reset", P7500, Both, OneShot,
         "Drops the 7500 connection once, so the game opens a new one. You may see a Weasel error.";
-    ReleaseShot7500: "7500_release_shot", "7500 Release Shot", "Rel. Shot", P7500, None, OneShot,
-        "Fires a shot just as 7500 releases. Needs 7500 on: blocks 3074 UL, holds left mouse, turns 7500 off, then releases the first two.";
     Block30k: "30k", "30k", "30K", P30k, Download, Toggle,
         "Holds incoming instance updates.";
     RateLimit30k: "30k_rate_limit", "30k Rate Limit", "30K Rate", P30k, Download, Toggle,
         "Limits the speed of incoming updates, instead of holding them all, while 30k is on.";
     Slow30k: "30k_slow", "30k Slow", "30K Slow", P30k, Download, Toggle,
         "Makes each incoming 30K packet arrive late instead of blocking it. Packets already waiting still arrive late after you untick it.";
-    Super30k: "30k_super", "Super 30k", "Super 30K", P30k, Download, Toggle,
-        "Tells the server to stop sending for a while, again and again. It holds no packets itself. Every stall after the first is 1 s shorter than the setting.";
     Ron30k: "30k_ron", "RON 30k", "RON 30K", P30k, Download, Toggle,
         "Holds 30K traffic and flushes it when a packet near the trigger size arrives.";
     AutoJoin: "30k_auto_join", "Auto Join", "Auto Join", P30k, Download, Toggle,
         "Holds 30K traffic from the start packet (or right away) and unticks after the end packet.";
-    Timed30k: "30k_timed", "30k Timed Block", "30K Timed", P30k, Download, Toggle,
-        "Blocks 30K for the chosen time, then releases it. Press again to stop.";
     Infinite30k: "30k_infinite", "Infinite 30k", "Inf 30K", P30k, Download, Toggle,
         "Tells the server to stop sending for 15 s, lets three packets through, then stops it for 14 s, again and again until you turn it off. It holds no packets itself.";
-    FourthDeploy: "30k_4th_deploy", "4th Deploy", "4th Deploy", P30k, Download, Toggle,
-        "Runs a timed block, releases briefly, then blocks again. Stops on its own.";
     Reconnect30k: "30k_reconnect", "Reconnect", "Reconnect", P30k, Both, OneShot,
         "Interrupts the instance connection once so the game can reconnect.";
     LoadManipulation: "load_manipulation", "Load Manipulation", "Load", P30k, Download, Toggle,
         "Makes each incoming 30K packet arrive 6 s late, for the set time, so a load plays out differently. Packets already waiting are not released early.";
-    ShotSync: "shot_sync", "Shot Sync", "Shot Sync", SwapTriggers, None, Toggle,
-        "Arms on its bind. Your next item swap turns 7500 on, and your next shot turns it off.";
-    DripFlush: "drip_flush", "Drip Flush", "Drip Flush", SwapTriggers, Upload, Toggle,
-        "Arms on its bind. Slows 3074 UL, and sends it all shortly after each item swap.";
     GamePause: "game_pause", "Game Pause", "Pause", Game, None, Toggle,
         "Freezes the game until you turn it off.";
-
     DialogueSkip: "dialogue_skip", "Dialogue Skip", "Skip", Game, None, Toggle,
         "Waits for a load's dialogue to start, then runs the Skip profile. Times out if nothing arrives.";
     GroundSkate: "ground_skate", "GroundSkate", "Skate", Game, None, OneShot,

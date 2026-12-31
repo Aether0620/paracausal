@@ -2,17 +2,16 @@
 //! Auto-resync count as off. Their settings are not touched, so they are back as
 //! the user left them once it is off.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use super::{capped, changed, Module};
-use crate::command::{Config, ModuleId, Reason, Switch};
+use super::{changed, Module};
+use crate::command::{ModuleId, Reason, Switch};
 use crate::packet::Packet;
 use crate::traffic::Traffic;
 
 #[derive(Debug, Default)]
 pub(super) struct Motes {
     since: Option<Instant>,
-    auto_untick: Option<Duration>,
 }
 
 impl Module for Motes {
@@ -48,28 +47,7 @@ impl Module for Motes {
         traffic.no_buffering = on;
     }
 
-    fn configure(&mut self, config: &Config) {
-        if let Config::Motes { auto_untick } = *config {
-            self.auto_untick = auto_untick.map(capped);
-        }
-    }
-
     fn allow(&mut self, packet: &Packet, _traffic: &mut Traffic, _now: Instant) -> bool {
         self.since.is_none() || !packet.inbound
-    }
-
-    fn poll(&mut self, traffic: &mut Traffic, now: Instant) {
-        if self.ends_at().is_some_and(|end| now >= end) {
-            self.set(Switch::Motes, false, Reason::TimedOut, traffic, now);
-        }
-    }
-
-    fn ends_at(&self) -> Option<Instant> {
-        let (since, after) = self.since.zip(self.auto_untick)?;
-        Some(since + after)
-    }
-
-    fn deadline(&self, _traffic: &Traffic) -> Option<Instant> {
-        self.ends_at()
     }
 }

@@ -40,10 +40,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         .toggle(&mut m.p7500.release_before_error);
         card.row("Smooth release", "when you untick 7500 while aiming")
             .toggle(&mut m.p7500.smooth_release);
+        card.row(
+            "75 Damage untick",
+            "from the inventory key that closes the inventory",
+        )
+        .value(&mut m.p7500.damage_75_untick_ms, Unit::Millis, None);
         card.note(
             "Smooth release: if you hold the right mouse button as you untick 7500, 3074 UL is \
              blocked first and let go 750 ms later. Without the button, or with 3074 UL blocked \
              already, 7500 unticks as usual.",
+        );
+        card.note(
+            "75 Damage untick: time from the inventory key that closes the inventory to the \
+             untick. The shot comes 50 ms before it.",
         );
     });
 
@@ -60,17 +69,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             .value(&mut s.rate_limit_bps, Unit::Rate, None);
         card.row("Slow delay", "how late 30k Slow makes incoming traffic")
             .value(&mut s.slow_delay_secs, Unit::Secs, None);
-    });
-
-    section(ui, accent, "Super 30K", |card| {
-        let s = &mut m.super_30k;
-        card.row("Stall length", "the first one; later ones are 1 s shorter")
-            .value(&mut s.stall_secs, Unit::Secs, None);
-        card.row("Auto untick", "turns itself off after").value(
-            &mut s.auto_untick_secs,
-            Unit::Secs,
-            Some("off"),
-        );
     });
 
     section(ui, accent, "RON 30K", |card| {
@@ -104,27 +102,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         );
     });
 
-    section(ui, accent, "30K timed block", |card| {
-        card.row("Duration", "blocks this long, then releases")
-            .value(&mut m.p30k.timed_block_secs, Unit::Secs, None);
-    });
-
-    section(ui, accent, "4th Deploy", |card| {
-        let s = &mut m.p30k;
-        card.row("First block", "")
-            .value(&mut s.deploy_first_secs, Unit::Secs, None);
-        card.row("Release", "between the two blocks").value(
-            &mut s.deploy_release_secs,
-            Unit::Secs,
-            None,
-        );
-        card.row("Second block", "then stops on its own").value(
-            &mut s.deploy_second_secs,
-            Unit::Secs,
-            None,
-        );
-    });
-
     section(ui, accent, "Load manipulation", |card| {
         let s = &mut m.load_manipulation;
         card.row("Duration", "how long new packets are delayed")
@@ -136,39 +113,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         card.note("Each packet arrives 6 s late, also when this ends before that.");
     });
 
-    section(ui, accent, "Swap triggers", |card| {
-        let s = &mut m.swap_triggers;
-        card.row("Hold 3074 UL", "Shot Sync, on release")
-            .toggle(&mut s.hold_3074_ul);
-        card.row("Hold 27k UL", "Shot Sync, on release")
-            .toggle(&mut s.hold_27k_ul);
-        card.row("UL hold", "Shot Sync, around the release").value(
-            &mut s.ul_hold_ms,
-            Unit::Millis,
-            None,
-        );
-        card.row("Longest hold", "Shot Sync turns off if you do not shoot")
-            .value(&mut s.max_hold_secs, Unit::Secs, None);
-        card.row("Match size", "7500 packet length, any = all")
-            .value(&mut s.match_size, Unit::None, Some("any"));
-        card.row_if(s.match_size > 0, "Match tolerance", "+/- bytes around it")
-            .value(&mut s.match_tolerance, Unit::None, Some("exact"));
-        card.row("Cooldown", "Shot Sync, ignore swaps right after one")
-            .value(&mut s.cooldown_ms, Unit::Millis, None);
-        card.row("Flush delay", "Drip Flush, after each swap, 0 = 2000 ms")
-            .value(&mut s.flush_delay_ms, Unit::Millis, None);
-        card.row("Time limit", "minutes until either turns itself off")
-            .value(&mut s.time_limit_mins, Unit::None, None);
-        card.note(
-            "Both arm on their bind (Keybinds > Swap triggers) and fire on an item swap. \
-             Shot Sync holds 7500 until your next shot; Drip Flush slows 3074 UL and flushes \
-             it on each swap.",
-        );
-    });
-
     section(ui, accent, "Dialogue skip", |card| {
         let s = &mut m.dialogue_skip;
-        card.row("Dialogue skip", "runs by itself on every load")
+        card.row("Auto on every load", "runs without its bind")
             .toggle(&mut s.enabled);
         let hint = match s.trigger {
             DialogueTrigger::Packet => "network marker packet",

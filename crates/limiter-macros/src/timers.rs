@@ -110,20 +110,7 @@ impl Macro for ActivityTimer {
     }
 }
 
-/// A finished run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunResult {
-    /// The activity that was timed.
-    pub activity: String,
-    /// The run's time.
-    pub time: Duration,
-    /// The best time before this run.
-    pub previous_best: Option<Duration>,
-    /// Whether this run beat it, or was the first.
-    pub new_best: bool,
-}
-
-/// Times runs and keeps a personal best per activity.
+/// Times runs and keeps the personal best.
 ///
 /// Only [`finish`](Self::finish) records a time. Cancelling, or starting again
 /// on a new instance connection, discards the unfinished run.
@@ -132,7 +119,8 @@ pub struct RunTimer {
     core: Core,
     clock: Clock,
     auto_start: bool,
-    activity: String,
+    /// By activity, as in the saved file. A run does not know its own, so new ones
+    /// have an empty name.
     bests: BTreeMap<String, Duration>,
 }
 
@@ -144,14 +132,8 @@ impl RunTimer {
             core: Core::new(),
             clock: Clock::default(),
             auto_start,
-            activity: String::new(),
             bests,
         }
-    }
-
-    /// Sets the activity that the current and later runs count for.
-    pub fn set_activity(&mut self, activity: impl Into<String>) {
-        self.activity = activity.into();
     }
 
     /// Personal bests by activity, for saving.
@@ -164,17 +146,17 @@ impl RunTimer {
         self.clock.elapsed(now)
     }
 
-    /// Ends the run and updates the personal best. `None` if no run is going.
-    pub fn finish(&mut self, now: Instant) -> Option<RunResult> {
+    /// Ends the run and updates the personal best. False if no run is going.
+    pub fn finish(&mut self, now: Instant) -> bool {
         if !self.core.running() {
-            return None;
+            return false;
         }
         self.clock.pause(now);
         let time = self.clock.banked;
-        let previous_best = self.bests.get(&self.activity).copied();
-        let new_best = previous_best.is_none_or(|best| time < best);
+        let best = self.bests.get("");
+        let new_best = best.is_none_or(|best| time < *best);
         if new_best {
-            self.bests.insert(self.activity.clone(), time);
+            self.bests.insert(String::new(), time);
         }
         self.core.end(
             EndReason::Completed,
@@ -184,12 +166,7 @@ impl RunTimer {
                 "Run finished."
             },
         );
-        Some(RunResult {
-            activity: self.activity.clone(),
-            time,
-            previous_best,
-            new_best,
-        })
+        true
     }
 
     fn restart(&mut self, now: Instant) {

@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use limiter_model::{
     AppEvent, AppSnapshot, BadgePosition, CrosshairStyle, FileTarget, ImageFit, PixelTarget,
-    Settings, UiCommand, WidgetId,
+    ScreenRect, Settings, UiCommand, WidgetId,
 };
 
 use crate::backend::{Backend, Waker};
@@ -20,15 +20,31 @@ use crate::theme::*;
 use crate::widgets::{click_area, text, text_elided};
 use crate::APP_NAME;
 
+/// Size of the window while the sidebar is collapsed.
 const SIZE: egui::Vec2 = vec2(760.0, 800.0);
+/// How much wider the names make the sidebar, and so the window.
+const NAMES_WIDTH: f32 = 100.0;
 const TITLE_HEIGHT: f32 = 48.0;
 
-/// Window options for [`UiApp`].
-pub fn native_options() -> eframe::NativeOptions {
+/// Room for the names in the sidebar.
+fn names_width(settings: &Settings) -> f32 {
+    if settings.general.sidebar_collapsed {
+        0.0
+    } else {
+        NAMES_WIDTH
+    }
+}
+
+fn window_size(settings: &Settings) -> egui::Vec2 {
+    SIZE + vec2(names_width(settings), 0.0)
+}
+
+/// Window options for a [`UiApp`] with these settings.
+pub fn native_options(settings: &Settings) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size(SIZE)
+            .with_inner_size(window_size(settings))
             .with_resizable(false)
             .with_maximize_button(false)
             .with_decorations(false)
@@ -48,7 +64,7 @@ pub fn run(
 ) -> eframe::Result {
     eframe::run_native(
         APP_NAME,
-        native_options(),
+        native_options(&settings),
         Box::new(|cc| {
             started();
             Ok(Box::new(UiApp::new(&cc.egui_ctx, settings, backend)))
@@ -66,6 +82,8 @@ pub struct UiApp {
     state: UiState,
     accent: Accent,
     windows: Windows,
+    /// The size that the window has or was asked to have.
+    size: egui::Vec2,
 }
 
 impl UiApp {
@@ -74,11 +92,13 @@ impl UiApp {
         install_fonts(ctx);
         let accent = Accent::new(settings.general.accent);
         apply_style(ctx, accent);
-        let waker = Waker::new(ctx.clone());
-        backend.set_waker(waker.clone());
+        let shared = Arc::new(Shared::new(backend, settings.clone()));
+        let waker = Waker::new(ctx.clone(), Arc::downgrade(&shared));
+        shared.backend.set_waker(waker.clone());
         Self {
+            size: window_size(&settings),
             sent: settings.clone(),
-            shared: Arc::new(Shared::new(backend, settings.clone())),
+            shared,
             settings,
             waker,
             state: UiState::default(),
@@ -232,24 +252,23 @@ impl UiApp {
             self.accent.readable(HINT),
         );
 
-        let right = window.left() + 618.0;
+        let from_right = |x: f32| pos2(window.right() - x, y);
+        let right = window.right() - 112.0;
         if crate::status::show(ui, snapshot, self.accent, right, y) {
             self.shared.backend.send(UiCommand::StopSwap);
         }
 
         for (icon, x, tip) in [
-            (Icon::Play, 642.0, "Scripts"),
-            (Icon::Help, 672.0, "Help"),
-            (Icon::Minimise, 702.0, "Minimise"),
-            (Icon::Close, 732.0, "Close"),
+            (Icon::Help, 88.0, "Help"),
+            (Icon::Minimise, 58.0, "Minimise"),
+            (Icon::Close, 28.0, "Close"),
         ] {
-            let rect = Rect::from_center_size(at(x), vec2(28.0, 28.0));
+            let rect = Rect::from_center_size(from_right(x), vec2(28.0, 28.0));
             let response = click_area(ui, ui.scope_id().with(tip), rect, true);
             let color = if response.hovered() { TEXT } else { SEGMENT };
             icon.paint(painter, rect.center(), 1.0, self.accent.readable(color));
             if response.on_hover_text(tip).clicked() {
                 match icon {
-                    Icon::Play => self.state.page = Page::Scripts,
                     Icon::Help => self.state.page = Page::Help,
                     Icon::Minimise => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
                     _ => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
@@ -259,45 +278,92 @@ impl UiApp {
     }
 
     fn sidebar(&mut self, ui: &Ui, window: Rect) {
-        let tile = |y: f32| Rect::from_center_size(window.min + vec2(28.0, y), vec2(38.0, 38.0));
+        let collapsed = self.settings.general.sidebar_collapsed;
+        let size = vec2(38.0 + names_width(&self.settings), 38.0);
+        let tile = |y: f32| Rect::from_min_size(window.min + vec2(9.0, y - 19.0), size);
+        let accent = self.accent;
+        let draw = |rect: Rect, icon: Icon, name: &str, icon_color, name_color| {
+            let left = rect.left_center();
+            icon.paint(ui.painter(), left + vec2(19.0, 0.0), 1.0, icon_color);
+            if !collapsed {
+                let (at, font) = (left + vec2(43.0, 0.0), ui_font(13.0));
+                let anchor = Align2::LEFT_CENTER;
+                text(ui.painter(), at, anchor, name, font, name_color);
+            }
+        };
+        // A name that can be read needs no tooltip.
+        let clicked = |response: egui::Response, tip: &str| {
+            if collapsed {
+                response.on_hover_text(tip).clicked()
+            } else {
+                response.clicked()
+            }
+        };
         for (i, (page, icon)) in Page::SIDEBAR.into_iter().enumerate() {
             let rect = tile(71.0 + 42.0 * i as f32);
             let response = click_area(ui, ui.scope_id().with(("page", i)), rect, true);
-            let active = self.state.page == page || self.state.page.parent() == Some(page);
-            if active || response.hovered() {
+            let active = self.state.page == page;
+            let on_tile = active || response.hovered();
+            if on_tile {
                 ui.painter().rect_filled(rect, 10.0, TILE);
             }
-            let color = if active {
-                self.accent.main
-            } else if response.hovered() {
-                VALUE
-            } else {
-                self.accent.readable(ICON)
+            let (icon_color, name_color) = match (active, on_tile) {
+                (true, _) => (accent.main, TEXT),
+                (false, true) => (VALUE, VALUE),
+                (false, false) => (accent.readable(ICON), accent.readable(SEGMENT)),
             };
-            icon.paint(ui.painter(), rect.center(), 1.0, color);
-            if response.on_hover_text(page.title()).clicked() {
+            draw(rect, icon, page.title(), icon_color, name_color);
+            if clicked(response, page.title()) {
                 self.state.page = page;
             }
+        }
+
+        let rect = tile(725.0);
+        let response = click_area(ui, ui.scope_id().with("sidebar"), rect, true);
+        let (icon_color, name_color) = if response.hovered() {
+            ui.painter().rect_filled(rect, 10.0, TILE);
+            (VALUE, VALUE)
+        } else {
+            (accent.readable(ICON), accent.readable(SEGMENT))
+        };
+        draw(rect, Icon::Sidebar, "Collapse", icon_color, name_color);
+        if clicked(response, "Show the names") {
+            self.settings.general.sidebar_collapsed = !collapsed;
         }
 
         let visible = &mut self.settings.overlay.visible;
         let rect = tile(767.0);
         let response = click_area(ui, ui.scope_id().with("eye"), rect, true);
-        let (fill, color, icon, tip) = if *visible {
-            (
-                self.accent.dark,
-                self.accent.main,
-                Icon::Eye,
-                "Hide the overlay",
-            )
+        let (fill, icon_color, name_color, icon, name) = if *visible {
+            (accent.dark, accent.main, TEXT, Icon::Eye, "Hide overlay")
         } else {
-            (TILE, ICON, Icon::EyeOff, "Show the overlay")
+            (TILE, ICON, SEGMENT, Icon::EyeOff, "Show overlay")
         };
         ui.painter().rect_filled(rect, 10.0, fill);
-        icon.paint(ui.painter(), rect.center(), 1.0, color);
-        if response.on_hover_text(tip).clicked() {
+        draw(rect, icon, name, icon_color, name_color);
+        if clicked(response, name) {
             *visible = !*visible;
         }
+    }
+
+    /// Makes the window as wide as the sidebar needs, also after a backup was
+    /// restored.
+    fn fit_window(&mut self, ctx: &Context) {
+        let size = window_size(&self.settings);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let points = ctx.pixels_per_point();
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        if let Some(outer) = outer.filter(|_| size.x > SIZE.x) {
+            let wanted = Rect::from_min_size(outer.min * points, size * points);
+            if let Some(at) = back_on_screen(wanted, &self.shared.backend.screens()) {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at / points));
+            }
+        }
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        ctx.request_repaint();
     }
 
     /// Draws the image, or else the colour. Returns what texts are drawn on.
@@ -324,11 +390,11 @@ impl UiApp {
     }
 
     /// The oldest undismissed error, over the bottom of the page.
-    fn error_bar(&self, ui: &Ui, window: Rect, snapshot: &AppSnapshot) {
+    fn error_bar(&self, ui: &Ui, origin: Pos2, snapshot: &AppSnapshot) {
         let Some(error) = snapshot.errors.first() else {
             return;
         };
-        let rect = Rect::from_min_size(window.min + vec2(80.0, 748.0), vec2(634.0, 38.0));
+        let rect = Rect::from_min_size(origin + vec2(80.0, 748.0), vec2(634.0, 38.0));
         let painter = ui.painter();
         painter.rect(
             rect,
@@ -401,7 +467,8 @@ impl eframe::App for UiApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let snapshot = self.shared.backend.snapshot();
-        let window = Rect::from_min_size(ui.max_rect().min, SIZE);
+        let window = Rect::from_min_size(ui.max_rect().min, window_size(&self.settings));
+        let origin = window.min + vec2(names_width(&self.settings), 0.0);
         let old_page = self.state.page;
 
         self.accent.backdrop = self.background(ui, window);
@@ -420,7 +487,7 @@ impl eframe::App for UiApp {
             accent: self.accent,
             commands: &mut commands,
             shared: &self.shared,
-            origin: window.min,
+            origin,
         };
         pages::show(ui, &mut cx);
         if self.state.page != old_page {
@@ -430,10 +497,11 @@ impl eframe::App for UiApp {
                 commands.push(UiCommand::CancelCapture);
             }
         }
-        self.error_bar(ui, window, &snapshot);
+        self.error_bar(ui, origin, &snapshot);
 
         // Settings first, so that a command never runs with outdated ones.
         self.sync_settings(&ctx);
+        self.fit_window(&ctx);
         for command in commands {
             self.shared.backend.send(command);
         }
@@ -442,6 +510,23 @@ impl eframe::App for UiApp {
         let capturing = self.state.capture.is_some();
         run::show(&ctx, &self.shared, &snapshot, capturing);
     }
+}
+
+/// Where a window that reaches over the right edge of its screen has to go, in
+/// pixels. `None` if it can stay.
+fn back_on_screen(window: Rect, screens: &[ScreenRect]) -> Option<Pos2> {
+    let screens = screens.iter().map(|s| {
+        let min = pos2(s.x as f32, s.y as f32);
+        Rect::from_min_size(min, vec2(s.width as f32, s.height as f32))
+    });
+    // The one that has most of it.
+    let area = |screen: &Rect| {
+        let seen = screen.intersect(window).size().max(egui::Vec2::ZERO);
+        seen.x * seen.y
+    };
+    let screen = screens.max_by(|a, b| area(a).total_cmp(&area(b)))?;
+    let left = (screen.right() - window.width()).max(screen.left());
+    (window.left() > left && area(&screen) > 0.0).then(|| pos2(left, window.top()))
 }
 
 /// The part of an image that fills `target` without distortion.
@@ -454,6 +539,8 @@ fn cover_uv(image: egui::Vec2, target: egui::Vec2) -> Rect {
 /// These run egui without a window.
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -473,6 +560,11 @@ mod tests {
         snapshot: Mutex<AppSnapshot>,
         events: Mutex<Vec<AppEvent>>,
         sent: Mutex<Vec<UiCommand>>,
+        screens: Mutex<Vec<ScreenRect>>,
+        /// Titles of the windows whose frame was to be removed.
+        frames: Mutex<Vec<String>>,
+        /// How often to pretend that the window is not there.
+        no_window: AtomicUsize,
     }
 
     impl Backend for Fake {
@@ -486,6 +578,15 @@ mod tests {
             std::mem::take(&mut lock(&self.events))
         }
         fn set_waker(&self, _waker: Waker) {}
+        fn screens(&self) -> Vec<ScreenRect> {
+            lock(&self.screens).clone()
+        }
+        fn remove_frame(&self, title: &str) -> bool {
+            lock(&self.frames).push(title.to_owned());
+            let less = |left: usize| left.checked_sub(1);
+            let missing = &self.no_window;
+            missing.try_update(SeqCst, SeqCst, less).is_err()
+        }
     }
 
     struct Harness {
@@ -493,10 +594,19 @@ mod tests {
         app: UiApp,
         fake: Arc<Fake>,
         time: f64,
+        /// Where the window is.
+        at: Pos2,
     }
 
     impl Harness {
-        fn new(settings: Settings) -> Self {
+        /// With a collapsed sidebar, where page and window coordinates are the
+        /// same.
+        fn new(mut settings: Settings) -> Self {
+            settings.general.sidebar_collapsed = true;
+            Self::with_sidebar(settings)
+        }
+
+        fn with_sidebar(settings: Settings) -> Self {
             let ctx = Context::default();
             ctx.set_embed_viewports(false);
             let fake = Arc::new(Fake::default());
@@ -506,6 +616,7 @@ mod tests {
                 app,
                 fake,
                 time: 0.0,
+                at: pos2(100.0, 100.0),
             }
         }
 
@@ -513,10 +624,11 @@ mod tests {
             self.time += 0.1;
             let info = ViewportInfo {
                 monitor_size: Some(vec2(1920.0, 1080.0)),
+                outer_rect: Some(Rect::from_min_size(self.at, self.app.size)),
                 ..Default::default()
             };
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.app.size)),
                 viewports: [(ViewportId::ROOT, info)].into_iter().collect(),
                 time: Some(self.time),
                 events,
@@ -598,6 +710,190 @@ mod tests {
         }
     }
 
+    /// A harness that also paints the overlay windows, and counts the requests
+    /// to do so.
+    struct Overlays {
+        h: Harness,
+        requests: Arc<Mutex<HashMap<ViewportId, usize>>>,
+    }
+
+    impl Overlays {
+        fn new(settings: Settings) -> Self {
+            let h = Harness::new(settings);
+            let requests: Arc<Mutex<HashMap<ViewportId, usize>>> = Arc::default();
+            let counted = requests.clone();
+            h.ctx.set_request_repaint_callback(move |info| {
+                *lock(&counted).entry(info.viewport_id).or_default() += 1;
+            });
+            Self { h, requests }
+        }
+
+        fn requested(&self, id: ViewportId) -> bool {
+            lock(&self.requests).remove(&id).is_some()
+        }
+
+        /// Publishes the changed snapshot, as the app does.
+        fn publish(&self, change: impl FnOnce(&mut AppSnapshot)) {
+            let snapshot = {
+                let mut snapshot = lock(&self.h.fake.snapshot);
+                change(&mut snapshot);
+                snapshot.clone()
+            };
+            self.h.app.waker.snapshot_changed(&snapshot);
+        }
+
+        /// Paints one of the windows until it asks for no more. Whether anything
+        /// was drawn.
+        fn paint(&self, id: ViewportId) -> bool {
+            for _ in 0..5 {
+                let input = RawInput {
+                    viewport_id: id,
+                    viewports: [(id, ViewportInfo::default())].into_iter().collect(),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1079.0))),
+                    ..Default::default()
+                };
+                let shared = &self.h.app.shared;
+                let mut output = self.h.ctx.run_ui(input, |ui| {
+                    crate::overlay::paint_window(ui, shared, id);
+                });
+                output.textures_delta.clear();
+                let drawn = output
+                    .shapes
+                    .iter()
+                    .any(|s| !matches!(s.shape, Shape::Noop));
+                if !self.requested(id) || output.viewport_output[&id].repaint_delay > Duration::ZERO
+                {
+                    self.requested(id);
+                    return drawn;
+                }
+            }
+            panic!("never stops painting");
+        }
+    }
+
+    fn overlay_settings() -> Settings {
+        let mut settings = Settings::default();
+        settings.crosshair.enabled = true;
+        settings.crosshair.hide_in_menus = true;
+        settings.overlay.app_icon = true;
+        settings
+    }
+
+    #[test]
+    fn an_empty_overlay_is_not_painted_again() {
+        let mut o = Overlays::new(overlay_settings());
+        let both = [overlay_viewport(), crosshair_viewport()];
+        o.publish(|s| s.game.running = true);
+        o.h.frame(vec![]);
+        for id in both {
+            assert!(o.requested(id), "the first frame of a new window");
+            assert!(!o.paint(id), "Destiny is not in front");
+        }
+        // Whatever changes, and also when the main window is painted.
+        for n in 0..20 {
+            o.publish(|s| s.pressed_keys = vec![n.to_string()]);
+            o.h.frame(vec![]);
+            for id in both {
+                assert!(!o.requested(id), "{n}");
+            }
+        }
+
+        o.publish(|s| s.game.focused = true);
+        for id in both {
+            assert!(o.requested(id), "shown at once");
+            assert!(o.paint(id));
+        }
+        // Normal while it is shown. The crosshair has no live data.
+        for n in 0..5 {
+            o.publish(|s| s.pressed_keys = vec![n.to_string()]);
+            assert!(o.requested(overlay_viewport()));
+            assert!(!o.requested(crosshair_viewport()));
+            assert!(o.paint(overlay_viewport()));
+        }
+
+        o.publish(|s| s.game.focused = false);
+        for id in both {
+            assert!(o.requested(id), "has to be emptied");
+            assert!(!o.paint(id));
+        }
+        o.publish(|s| s.pressed_keys.clear());
+        for id in both {
+            assert!(!o.requested(id), "only once");
+        }
+    }
+
+    #[test]
+    fn a_change_before_the_overlay_was_emptied_is_not_lost() {
+        let mut o = Overlays::new(overlay_settings());
+        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+        o.h.frame(vec![]);
+        let id = overlay_viewport();
+        assert!(o.paint(id));
+        // Two snapshots before the next frame.
+        o.publish(|s| s.game.focused = false);
+        o.publish(|s| s.pressed_keys = vec!["W".into()]);
+        assert!(o.requested(id));
+        assert!(!o.paint(id));
+    }
+
+    #[test]
+    fn settings_edit_mode_and_game_pause_wake_an_empty_overlay() {
+        let mut o = Overlays::new(overlay_settings());
+        let id = overlay_viewport();
+        o.publish(|s| s.game.running = true);
+        o.h.frame(vec![]);
+        assert!(!o.paint(id));
+
+        o.publish(|s| {
+            let pause = s.modules.entry(ModuleId::GamePause).or_default();
+            pause.active_since = Some(Instant::now());
+        });
+        assert!(o.requested(id) && o.paint(id));
+        o.publish(|s| s.modules.clear());
+        assert!(o.requested(id) && !o.paint(id));
+
+        for always in [true, false] {
+            o.h.app.settings.overlay.always_visible = always;
+            o.h.frame(vec![]);
+            assert!(o.requested(id));
+            assert_eq!(o.paint(id), always);
+        }
+        o.publish(|_| {});
+        assert!(!o.requested(id));
+
+        // The page and the Done button ask for a frame themselves.
+        o.h.app.shared.editing.store(true, SeqCst);
+        o.publish(|_| {});
+        assert!(o.requested(id) && o.paint(id));
+        o.h.app.shared.editing.store(false, SeqCst);
+        o.publish(|_| {});
+        assert!(o.requested(id) && !o.paint(id));
+    }
+
+    #[test]
+    fn every_new_overlay_window_loses_its_frame_once() {
+        let mut o = Overlays::new(overlay_settings());
+        let id = overlay_viewport();
+        o.h.fake.no_window.store(1, SeqCst);
+        let titles = |o: &Overlays| std::mem::take(&mut *lock(&o.h.fake.frames));
+        for expected in [2, 1] {
+            o.publish(|s| s.game.running = true);
+            o.h.frame(vec![]);
+            assert!(o.requested(id));
+            for _ in 0..4 {
+                o.paint(id);
+            }
+            // The first time the window is not found at once.
+            assert_eq!(titles(&o), vec!["Limiter Overlay"; expected]);
+            o.publish(|s| s.game.running = false);
+            o.h.frame(vec![]);
+        }
+        o.publish(|s| s.game.running = true);
+        o.h.frame(vec![]);
+        o.paint(crosshair_viewport());
+        assert_eq!(titles(&o), ["Limiter Crosshair"]);
+    }
+
     fn fills(output: &FullOutput) -> Vec<egui::epaint::RectShape> {
         let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
         shapes
@@ -633,11 +929,11 @@ mod tests {
         assert_eq!(window.rect.size(), SIZE);
         // Grey hints can be read on this, but not on grey. Inside a card
         // nothing changes.
-        assert_eq!(text_colors(&output, "TIMERS"), [HINT]);
+        assert_eq!(text_colors(&output, "BEHAVIOUR"), [HINT]);
         assert_eq!(text_colors(&output, "Background colour"), [TEXT]);
         h.app.settings.general.background_color = limiter_model::Rgb(0x80, 0x80, 0x80);
         let output = h.frame(vec![]);
-        assert_eq!(text_colors(&output, "TIMERS"), [BG]);
+        assert_eq!(text_colors(&output, "BEHAVIOUR"), [BG]);
         assert_eq!(text_colors(&output, "Background colour"), [TEXT]);
 
         let output = Harness::new(Settings::default()).frame(vec![]);
@@ -668,7 +964,7 @@ mod tests {
             .find(|rect| rect.fill_texture_id() != egui::TextureId::default())
             .expect("the image is drawn");
         assert_eq!(image.rect.size(), SIZE);
-        assert_eq!(text_colors(&output, "TIMERS"), [HINT]);
+        assert_eq!(text_colors(&output, "BEHAVIOUR"), [HINT]);
 
         // A file that is gone says so, and the colour is back.
         h.app.settings.general.background = Some("Z:\\gone.png".into());
@@ -918,8 +1214,6 @@ mod tests {
     fn a_chosen_colour_reaches_badges_keys_macros_and_the_other_timers() {
         use limiter_model::{MacroStatus, Rgb, WidgetId};
         let mut settings = Settings::default();
-        settings.general.run_timer = true;
-        settings.general.first_input_timer = true;
         settings.overlay.badge_icons = false;
         for id in WidgetId::ALL {
             settings.overlay.widget_mut(id).enabled = true;
@@ -1045,7 +1339,7 @@ mod tests {
                 .into();
             assert!(title.right() + 100.0 < chips[0].left(), "{page:?}");
             assert!(chips[0].right() < chips[1].left() && chips[1].right() < chips[2].left());
-            assert!(chips[2].right() < 625.0, "free of the buttons");
+            assert!(chips[2].right() < 655.0, "free of the buttons");
         }
         {
             let mut snapshot = lock(&h.fake.snapshot);
@@ -2236,8 +2530,7 @@ mod tests {
                 Tab::Ports,
                 ["27K DL", "The Skip profile never holds ports."],
             ),
-            (Tab::QuickSwap, ["Quick open", "Quick open"]),
-            (Tab::Timing, ["Loadout menu key", "Equip confirm"]),
+            (Tab::Timing, ["Loadout menu key", "Quick open"]),
         ] {
             for (profile, expected) in both.into_iter().zip(expected) {
                 let mut h = Harness::new(Settings::default());
@@ -2295,14 +2588,15 @@ mod tests {
 
         let mut h = swaps_page(Tab::Advanced);
         for wanted in [
-            "by itself",
             "never clicks",
             "nothing yet",
-            "only used if detection fails",
+            "Only used if detection fails",
             "Capture all",
         ] {
             assert!(has(&mut h, wanted), "{wanted}");
         }
+        let shown = texts(&h.frame(vec![])).join("\n").to_lowercase();
+        assert_eq!(shown.matches("detection fails").count(), 1);
         let button = find(&h.frame(vec![]), "Test detection").center();
         h.click(button.x, button.y);
         assert_eq!(h.sent(), [UiCommand::FindSlots]);
@@ -2448,11 +2742,11 @@ mod tests {
             .flat_map(|tab| [(tab, LONG_RESULT), (tab, &stopped)])
         {
             let result = limiter_model::SwapResult {
-                name: "QuickSwap 20".into(),
+                name: "Skip profile".into(),
                 text: text.into(),
                 good: false,
             };
-            let wanted = format!("QuickSwap 20: {text}");
+            let wanted = format!("Skip profile: {text}");
             let mut h = swaps_page(tab);
             lock(&h.fake.snapshot).swap_result = Some(result.clone());
             let output = h.frame(vec![]);
@@ -2497,9 +2791,9 @@ mod tests {
         assert!(first.bottom() < long.top() && long.bottom() < last.top());
     }
 
-    /// All texts on the Modules page, scrolled from top to bottom.
-    fn modules_page(h: &mut Harness) -> Vec<String> {
-        h.app.open_page(Page::Modules);
+    /// All texts on a page, scrolled from top to bottom.
+    fn whole_page(h: &mut Harness, page: Page) -> Vec<String> {
+        h.app.open_page(page);
         let mut shown = texts(&h.frame(vec![]));
         for _ in 0..40 {
             let wheel = Event::MouseWheel {
@@ -2518,12 +2812,40 @@ mod tests {
     }
 
     #[test]
+    fn the_75_damage_time_says_what_it_counts_from() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Modules);
+        let hint = "from the inventory key that closes the inventory";
+        let mut output = h.frame(vec![]);
+        for _ in 0..200 {
+            if texts(&output).iter().any(|text| text == hint) {
+                break;
+            }
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -20.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            };
+            output = h.frame(vec![Event::PointerMoved(pos2(400.0, 400.0)), wheel]);
+        }
+        let (hint, value) = (find(&output, hint), find(&output, "1500ms"));
+        assert!((hint.center().y - value.center().y).abs() < 4.0);
+        // The field begins a little to the left of its value.
+        assert!(hint.right() + 20.0 < value.left(), "{hint} {value}");
+        let shown = whole_page(&mut h, Page::Modules);
+        let note = "The shot comes 50 ms before it.";
+        assert!(shown.iter().any(|text| text.contains(note)));
+    }
+
+    #[test]
     fn the_new_macros_say_what_they_still_need() {
         use limiter_model::{
             DestinyKeys, FoundKey, GameKey, Gun, GunIcons, GunPicture, GUN_PICTURE_SIZE,
         };
         let mut h = Harness::new(Settings::default());
-        let shown = modules_page(&mut h);
+        let shown = whole_page(&mut h, Page::Modules);
         let has = |shown: &[String], wanted: &str| shown.iter().any(|t| t.contains(wanted));
         for wanted in [
             "Smooth release",
@@ -2565,7 +2887,7 @@ mod tests {
         h.app.open_page(Page::Home);
         let mut h2 = Harness::new(h.app.settings.clone());
         *lock(&h2.fake.snapshot) = lock(&h.fake.snapshot).clone();
-        let shown = modules_page(&mut h2);
+        let shown = whole_page(&mut h2, Page::Modules);
         for wanted in [
             "Go to Riven",
             "used first",
@@ -2579,7 +2901,7 @@ mod tests {
         }
         assert_eq!(h2.sent(), [], "a failure is not tried again from here");
         lock(&h2.fake.snapshot).gun_icons = GunIcons::Ready;
-        let shown = modules_page(&mut h2);
+        let shown = whole_page(&mut h2, Page::Modules);
         assert!(has(&shown, "Recognised automatically"));
         assert!(!has(&shown, "Nobody answered."));
         assert_eq!(h2.sent(), []);
@@ -2670,20 +2992,196 @@ mod tests {
     }
 
     #[test]
-    fn quick_swap_cells_have_a_switch_and_a_bind() {
-        let mut h = Harness::new(Settings::default());
-        h.app.open_page(Page::Swaps);
-        h.app.state.swaps.tab = crate::pages::swaps::Tab::QuickSwap;
-        h.frame(vec![]);
-        // Loadout 6: second row, second column.
-        h.click(265.0, 452.0);
-        assert!(h.app.settings.swaps.quick_swap.slots[5].enabled);
-        h.sent();
-        h.click(350.0, 452.0);
-        assert_eq!(
-            h.sent(),
-            [UiCommand::StartKeyCapture(KeyTarget::QuickSwap(5))]
+    fn quick_open_is_on_the_timing_tab_of_every_profile() {
+        let mut h = swaps_page(crate::pages::swaps::Tab::Timing);
+        for profile in SwapProfileId::ALL {
+            h.app.state.swaps.profile = profile;
+            let row = find(&h.frame(vec![]), "Quick open").center().y;
+            let before = h.app.settings.swaps.quick_open.enabled;
+            h.click(688.0, row);
+            assert_ne!(h.app.settings.swaps.quick_open.enabled, before);
+            assert!(matches!(&h.sent()[..], [UiCommand::SettingsChanged(_)]));
+        }
+        h.app.settings.swaps.quick_open.enabled = false;
+        let output = h.frame(vec![]);
+        assert_eq!(text_colors(&output, "Inventory open delay"), [HINT]);
+        // Everything is above the lower edge of the other pages.
+        assert!(find(&output, "Inventory open delay").bottom() < 771.0);
+    }
+
+    // ---- Sidebar ----
+
+    fn text_places(output: &FullOutput) -> Vec<(String, Rect)> {
+        let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
+        shapes
+            .filter_map(|shape| match shape {
+                Shape::Text(t) => Some((t.galley.job.text.clone(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_sidebar_shows_every_name_and_the_pages_keep_their_layout() {
+        assert!(!Settings::default().general.sidebar_collapsed);
+        let error = AppError {
+            id: 7,
+            message: "broken".into(),
+        };
+        for page in Page::ALL {
+            let mut narrow = Harness::new(Settings::default());
+            let mut wide = Harness::with_sidebar(Settings::default());
+            let [narrow, wide] = [&mut narrow, &mut wide].map(|h| {
+                lock(&h.fake.snapshot).errors.push(error.clone());
+                h.app.open_page(page);
+                h.frame(vec![]);
+                h.frame(vec![])
+            });
+            assert_eq!(fills(&narrow)[0].rect.size(), vec2(760.0, 800.0));
+            assert_eq!(fills(&wide)[0].rect.size(), vec2(860.0, 800.0));
+
+            // The names come on top, and what is on the page moves as a whole.
+            let below = |output: &FullOutput| {
+                let mut places = text_places(output);
+                places.retain(|(_, rect)| rect.top() > TITLE_HEIGHT);
+                places
+            };
+            let (names, moved): (Vec<_>, Vec<_>) = below(&wide)
+                .into_iter()
+                .partition(|(_, rect)| rect.left() < 150.0);
+            let still = below(&narrow);
+            assert_eq!(still.len(), moved.len(), "{page:?}");
+            for ((a, from), (b, to)) in still.iter().zip(&moved) {
+                assert_eq!(a, b, "{page:?}");
+                let by = to.min - from.min;
+                assert!((by - vec2(100.0, 0.0)).length() < 0.6, "{page:?} {a}: {by}");
+            }
+            let mut wanted: Vec<_> = Page::SIDEBAR.map(|(page, _)| page.title()).into();
+            wanted.extend(["Collapse", "Hide overlay"]);
+            let shown: Vec<_> = names.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(shown, wanted);
+            for (name, rect) in &names {
+                // Inside the tile, which ends at 147.
+                assert!(rect.left() > 45.0 && rect.right() < 143.0, "{name} {rect}");
+                assert!(!is_cut_off(&wide, name));
+            }
+            // The title bar uses the whole width.
+            let chip = |output: &FullOutput| find_in(output, "Destiny off", 48.0).right();
+            assert!((chip(&wide) - chip(&narrow) - 100.0).abs() < 0.6);
+        }
+    }
+
+    #[test]
+    fn every_page_has_one_way_to_it() {
+        let in_sidebar = |page| Page::SIDEBAR.iter().filter(|(p, _)| *p == page).count();
+        for page in Page::ALL {
+            // Help is in the title bar.
+            assert_eq!(in_sidebar(page), usize::from(page != Page::Help));
+        }
+        let mut h = Harness::with_sidebar(Settings::default());
+        for (i, (page, _)) in Page::SIDEBAR.into_iter().enumerate() {
+            // On the name.
+            h.click(130.0, 71.0 + 42.0 * i as f32);
+            assert_eq!(h.app.state.page, page);
+        }
+        h.click(772.0, 24.0);
+        assert_eq!(h.app.state.page, Page::Help);
+        // Where the button for the scripts was.
+        h.click(742.0, 24.0);
+        assert_eq!(h.app.state.page, Page::Help);
+    }
+
+    /// The size and the position asked of the main window.
+    fn placed(output: &FullOutput) -> (Option<egui::Vec2>, Option<Pos2>) {
+        let commands = window_commands(output).iter();
+        commands.fold((None, None), |(size, at), command| match command {
+            ViewportCommand::InnerSize(new) => (Some(*new), at),
+            ViewportCommand::OuterPosition(new) => (size, Some(*new)),
+            _ => (size, at),
+        })
+    }
+
+    #[test]
+    fn the_sidebar_collapses_and_the_window_stays_on_the_screen() {
+        let mut h = Harness::with_sidebar(Settings::default());
+        lock(&h.fake.screens).push(ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+        });
+        let click = |h: &mut Harness, x: f32| {
+            let at = pos2(x, 725.0);
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frame(vec![primary(at, true)]);
+            let output = h.frame(vec![primary(at, false)]);
+            h.frame(vec![Event::PointerGone]);
+            output
+        };
+        assert_eq!(placed(&h.frame(vec![])), (None, None));
+        let output = click(&mut h, 100.0);
+        assert_eq!(placed(&output), (Some(vec2(760.0, 800.0)), None));
+        assert!(h.app.settings.general.sidebar_collapsed);
+        assert!(
+            matches!(&h.sent()[..], [UiCommand::SettingsChanged(s)] if s.general.sidebar_collapsed)
         );
+        assert_eq!(placed(&h.frame(vec![])), (None, None), "asked only once");
+        assert!(!texts(&h.frame(vec![])).iter().any(|t| t == "Collapse"));
+
+        // Back at the right edge.
+        h.at = pos2(1160.0, 100.0);
+        let output = click(&mut h, 28.0);
+        let place = Some(pos2(1060.0, 100.0));
+        assert_eq!(placed(&output), (Some(vec2(860.0, 800.0)), place));
+
+        // Restored from a backup.
+        let mut restored = h.app.settings.clone();
+        restored.general.sidebar_collapsed = true;
+        lock(&h.fake.events).push(AppEvent::SettingsReplaced(Box::new(restored)));
+        let output = h.frame(vec![]);
+        assert_eq!(placed(&output).0, Some(vec2(760.0, 800.0)));
+    }
+
+    #[test]
+    fn only_the_collapsed_sidebar_has_tooltips() {
+        for collapsed in [false, true] {
+            let mut h = Harness::with_sidebar(Settings::default());
+            h.app.settings.general.sidebar_collapsed = collapsed;
+            h.frame(vec![]);
+            for (y, tip) in [(113.0, "Modules"), (767.0, "Hide overlay")] {
+                h.frame(vec![Event::PointerMoved(pos2(28.0, y))]);
+                for _ in 0..15 {
+                    h.frame(vec![]);
+                }
+                let output = h.frame(vec![]);
+                let count = |wanted: &str| texts(&output).iter().filter(|t| *t == wanted).count();
+                // Either the name or the tooltip, never both.
+                assert_eq!(count(tip), 1, "{tip} {collapsed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_moves_only_if_it_is_over_the_right_edge() {
+        let screen = |x, width| ScreenRect {
+            x,
+            y: 0,
+            width,
+            height: 1040,
+        };
+        let two = [screen(0, 1920), screen(-1280, 1280)];
+        let moved = |x: f32, screens: &[ScreenRect]| {
+            let window = Rect::from_min_size(pos2(x, 50.0), vec2(860.0, 800.0));
+            back_on_screen(window, screens).map(|at| at.x)
+        };
+        assert_eq!(moved(500.0, &two), None);
+        assert_eq!(moved(1060.0, &two), None);
+        assert_eq!(moved(1100.0, &two), Some(1060.0));
+        // On the left screen, and a screen that is too narrow.
+        assert_eq!(moved(-700.0, &two), Some(-860.0));
+        assert_eq!(moved(50.0, &[screen(0, 800)]), Some(0.0));
+        assert_eq!(moved(5000.0, &two), None);
+        assert_eq!(moved(1100.0, &[]), None);
     }
 
     #[test]
@@ -2693,6 +3191,54 @@ mod tests {
         let output = h.frame(vec![]);
         let root = &output.viewport_output[&ViewportId::ROOT];
         assert!(root.commands.contains(&ViewportCommand::Close));
+    }
+
+    #[test]
+    fn a_timer_has_one_switch_and_the_personal_best_is_beside_it() {
+        let has = |h: &mut Harness, wanted: &str| {
+            let shown = texts(&h.frame(vec![]));
+            shown.iter().any(|t| t.contains(wanted))
+        };
+        let mut h = Harness::new(Settings::default());
+        let shown = whole_page(&mut h, Page::General);
+        assert!(shown.iter().any(|t| t == "Config backup"), "to the bottom");
+        for gone in ["TIMERS", "Run timer", "First input timer", "Personal best"] {
+            assert!(!shown.iter().any(|t| t == gone), "{gone}");
+        }
+        for on in [false, true] {
+            h.app.settings.overlay.first_input_timer.enabled = on;
+            let shown = whole_page(&mut h, Page::Keybinds);
+            assert!(shown.iter().any(|t| t == "Arm Timer"));
+            assert_eq!(shown.iter().any(|t| t == "timer off in Overlay"), !on);
+        }
+
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Overlay);
+        h.frame(vec![]);
+        for hidden in ["Personal best", "Finish", "Restart", "none yet"] {
+            assert!(!has(&mut h, hidden), "{hidden}");
+        }
+        // The switch is at the right end of its row.
+        let row = find(&h.frame(vec![]), "Run timer").center();
+        h.click(690.0, row.y);
+        assert!(h.app.settings.overlay.run_timer.enabled);
+        let expected = UiCommand::SettingsChanged(Box::new(h.app.settings.clone()));
+        assert_eq!(h.sent(), [expected]);
+        assert!(has(&mut h, "Personal best") && has(&mut h, "none yet"));
+        lock(&h.fake.snapshot).run_best = Some(Duration::from_secs(61));
+        assert!(has(&mut h, "1:01"));
+        for (label, command) in [
+            ("Finish", UiCommand::FinishRun),
+            ("Restart", UiCommand::RestartRun),
+            ("Clear", UiCommand::ClearPersonalBest),
+        ] {
+            let at = find(&h.frame(vec![]), label).center();
+            h.click(at.x, at.y);
+            assert_eq!(h.sent(), [command]);
+        }
+        h.click(690.0, row.y);
+        assert!(!h.app.settings.overlay.run_timer.enabled);
+        assert!(!has(&mut h, "Personal best"));
     }
 
     #[test]

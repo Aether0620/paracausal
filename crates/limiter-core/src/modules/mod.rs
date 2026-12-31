@@ -3,6 +3,7 @@
 mod alt;
 mod api;
 mod auto_join;
+mod infinite_30k;
 mod instance;
 mod motes;
 mod perma;
@@ -14,8 +15,6 @@ mod ron;
 mod size_filter;
 mod slow_30k;
 mod solo;
-mod stall;
-mod super_30k;
 
 use std::time::{Duration, Instant};
 
@@ -137,10 +136,8 @@ pub(crate) trait Module: std::fmt::Debug + Send {
 /// A provider's modules in evaluation order. `seed` is for the size filter.
 pub(crate) fn for_provider(provider: ProviderId, seed: u64) -> Vec<Box<dyn Module>> {
     use crate::command::ModuleId as Id;
-    use stall::{Plan, Stall};
 
     let filter = |id, switch| Box::new(size_filter::SizeFilter::new(id, switch, provider, seed));
-    let seconds = Duration::from_secs;
     match provider {
         ProviderId::Xbox3074 => vec![
             Box::new(perma::Perma::default()),
@@ -168,22 +165,7 @@ pub(crate) fn for_provider(provider: ProviderId, seed: u64) -> Vec<Box<dyn Modul
             Box::new(reconnect::Reconnect::new(Id::Reconnect)),
             Box::new(instance::Instance30k::new()),
             Box::new(slow_30k::Slow30k::slow()),
-            Box::new(Stall::new(
-                Id::Timed30k,
-                Switch::Timed30k,
-                Plan::Timed { hold: seconds(13) },
-            )),
-            Box::new(super_30k::Stalls::infinite()),
-            Box::new(Stall::new(
-                Id::Deploy30k,
-                Switch::Deploy30k,
-                Plan::Deploy {
-                    first: seconds(11),
-                    release: seconds(3),
-                    second: seconds(7),
-                },
-            )),
-            Box::new(super_30k::Stalls::super_30k()),
+            Box::new(infinite_30k::Infinite30k::default()),
             Box::new(ron::Ron30k::new()),
             Box::new(auto_join::AutoJoin::default()),
             Box::new(slow_30k::Slow30k::load()),

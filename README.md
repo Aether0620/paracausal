@@ -7,7 +7,7 @@ Everything runs on your PC: no sign-in, no uploads, no automatic updates. The ap
 - Six small pictures of the guns that 75 Damage uses, once, without a key. See [Gun pictures](#gun-pictures).
 - Only if you enter your own Bungie API key: your activity, fireteam and recent runs (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
-> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, only 75 Damage has: the user confirmed in preview 4 that it works. See [STATUS.txt](STATUS.txt).
+> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, the user has confirmed only two in preview 5: swaps change the loadouts, and the shots of 75 Damage work. See [STATUS.txt](STATUS.txt).
 
 > **Your account is at risk.** Changing game traffic can get an account banned. Use it at your own risk.
 
@@ -32,11 +32,13 @@ windivert\
 2. Check the title bar: **Driver** and **Admin** must not be red. Hover over them for the details.
 3. Set your keys on the Keybinds page. **No keybinds are set by default.**
 
-Keybinds only work while Destiny is in front, unless you turn on Background binds. The Game Pause keybind always works. The Help page describes every module.
+Keybinds only work while Destiny is in front, unless you turn on Background binds. The Game Pause keybind always works. The Help page, opened from the title bar, describes every module.
+
+The sidebar shows the pages with icons and names. **Collapse** at its bottom reduces it to icons and makes the window narrower. Click the same icon to show the names again. Limiter remembers your choice.
 
 ## Loadout positions
 
-Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear, it presses the loadout key again, at most 3 times in all. It gives up after 5 to 6 seconds (5.4 to 7.6 for QuickSwap). Then nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed. If Limiter did not recognise the inventory, it leaves it alone, and the message says that it may still be open.
+Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear, it presses the loadout key again, at most 3 times in all. It gives up after 5 to 6 seconds. Then nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed. If Limiter did not recognise the inventory, it leaves it alone, and the message says that it may still be open.
 
 If a swap says that it did not find them, go to **Swaps > Advanced** and click **Test detection** with a character loaded in Destiny. It opens the loadout page, shows how many slots, columns and rows it found, and never clicks. On the same page you can capture click points by hand with **Edit** or **Capture all**, for each profile. They are only used if the detection fails.
 
@@ -44,13 +46,25 @@ If a swap says that it did not find them, go to **Swaps > Advanced** and click *
 
 **Swaps > Timing > Next click** sets what a swap waits for before its next click, for each profile:
 
-- **Sent** (default): the game has sent the loadout.
+- **Sent** (default): the game has sent the loadout. In a run that ends after a number of swaps, a swap counted at the watch point is enough too.
 - **Confirmed**: the server has confirmed the loadout. Slower.
 - **Timer**: only the click delay.
 
 Clicks on different slots are always at least 55 ms apart, even with a shorter click delay, because the mouse rests on a slot before it clicks.
 
-QuickSwap always uses fixed times. The result of the last swap stays at the top of the Swaps page.
+For a good count, choose a watch point whose colour clearly changes with every swap, well beyond the **Watch tolerance**. Runs that end after a time or a number of sent loadouts do not use the watch point. They can be slow for now, because Limiter does not yet recognise every loadout that the game sends.
+
+### The result of a swap
+
+The result of the last swap stays at the top of the Swaps page: swaps, clicks, sent, confirmed and missed.
+
+- **30K per click: smallest / middle / largest bytes** is how much the game sent on 30K for each click. Please pass these numbers on from several runs. They help to recognise sent loadouts better. One run can mislead, because a late send may be added to the next click.
+- "The ending loadout was clicked, but its send was not recognised" is a note, not an error.
+- One swap less than the target, such as 19 / 20, can be normal: the ending loadout is not checked at the watch point, and a reserved ending loadout that is also in the click order is not counted twice.
+
+### Quick Open
+
+**Swaps > Timing > Quick open** opens your loadouts whenever you open the inventory. It is the same for all profiles and off by default. **Inventory open delay** is the wait before it presses the loadout key.
 
 ## 75 Damage
 
@@ -59,6 +73,10 @@ You can start it with any gun equipped, as long as Duality and Lorentz Driver ar
 - Before it clicks a gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. If you still hold it then, that counts as a failed try. Do not hold it while 75 Damage aims: that delays the shot with 7500 still ticked.
 - If a step fails, it releases the ports and starts again from Duality. After 5 failures in a row it stops and says which step failed last.
 - A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot.
+
+### When 7500 is unticked
+
+If Duality does not shoot with Lorentz Driver's ammo and the weapons just swap, 7500 may be unticked too late. **Modules > 7500 > 75 Damage untick** sets the time from the inventory key that closes the inventory to the untick: 700 to 3000 ms, 1500 by default. The shot comes 50 ms before it. Try 1400, then 1300.
 
 ### Gun pictures
 
@@ -88,6 +106,10 @@ The Home page shows whether you are in an instance and for how long, from the ga
 The app then sends the key and lookups for that name to `www.bungie.net` over HTTPS, and nothing to anyone else. Only if Bungie redirects the details of a run does it ask Bungie's `stats.bungie.net` instead, and then for the details of all runs until you restart Limiter. It only reads. The current activity is looked up about every 5 seconds while Destiny runs, recent runs once your account is found, when an activity ends and when you press Refresh, the players of a run only when you open it, and the names of weapons only for the player you open. Private profiles can show less.
 
 The key is stored encrypted for your Windows account, not in the settings or backups. **Remove** on the General page deletes it and stops all lookups.
+
+## Timers
+
+**Overlay > Widgets** has one switch each for the Run timer and the First input timer. On means that the timer runs, its keybinds work and it is shown. It also runs while the overlay is hidden. The Run timer starts on each new instance. **Finish** ends the run and keeps your personal best, which is only recorded while the Run timer is on.
 
 ## Your data
 

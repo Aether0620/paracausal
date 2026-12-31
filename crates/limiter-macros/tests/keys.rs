@@ -157,7 +157,7 @@ fn ground_skate_presses_the_keys_in_time() {
     let (m, world) = skate(plain, 5000);
     let taps = |list: &[(Input, u64)]| -> Vec<_> {
         list.iter()
-            .map(|(key, time)| (*key, *time, *time))
+            .map(|(key, time)| (*key, *time, *time + 35))
             .collect()
     };
     let middle = [(JUMP, 0), (ATTACK, 10), (JUMP, 110), (DIVE, 120)];
@@ -166,6 +166,19 @@ fn ground_skate_presses_the_keys_in_time() {
     world.assert_clean(&m);
     // Never touches a port.
     assert!(world.modules.is_empty());
+    // Stopped with two keys down: both come up at once.
+    for time in [20, 130] {
+        for lose_focus in [false, true] {
+            let (mut m, mut world) = skate(plain, time);
+            assert_eq!(world.held.len(), 2, "{time} ms");
+            if lose_focus {
+                world.send(&mut m, Event::Focus(false));
+            } else {
+                world.cancel(&mut m);
+            }
+            world.assert_clean(&m);
+        }
+    }
 
     for (kinetic, last) in [(true, KINETIC), (false, ENERGY)] {
         let all = GroundSkateConfig {
@@ -179,7 +192,7 @@ fn ground_skate_presses_the_keys_in_time() {
         expected.extend(middle.map(|(key, time)| (key, time + 600)));
         expected.push((last, 730));
         assert_eq!(world.presses(), taps(&expected));
-        stop_everywhere(740, 5, |until| skate(all, until));
+        stop_everywhere(770, 5, |until| skate(all, until));
     }
 }
 
@@ -267,11 +280,13 @@ fn every_wish_has_its_shots() {
         let presses = world.presses();
         let fired = presses.iter().filter(|p| p.0 == LMB).count();
         assert_eq!(fired, shots, "{wish_:?}");
+        let held = |p: &&(Input, u64, u64)| p.0 == LMB && p.2 - p.1 == 35;
+        assert_eq!(presses.iter().filter(held).count(), shots, "{wish_:?}");
         // Shuro Chi reloads once on the way.
         let reloads: Vec<_> = presses.iter().filter(|p| p.0 == RELOAD).collect();
         let expected = if wish_ == Wish::ShuroChi { 2 } else { 1 };
         assert_eq!(reloads.len(), expected, "{wish_:?}");
-        assert!(reloads.iter().all(|p| p.2 - p.1 == 30));
+        assert!(reloads.iter().all(|p| p.2 - p.1 == 35));
         world.assert_clean(&m);
         assert!(world.modules.is_empty());
     }
@@ -302,12 +317,94 @@ fn a_wish_is_aimed_and_timed_like_the_original() {
         let (_, world) = wish(config, 5000);
         let expected: Vec<_> = (0..)
             .zip(base.iter().zip(recoil))
-            .map(|(i, ((x, y), recoil))| (150 + i * cycle, *x, y + recoil))
+            .map(|(i, ((x, y), recoil))| {
+                // Not before the button is up after the last shot.
+                let held = if i > 0 { 35 } else { 0 };
+                (150 + i * cycle + held, *x, y + recoil)
+            })
             .collect();
         assert_eq!(aims(&world)[..8], expected);
         let shots: Vec<_> = world.presses()[..8].iter().map(|p| p.1).collect();
         assert_eq!(shots, (1..=8).map(|i| 150 + i * cycle).collect::<Vec<_>>());
     }
+}
+
+/// Every shot of every wish: the button and the reload key are never down together,
+/// the mouse stays still meanwhile, and the shots come when and where they always did.
+#[test]
+fn the_aim_and_the_reload_wait_for_the_button() {
+    for (speed, cycle, before) in [
+        (WishSpeed::Slow, 110, 0xBFBB_0CBD_4898_F2AA),
+        (WishSpeed::Normal, 100, 0x442A_956D_67EC_D3E0),
+        (WishSpeed::Fast, 90, 0x8A99_F1D4_37D4_8F8A),
+    ] {
+        // Of the time and place of each shot.
+        let mut hash = 0_u64;
+        for wish_ in Wish::ALL {
+            let name = format!("{wish_:?}, {speed:?}");
+            let config = WishWallConfig {
+                speed,
+                ..wish_config(wish_)
+            };
+            let (_, world) = wish(config, 60_000);
+            let (mut x, mut y, mut moved) = (0, 0, 0);
+            let (mut down, mut up, mut shot, mut reloaded) = (false, 0, None, None);
+            for (time, action) in &world.log {
+                match *action {
+                    Action::MoveMouseBy { dx, dy } => {
+                        assert!(!down, "{name}: moved at {time} ms");
+                        (x, y, moved) = (x + dx, y + dy, *time);
+                    }
+                    Action::PressIfUp(RELOAD) => {
+                        assert!(!down, "{name}: reload at {time} ms");
+                        assert!(*time >= up, "{name}");
+                    }
+                    Action::Release(RELOAD) => reloaded = Some(*time),
+                    Action::PressIfUp(LMB) => {
+                        // Shuro Chi's second part comes later by the longer reload.
+                        let later = if reloaded.is_some() { 40 } else { 0 };
+                        for part in [i64::try_from(time - later).unwrap(), x.into(), y.into()] {
+                            hash = (hash ^ part as u64).wrapping_mul(0x0100_0000_01B3);
+                        }
+                        // The first one, and the first after a reload, rest longer.
+                        let first = shot.is_none_or(|shot| Some(shot) < reloaded);
+                        let rest = if first { cycle } else { cycle - 35 };
+                        assert!(time - moved >= rest, "{name}: {} ms", time - moved);
+                        if let (Some(shot), false) = (shot, first) {
+                            // More than one cycle only after a skipped symbol.
+                            assert_eq!((time - shot) % cycle, 0, "{name} at {time} ms");
+                        }
+                        (down, shot) = (true, Some(*time));
+                    }
+                    Action::Release(LMB) => (down, up) = (false, *time),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(hash, before, "{speed:?}");
+    }
+}
+
+#[test]
+fn a_shot_ends_with_the_macro() {
+    // The first shot comes at 250 ms, and the reload 35 ms after the last one.
+    let last = 150 + 131 * 100;
+    let shots = [250, 270, 284, last, last + 20, last + 34].map(|time| (time, LMB));
+    let reload = [last + 35, last + 69].map(|time| (time, RELOAD));
+    for (time, input) in shots.into_iter().chain(reload) {
+        for stop in 0..3 {
+            let (mut m, mut world) = wish(wish_config(Wish::Failsafe), time);
+            assert_eq!(world.held, [input].into(), "{time} ms");
+            match stop {
+                0 => world.cancel(&mut m),
+                1 => world.send(&mut m, Event::Focus(false)),
+                _ => world.down(&mut m, ESCAPE),
+            }
+            world.assert_clean(&m);
+        }
+    }
+    let (_, world) = wish(wish_config(Wish::Failsafe), 285);
+    assert!(world.held.is_empty());
 }
 
 #[test]
@@ -349,19 +446,20 @@ fn shuro_chi_reloads_between_its_parts() {
     let presses = world.presses();
     let reload = presses.iter().position(|p| p.0 == RELOAD).unwrap();
     assert_eq!(reload, 180);
-    let start = 150 + 180 * 100;
-    assert_eq!(presses[reload], (RELOAD, start, start + 30));
+    // Once the button is up.
+    let start = 150 + 180 * 100 + 35;
+    assert_eq!(presses[reload], (RELOAD, start, start + 35));
     // The next aim comes 2.1 s after that, and its shot 100 ms later.
-    assert_eq!(presses[reload + 1].1, start + 30 + 2100 + 100);
+    assert_eq!(presses[reload + 1].1, start + 35 + 2100 + 100);
 }
 
 #[test]
 fn stepping_on_needs_a_still_mouse() {
     let mut config = wish_config(Wish::Failsafe);
     config.step_on = true;
-    // The entries, the reload, the last aim and the wait.
+    // The entries, the last hold, the reload, the last aim and the wait.
     let entries = 131;
-    let done = 150 + entries * 100 + 30 + 100 + 500;
+    let done = 150 + entries * 100 + 35 + 35 + 100 + 500;
     for (moved, steps) in [(20, true), (21, false)] {
         let (mut m, mut world) = wish(config, 100);
         // Before the first shot it does not count.
@@ -478,5 +576,5 @@ fn wish_wall_stops_on_escape_its_key_and_lost_focus() {
     let mut config = wish_config(Wish::Failsafe);
     config.step_on = true;
     // The reload, the end and the steps are after 13 s.
-    stop_everywhere(15_400, 35, |until| wish(config, until));
+    stop_everywhere(15_440, 35, |until| wish(config, until));
 }

@@ -309,19 +309,29 @@ fn stopping_anywhere_with_confirms_cleans_up() {
     }
 }
 
-/// Runs QuickSwap on a screen where the inventory opens after some time.
-fn quick(opens: Option<u64>, until: u64) -> (SwapMacro, World) {
-    let mut world = World::new();
-    world.inventory_opens = opens;
-    let mut m = SwapMacro::new(SwapProfile::quick_swap(7, None, ms(500)));
-    world.send(&mut m, Event::Focus(true));
-    world.start(&mut m);
-    world.run_to(&mut m, until);
-    (m, world)
+/// A swap that waits longer in the menu, up to 2 s for the inventory and 500 ms after
+/// that, and holds no ports.
+fn patient() -> SwapProfile {
+    SwapProfile {
+        close_inventory: true,
+        menu: MenuTiming {
+            inventory_watch: Some(ms(2000)),
+            inventory_settle: ms(500),
+            loadout_settle: ms(200),
+            ..MenuTiming::default()
+        },
+        ..profile()
+    }
+    .without_ports()
+}
+
+/// Runs it on a screen where the inventory opens after some time.
+fn patiently(opens: Option<u64>, until: u64) -> (SwapMacro, World) {
+    with_menu(patient(), |w| w.inventory_opens = opens, until)
 }
 
 #[test]
-fn quick_swap_equips_one_loadout_and_closes() {
+fn the_waits_in_the_menu_can_be_set() {
     // It looks every 6 ms, for up to 2 s. The 500 ms come on top either way.
     for (opens, seen) in [
         (Some(0), 70),
@@ -329,31 +339,26 @@ fn quick_swap_equips_one_loadout_and_closes() {
         (Some(9999), 2070),
         (None, 2070),
     ] {
-        let (m, world) = quick(opens, 20_000);
+        let (m, world) = patiently(opens, 20_000);
         assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
-        assert_eq!(world.clicked(), [7; 5]);
         assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [seen + 500]);
         let clicks = world.times(|a| matches!(a, Action::Click(_)));
         let first = clicks[0];
         // 70 ms for the key, 200 ms wait, the next look, and 80 ms on the slot.
         assert!((850..870).contains(&(first - seen)), "{first}, {seen}");
-        assert_eq!(clicks, [0, 30, 60, 90, 120].map(|time| first + time));
         assert_eq!(
             world.times(|a| *a == Action::Press(F1)),
-            [0, first + 120 + 150]
+            [0, *clicks.last().unwrap()]
         );
         assert!(world.modules.is_empty());
         world.assert_clean(&m);
-        stop_everywhere(first + 300, 11, |until| quick(opens, until));
+        stop_everywhere(first + 300, 11, |until| patiently(opens, until));
     }
-
-    let bad = SwapProfile::quick_swap(21, point(7), ms(500));
-    assert!(bad.validate().is_err());
 }
 
 #[test]
-fn quick_swap_ignores_answers_it_did_not_ask_for() {
-    let (mut m, mut world) = quick(None, 100);
+fn answers_it_did_not_ask_for_are_ignored() {
+    let (mut m, mut world) = patiently(None, 100);
     let requests = world.times(|a| matches!(a, Action::RequestSample { .. }));
     // One at a time: it waits for the answer.
     assert_eq!(requests, [70]);
@@ -363,6 +368,23 @@ fn quick_swap_ignores_answers_it_did_not_ask_for() {
     world.run_to(&mut m, 1900);
     assert!(world.times(|a| *a == Action::Press(LEFT)).is_empty());
     world.cancel(&mut m);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn every_chosen_port_is_held_until_the_end() {
+    let (m, world) = with_menu(all_ports(), |_| {}, 20_000);
+    let block_27k_dl = Module::Block(Port::P27K, Direction::Down);
+    for upload in [BLOCK_3074_UL, BLOCK_27K_UL] {
+        assert_eq!(world.set_times(upload, true), [0], "{upload:?}");
+        let free = world.set_times(upload, false);
+        assert_eq!(free, world.set_times(BLOCK_3074_UL, false));
+    }
+    let uploads_free = world.set_times(BLOCK_3074_UL, false)[0];
+    for download in [BLOCK_3074_DL, block_27k_dl] {
+        assert_eq!(world.set_times(download, true), [0], "{download:?}");
+        assert_eq!(world.set_times(download, false), [uploads_free + 200]);
+    }
     world.assert_clean(&m);
 }
 
@@ -471,8 +493,7 @@ fn a_page_that_does_not_open_is_never_clicked() {
         (|w| w.menu.trembles = true, 2, &["did not keep still"]),
     ];
     for (change, inventory, texts) in cases {
-        for profile in [all_ports(), SwapProfile::quick_swap(7, point(7), ms(500))] {
-            let quick = profile.quick;
+        for (profile, patient) in [(all_ports(), false), (patient(), true)] {
             let (m, world) = with_menu(profile, change, 20_000);
             let status = m.status();
             assert_eq!(status.state, RunState::Ended(EndReason::TimedOut));
@@ -487,10 +508,10 @@ fn a_page_that_does_not_open_is_never_clicked() {
             assert!(!world.menu.is_open(), "{}", status.text);
             let end = world.log.last().unwrap().0;
             // Two seconds more to see the inventory and 400 ms more for it to settle.
-            let limit = if quick { 7600 } else { 5700 };
+            let limit = if patient { 7600 } else { 5700 };
             assert!(end <= limit, "{end} ms: {}", status.text);
             // The ports are free as soon as it gives up.
-            if !quick {
+            if !patient {
                 let free = world.set_times(BLOCK_3074_UL, false);
                 assert!((4970..=5570).contains(&free[0]), "{free:?}");
                 assert_eq!(world.set_times(BLOCK_3074_DL, false), free);
@@ -1328,7 +1349,15 @@ fn click_paths() -> Vec<(&'static str, SwapProfile, Option<u32>)> {
             },
             None,
         ),
-        ("QuickSwap", SwapProfile::quick_swap(7, None, ms(500)), None),
+        (
+            "only the ending",
+            SwapProfile {
+                end_on: EndOn::Time { duration: ms(0) },
+                ending_loadout: Some(7),
+                ..patient()
+            },
+            None,
+        ),
     ]
 }
 

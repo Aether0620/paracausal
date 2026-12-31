@@ -1,11 +1,9 @@
-//! Timers, behaviour, appearance, Bungie, scripts and backups.
+//! Behaviour, appearance, Bungie and backups.
 
 use eframe::egui::Ui;
-use limiter_model::{
-    FileTarget, GeneralSettings, ImageFit, ModuleId, Secret, TimerAction, TimerId, UiCommand,
-};
+use limiter_model::{FileTarget, GeneralSettings, ImageFit, ModuleId, Secret, UiCommand};
 
-use super::{color_row, file_buttons, instance::KEY_PAGE, Cx, Page};
+use super::{color_row, file_buttons, instance::KEY_PAGE, Cx};
 use crate::overlay::lock;
 use crate::widgets::{file_name, section};
 
@@ -14,39 +12,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let snapshot = cx.snapshot;
     let g = &mut cx.settings.general;
     let commands = &mut *cx.commands;
-
-    section(ui, accent, "Timers", |card| {
-        card.row("First input timer", "Arm / Pause / Reset binds")
-            .toggle(&mut g.first_input_timer);
-        card.row("Run timer", "starts on each new instance")
-            .toggle(&mut g.run_timer);
-        if g.run_timer {
-            let mut row = card.row("Personal best", "");
-            if row
-                .button_if("Clear", snapshot.run_best.is_some())
-                .clicked()
-            {
-                commands.push(UiCommand::ClearPersonalBest);
-            }
-            if row.button("Finish").clicked() {
-                commands.push(UiCommand::Timer {
-                    timer: TimerId::Run,
-                    action: TimerAction::Finish,
-                });
-            }
-            if row.button("Restart").clicked() {
-                commands.push(UiCommand::Timer {
-                    timer: TimerId::Run,
-                    action: TimerAction::Reset,
-                });
-            }
-            let best = snapshot
-                .run_best
-                .map_or_else(|| "none yet".to_owned(), crate::widgets::clock_tenths);
-            row.long_hint(&best, crate::theme::HINT);
-        }
-        card.note("Show or hide them and move them on the Overlay page.");
-    });
 
     section(ui, accent, "Behaviour", |card| {
         card.row(
@@ -170,13 +135,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
              asks bungie.net, and only looks things up. Without a key it looks nothing up. The \
              key is stored encrypted for your Windows account, not in the settings or backups.",
         );
-    });
-
-    section(ui, accent, "Scripts", |card| {
-        let mut row = card.row("AHK scripts", "start and stop scripts in the Ahk folder");
-        if row.button("Manage").clicked() {
-            cx.state.page = Page::Scripts;
-        }
     });
 
     section(ui, accent, "Backups", |card| {

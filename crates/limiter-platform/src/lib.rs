@@ -12,6 +12,7 @@ pub mod config;
 pub mod destiny_keys;
 pub mod dialog;
 pub mod elevation;
+pub mod frame;
 pub mod game;
 pub mod hotkeys;
 pub mod input;

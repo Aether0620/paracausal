@@ -287,10 +287,6 @@ fn instance_time_follows_3074_traffic() {
     rig.run_to(5000);
     rig.packet(data(true, 500));
     rig.run_to(5500);
-    let snapshot = rig.engine.snapshot();
-    assert_eq!(snapshot.instance_duration(rig.now), ms(5500));
-    assert_eq!(snapshot.instance_duration(rig.now + ms(1000)), ms(5000));
-    assert_eq!(snapshot.instance_duration(rig.now + ms(10_000)), ms(0));
     rig.run_to(15_001);
     rig.packet(data(true, 500));
     let starts = rig

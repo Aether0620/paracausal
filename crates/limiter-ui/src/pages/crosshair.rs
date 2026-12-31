@@ -1,9 +1,9 @@
 //! Crosshair options with a live preview.
 
 use eframe::egui::{pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui};
-use limiter_model::{BindAction, CrosshairStyle, FileTarget, KeyTarget, Rgb, UiCommand};
+use limiter_model::{CrosshairStyle, FileTarget, Rgb, UiCommand};
 
-use super::{bind_field, Cx};
+use super::Cx;
 use crate::overlay::lock;
 use crate::theme::*;
 use crate::widgets::{
@@ -22,20 +22,20 @@ const SWATCHES: [Rgb; 6] = [
 /// Slider edges: the track runs from x=190 to x=391.
 const EDGES: (f32, f32) = (110.0, 64.0);
 /// Tops of the Look and Size cards.
-const LOOK: f32 = 284.0;
-const SIZE: f32 = 418.0;
+const LOOK: f32 = 248.0;
+const SIZE: f32 = 382.0;
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     drop_image(ui, cx);
 
-    card(ui, cx, 114.0, 108.0, "Crosshair");
+    card(ui, cx, 114.0, 72.0, "Crosshair");
     row(
         ui,
         cx,
         114.0,
         0,
         "Show crosshair",
-        "only over Destiny",
+        "only over Destiny, bind in Keybinds",
         true,
     )
     .toggle(&mut cx.settings.crosshair.enabled);
@@ -49,15 +49,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         true,
     )
     .toggle(&mut cx.settings.crosshair.hide_in_menus);
-    let mut bind = row(ui, cx, 114.0, 2, "Toggle bind", "click to set", true);
-    bind.control = Some(vec2(120.0, 24.0));
-    bind_field(
-        &mut bind,
-        cx,
-        KeyTarget::Bind(BindAction::ToggleCrosshair),
-        "Not set",
-    );
-
     look(ui, cx);
     size(ui, cx);
     preview(ui, cx);
@@ -159,7 +150,7 @@ fn size(ui: &mut Ui, cx: &mut Cx<'_>) {
 }
 
 fn preview(ui: &Ui, cx: &Cx<'_>) {
-    let card = cx.at(469.0, 114.0, 251.0, 448.0);
+    let card = cx.at(469.0, 114.0, 251.0, 412.0);
     fixed_card(ui, card, "Preview");
     text(
         ui.painter(),
@@ -203,14 +194,14 @@ fn preview(ui: &Ui, cx: &Cx<'_>) {
 }
 
 fn custom_image(ui: &Ui, cx: &mut Cx<'_>) {
-    let card = cx.at(80.0, 578.0, 640.0, 150.0);
+    let card = cx.at(80.0, 542.0, 640.0, 150.0);
     fixed_card(ui, card, "Custom image");
     let path = cx.settings.crosshair.image.clone();
-    let browse = cx.at(630.0, 586.0, 76.0, 24.0);
+    let browse = cx.at(630.0, 550.0, 76.0, 24.0);
     if button_at(ui, ui.scope_id().with("browse"), browse, "Browse", true).clicked() {
         cx.send(UiCommand::PickFile(FileTarget::CrosshairImage));
     }
-    let remove = cx.at(546.0, 586.0, 76.0, 24.0);
+    let remove = cx.at(546.0, 550.0, 76.0, 24.0);
     if button_at(
         ui,
         ui.scope_id().with("remove"),
@@ -228,7 +219,7 @@ fn custom_image(ui: &Ui, cx: &mut Cx<'_>) {
         return;
     }
 
-    let zone = cx.at(94.0, 616.0, 612.0, 98.0);
+    let zone = cx.at(94.0, 580.0, 612.0, 98.0);
     let hovering = ui.input(|i| !i.raw.hovered_files.is_empty());
     let border = if hovering {
         cx.accent.main

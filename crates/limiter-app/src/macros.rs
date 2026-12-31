@@ -4,9 +4,8 @@ use std::time::{Duration, Instant};
 
 use limiter_macros::{
     ActivityTimer, Capture, CaptureConfig, CaptureRequest, CaptureTarget, Damage75, DialogueSkip,
-    DripFlush, FirstInputState, FirstInputTimer, FoundSlots, GroundSkate, LoadManipulation, Macro,
-    ReleaseShot, ReleaseShotConfig, RunState, RunTimer, ShotSync, SlotFinder, SmoothRelease,
-    SwapMacro, SwapProfile, Throttle, WishWall,
+    FirstInputState, FirstInputTimer, FoundSlots, GroundSkate, LoadManipulation, Macro, RunState,
+    RunTimer, SlotFinder, SmoothRelease, SwapMacro, SwapProfile, Throttle, WishWall,
 };
 use limiter_model::{Settings, SwapProfileId, TimerState};
 
@@ -18,9 +17,6 @@ use crate::world::Bests;
 pub struct Macros {
     pub swap: SwapMacro,
     pub load: LoadManipulation,
-    pub shot_sync: ShotSync,
-    pub drip_flush: DripFlush,
-    pub release_shot: ReleaseShot,
     pub smooth_release: SmoothRelease,
     pub dialogue: DialogueSkip,
     pub ground_skate: GroundSkate,
@@ -53,14 +49,11 @@ impl Macros {
     pub fn new(settings: &Settings, bests: Bests) -> Self {
         let first_input_config = configure::first_input(settings);
         let skip = configure::swap(settings, SwapProfileId::Skip);
-        let run_auto = settings.general.run_timer;
+        let run_auto = settings.overlay.run_timer.enabled;
         let found = Found::default();
         Self {
             swap: SwapMacro::new(SwapProfile::default()),
             load: LoadManipulation::new(configure::load(settings)),
-            shot_sync: ShotSync::new(configure::shot_sync(settings)),
-            drip_flush: DripFlush::new(configure::drip_flush(settings)),
-            release_shot: ReleaseShot::new(ReleaseShotConfig::default()),
             smooth_release: SmoothRelease::new(configure::smooth_release(settings)),
             dialogue: DialogueSkip::new(configure::dialogue(settings), skip),
             ground_skate: GroundSkate::new(configure::ground_skate(settings, &found)),
@@ -85,9 +78,6 @@ impl Macros {
         match id {
             MacroId::Swap => &self.swap,
             MacroId::Load => &self.load,
-            MacroId::ShotSync => &self.shot_sync,
-            MacroId::DripFlush => &self.drip_flush,
-            MacroId::ReleaseShot => &self.release_shot,
             MacroId::SmoothRelease => &self.smooth_release,
             MacroId::Dialogue => &self.dialogue,
             MacroId::GroundSkate => &self.ground_skate,
@@ -107,9 +97,6 @@ impl Macros {
         match id {
             MacroId::Swap => &mut self.swap,
             MacroId::Load => &mut self.load,
-            MacroId::ShotSync => &mut self.shot_sync,
-            MacroId::DripFlush => &mut self.drip_flush,
-            MacroId::ReleaseShot => &mut self.release_shot,
             MacroId::SmoothRelease => &mut self.smooth_release,
             MacroId::Dialogue => &mut self.dialogue,
             MacroId::GroundSkate => &mut self.ground_skate,
@@ -147,8 +134,6 @@ impl Macros {
         // All of them, so no `&&`.
         [
             self.load.configure(configure::load(settings)),
-            self.shot_sync.configure(configure::shot_sync(settings)),
-            self.drip_flush.configure(configure::drip_flush(settings)),
             self.dialogue.configure(configure::dialogue(settings), skip),
             self.smooth_release
                 .configure(configure::smooth_release(settings)),
@@ -232,7 +217,6 @@ impl Macros {
     pub fn needs_input(&self) -> bool {
         self.quick_open.enabled()
             || self.first_input.state() == FirstInputState::Armed
-            || self.running(MacroId::ShotSync)
             || self.running(MacroId::WishWall)
             || self.running(MacroId::Damage75)
             || self.running(MacroId::SlotFinder)
@@ -246,18 +230,13 @@ impl Macros {
 
     /// Whether a macro looks at packets.
     pub fn needs_packets(&self) -> bool {
-        use MacroId::{Dialogue, DripFlush, ShotSync, Swap};
-        let mut all = [Swap, Dialogue, ShotSync, DripFlush].into_iter();
-        all.any(|id| self.running(id))
+        self.running(MacroId::Swap) || self.running(MacroId::Dialogue)
     }
 
     /// Whether waits have to be accurate to the millisecond.
     pub fn needs_precision(&self) -> bool {
-        use MacroId::{
-            Damage75, GroundSkate, QuickOpen, ReleaseShot, SlotFinder, SmoothRelease, WishWall,
-        };
+        use MacroId::{Damage75, GroundSkate, QuickOpen, SlotFinder, SmoothRelease, WishWall};
         let timed = [
-            ReleaseShot,
             SmoothRelease,
             GroundSkate,
             WishWall,

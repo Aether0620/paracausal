@@ -15,11 +15,12 @@ const FIRST_CLICK: u64 = PAGE_SEEN + 80;
 const SHORTEST: u64 = 55;
 
 /// The game and its server: a click on a loadout that is not equipped sends
-/// 2400 bytes in two parts.
+/// 2400 bytes in two parts, unless `bytes` says otherwise.
 #[derive(Clone, Debug)]
 struct Link {
     /// From the click to the send.
     delay: u64,
+    bytes: [u64; 2],
     /// From the send to the acknowledgement. `None` = never.
     answer: Option<u64>,
     /// Clicks that do nothing, counted from 0.
@@ -35,6 +36,7 @@ impl Link {
     fn new() -> Self {
         Self {
             delay: 30,
+            bytes: [1400, 1000],
             answer: Some(40),
             deaf: BTreeSet::new(),
             dead: None,
@@ -51,6 +53,7 @@ impl Link {
     fn play_in(&self, world: World, profile: SwapProfile, until: u64) -> (SwapMacro, World) {
         let mut world = world;
         world.pointer_lag = self.lag;
+        world.deaf.clone_from(&self.deaf);
         let mut m = SwapMacro::new(profile);
         world.send(&mut m, Event::Focus(true));
         let (mut sent, mut acknowledged) = (0, 0);
@@ -72,10 +75,10 @@ impl Link {
                         if mouse != equipped && !deaf {
                             equipped = mouse;
                             let at = time + self.delay;
-                            coming.push((at, 1400, 0));
-                            coming.push((at + 1, 1000, 0));
+                            coming.push((at, self.bytes[0], 0));
+                            coming.push((at + 1, self.bytes[1], 0));
                             if let Some(answer) = self.answer {
-                                coming.push((at + answer, 0, 2400));
+                                coming.push((at + answer, 0, self.bytes.iter().sum()));
                             }
                         }
                     }
@@ -87,6 +90,7 @@ impl Link {
             let next = coming.first().copied().filter(|n| n.0 <= until);
             let due = m.next_deadline().map(|at| (at - world.t0).as_millis());
             let due = due.map_or(u64::MAX, |due| u64::try_from(due).unwrap());
+            let due = due.min(world.next_answer().unwrap_or(u64::MAX));
             match next {
                 Some((time, more, acks)) if time <= due => {
                     coming.remove(0);
@@ -354,8 +358,8 @@ fn the_ending_gives_up_and_says_why() {
     let (m, world) = dead.play(five(Pace::Sent), 20_000);
     ended(
         &m,
-        EndReason::TimedOut,
-        &["did not send the ending loadout"],
+        EndReason::Completed,
+        &["Swap done.", "its send was not recognised"],
     );
     let all = clicks(&world);
     assert_eq!(all.len(), 5 + 7);
@@ -568,6 +572,7 @@ fn random_links_settings_and_stops_always_clean_up() {
                 None
             },
             connected: rng.chance(80),
+            bytes: [1400, 1000],
             lag: rng.below(34),
         };
         let label = format!("seed {seed}: {pace:?}, {end_on:?}, {link:?}");
@@ -736,4 +741,256 @@ fn twenty_counted_swaps_and_a_reserved_ending() {
             }
         }
     }
+}
+
+/// 20 counted swaps with the last one for the ending loadout.
+fn twenty() -> SwapProfile {
+    SwapProfile {
+        end_on: EndOn::Swaps { count: 20 },
+        watch_point: Some(Point { x: 1, y: 1 }),
+        reserve_ending: true,
+        ..five(Pace::Sent)
+    }
+}
+
+/// The user's game sends less than a loadout was thought to be.
+fn small() -> Link {
+    Link {
+        bytes: [500, 340],
+        ..Link::new()
+    }
+}
+
+fn watched(latency: u64) -> World {
+    let mut world = World::new();
+    world.screen = Screen::PerSwap;
+    world.latency = latency;
+    world
+}
+
+#[test]
+fn a_counted_swap_is_not_missed_whatever_30k_says() {
+    for pace in [Pace::Sent, Pace::Applied] {
+        // A screen that is slower than the 180 ms after which a click is missed.
+        for (latency, longest) in [(0, 60), (25, 60), (100, 120), (250, 180)] {
+            let settings = SwapProfile { pace, ..twenty() };
+            let (m, world) = small().play_in(watched(latency), settings, 60_000);
+            let name = format!("{pace:?}, {latency} ms: {}", m.status().text);
+            ended(
+                &m,
+                EndReason::Completed,
+                &[
+                    "Swap done. Swaps 19 / 20",
+                    " 0 sent, 0 confirmed, ",
+                    "its send was not recognised",
+                ],
+            );
+            let p = m.progress(world.now);
+            // On the slow screen the 19th swap only shows after one more click, and
+            // nobody looks for that one any more.
+            let missed = u32::from(latency > 180);
+            assert_eq!((p.confirmed, p.sent, p.missed), (19, 0, missed), "{name}");
+            // Without waiting for a send, but not faster than ever.
+            let gaps = gaps(&world);
+            let fast = |gap: &u64| (SHORTEST..=longest).contains(gap);
+            assert!(gaps[1..18].iter().all(fast), "{name}: {gaps:?}");
+            if latency > 180 {
+                // An old answer is not one for the click after it.
+                assert!(gaps[1..18].iter().all(|gap| *gap == 180), "{gaps:?}");
+            }
+            world.assert_clean(&m);
+        }
+    }
+}
+
+#[test]
+fn a_real_miss_still_counts() {
+    // Clicks 3, 4 and 5 do nothing, so neither the screen nor 30K shows a swap.
+    let link = Link {
+        deaf: [3, 4, 5].into(),
+        ..small()
+    };
+    let (m, world) = link.play_in(watched(0), twenty(), 60_000);
+    ended(&m, EndReason::Completed, &["19 / 20", " 3 missed."]);
+    let gaps = gaps(&world);
+    assert_eq!(gaps[..7], [55, 55, 55, 180, 180, 180, 130]);
+}
+
+/// The send for the last swap comes after the click on the ending loadout, which does
+/// nothing. It is not taken for that.
+#[test]
+fn a_late_send_does_not_confirm_the_ending() {
+    let link = Link {
+        delay: 90,
+        dead: Some(1),
+        ..Link::new()
+    };
+    let (m, world) = link.play_in(watched(0), twenty(), 60_000);
+    let p = m.progress(world.now);
+    assert_eq!(p.sent, 19);
+    assert_eq!(p.ending, Some(EndingResult::NotSent), "{}", m.status().text);
+}
+
+const CANNOT_TELL: &str = "Swap ended. Limiter could not tell whether the loadouts changed.";
+
+/// The watch point was looked at, and showed nothing.
+#[test]
+fn a_run_without_any_swap_is_no_success() {
+    let nothing = Link {
+        deaf: (0..1000).collect(),
+        ..Link::new()
+    };
+    for latency in [0, 25] {
+        let (m, _) = nothing.play_in(watched(latency), twenty(), 60_000);
+        ended(&m, EndReason::TimedOut, &["ran out of time", "0 / 20"]);
+    }
+    // Advanced delay looks at it as well, with the fixed timing.
+    let settings = SwapProfile {
+        advanced_delay: true,
+        watch_point: Some(Point { x: 1, y: 1 }),
+        end_on: EndOn::Time { duration: ms(500) },
+        ..five(Pace::Fixed)
+    };
+    let (m, world) = nothing.play_in(watched(0), settings.clone(), 20_000);
+    ended(
+        &m,
+        EndReason::TimedOut,
+        &["Swap ended, but no swap was seen."],
+    );
+    world.assert_clean(&m);
+    let (m, _) = small().play_in(watched(0), settings, 20_000);
+    ended(&m, EndReason::Completed, &["Swap done."]);
+}
+
+/// Without the watch point there is only 30K, which does not recognise every send.
+#[test]
+fn a_run_that_nobody_watched_cannot_tell() {
+    let timed = |pace| SwapProfile {
+        end_on: EndOn::Time { duration: ms(500) },
+        ..five(pace)
+    };
+    // The watch point is not looked at with this end condition.
+    let unused = SwapProfile {
+        advanced_delay: true,
+        watch_point: Some(Point { x: 1, y: 1 }),
+        ..timed(Pace::Sent)
+    };
+    // Only the ending loadout, where nobody looks at the watch point.
+    let one = SwapProfile {
+        end_on: EndOn::Swaps { count: 1 },
+        ..twenty()
+    };
+    for settings in [timed(Pace::Sent), timed(Pace::Applied), unused, one] {
+        let (m, world) = small().play_in(watched(0), settings.clone(), 20_000);
+        ended(&m, EndReason::Completed, &[CANNOT_TELL, " 0 sent,"]);
+        world.assert_clean(&m);
+        // One that is recognised does tell.
+        let (m, _) = Link::new().play_in(watched(0), settings, 20_000);
+        ended(&m, EndReason::Completed, &["Swap done."]);
+    }
+    // The time limit is still one.
+    let (m, _) = small().play(five(Pace::Sent), 20_000);
+    ended(&m, EndReason::TimedOut, &["Swap ran out of time.", "0 / 5"]);
+    // The fixed timing says nothing about it, as always.
+    let (m, _) = small().play(timed(Pace::Fixed), 20_000);
+    ended(&m, EndReason::Completed, &["Swap done."]);
+}
+
+#[test]
+fn the_result_says_what_each_click_sent() {
+    let bytes = |m: &SwapMacro| {
+        let text = m.status().text;
+        text.split_once("30K per click: ").map(|t| t.1.to_owned())
+    };
+    let all = Some("840 / 840 / 840 bytes.".to_owned());
+    let (m, _) = small().play_in(watched(0), twenty(), 60_000);
+    assert_eq!(bytes(&m), all, "{}", m.status().text);
+    // Also with the fixed timing. The 8 clicks on the ending count as one.
+    let (m, _) = small().play(five(Pace::Fixed), 20_000);
+    assert_eq!(bytes(&m), all, "{}", m.status().text);
+
+    // By hand: 310, 840 and 2600 bytes, and some more too late.
+    let mut world = World::new();
+    let settings = SwapProfile {
+        end_on: EndOn::Time { duration: ms(500) },
+        ending_loadout: None,
+        ..five(Pace::Sent)
+    };
+    let mut m = SwapMacro::new(settings);
+    upload(&mut world, &mut m, 0, 0);
+    world.start(&mut m);
+    let mut total = 0;
+    for (time, more) in [
+        (450, 5000),
+        (490, 840),
+        (700, 310),
+        (870, 1300),
+        (895, 1300),
+    ] {
+        world.run_to(&mut m, time);
+        total += more;
+        upload(&mut world, &mut m, total, 0);
+    }
+    world.run_to(&mut m, 1395);
+    total += 7000;
+    upload(&mut world, &mut m, total, 0);
+    world.run_to(&mut m, 20_000);
+    assert_eq!(clicks(&world), [480, 660, 840]);
+    assert_eq!(bytes(&m), Some("310 / 840 / 2600 bytes.".to_owned()));
+
+    // Not without a connection.
+    let offline = Link {
+        connected: false,
+        ..small()
+    };
+    let (m, _) = offline.play(five(Pace::Sent), 20_000);
+    assert_eq!(bytes(&m), None);
+}
+
+/// The last counted swap was already on the ending loadout. The ending click sends
+/// nothing then, and the late send of the click before it is the one to wait for.
+#[test]
+fn a_late_send_of_a_counted_swap_is_that_of_the_same_ending() {
+    let settings = SwapProfile {
+        order: SwapOrder::Custom(vec![2, 1]),
+        end_on: EndOn::Swaps { count: 2 },
+        reserve_ending: false,
+        watch_point: Some(Point { x: 1, y: 1 }),
+        ..five(Pace::Sent)
+    };
+    let link = Link {
+        delay: 90,
+        ..Link::new()
+    };
+    let mut world = World::new();
+    world.screen = Screen::PerSwap;
+    let (m, world) = link.play_in(world, settings, 20_000);
+    ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
+    let slots = world.clicked();
+    assert_eq!(slots[..2], [2, 1]);
+    assert!(slots[2..].iter().all(|slot| *slot == 1), "{slots:?}");
+    world.assert_clean(&m);
+}
+
+/// A swap shows only after the click on the ending loadout that came next. That click
+/// was the last one, so the ending is on already and must not count as another swap.
+#[test]
+fn an_ending_that_was_on_already_is_not_counted_twice() {
+    let settings = SwapProfile {
+        order: SwapOrder::Custom(vec![2, 1]),
+        end_on: EndOn::Swaps { count: 3 },
+        reserve_ending: true,
+        watch_point: Some(Point { x: 1, y: 1 }),
+        ..five(Pace::Sent)
+    };
+    let mut world = World::new();
+    world.screen = Screen::PerSwap;
+    world.latency = 50;
+    let (m, world) = Link::new().play_in(world, settings, 20_000);
+    assert_eq!(world.clicked(), [2, 1]);
+    ended(
+        &m,
+        EndReason::Completed,
+        &["2 / 3", "Ending loadout confirmed"],
+    );
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use limiter_model::*;
 use serde_json::json;
@@ -298,9 +298,8 @@ fn found_slots_are_kept_only_if_they_make_sense() {
 fn out_of_range_values_are_clamped() {
     let loaded: Settings = serde_json::from_value(json!({
         "modules": {
-            "p7500": { "auto_untick_secs": -4 },
+            "p7500": { "auto_untick_secs": -4, "damage_75_untick_ms": 100 },
             "ron_30k": { "trigger_size": 1e12, "tolerance": -5 },
-            "super_30k": { "stall_secs": 0.2 },
             "auto_join": { "untick_delay_ms": 12.6 },
         },
         "overlay": { "badges": { "x": 7, "scale": 0.0 }, "background_opacity": 3.5 },
@@ -316,9 +315,10 @@ fn out_of_range_values_are_clamped() {
 
     let m = &loaded.modules;
     assert_eq!(m.p7500.auto_untick_secs, 0.0);
+    assert_eq!(m.p7500.damage_75_untick_ms, 700);
+    assert_eq!(Settings::default().modules.p7500.damage_75_untick_ms, 1500);
     assert_eq!(m.ron_30k.trigger_size, 65_535);
     assert_eq!(m.ron_30k.tolerance, 0);
-    assert_eq!(m.super_30k.stall_secs, 1.0);
     assert_eq!(m.auto_join.untick_delay_ms, 13);
     assert_eq!(loaded.overlay.badges.x, 1.0);
     assert_eq!(loaded.overlay.badges.scale, WIDGET_SCALE.0);
@@ -354,7 +354,6 @@ fn ids_are_unique_and_reversible() {
         .map(KeyTarget::Bind)
         .chain(SwapProfileId::ALL.map(KeyTarget::Swap))
         .chain(GameKey::ALL.map(KeyTarget::Game))
-        .chain((0..SLOT_COUNT as u8).map(KeyTarget::QuickSwap))
         .collect();
     let ids: HashSet<String> = targets.iter().map(|t| t.id()).collect();
     assert_eq!(ids.len(), targets.len());
@@ -364,7 +363,7 @@ fn ids_are_unique_and_reversible() {
     // Every module can be bound.
     assert_eq!(
         ids.len(),
-        ModuleId::ALL.len() + 4 + SwapProfileId::ALL.len() + GameKey::ALL.len() + SLOT_COUNT
+        ModuleId::ALL.len() + 4 + SwapProfileId::ALL.len() + GameKey::ALL.len()
     );
 }
 
@@ -418,63 +417,183 @@ fn destinys_other_keys_can_be_overridden_and_reset() {
     assert_eq!(s.chord(reload), Some(&Chord::new(["C"])));
 }
 
+/// The paths of all values in a file, with the values.
+fn leaves(value: &serde_json::Value, path: &str, out: &mut BTreeMap<String, serde_json::Value>) {
+    match value {
+        serde_json::Value::Object(map) if !map.is_empty() => {
+            for (key, value) in map {
+                leaves(value, &format!("{path}/{key}"), out);
+            }
+        }
+        serde_json::Value::Array(list) if !list.is_empty() => {
+            for (n, value) in list.iter().enumerate() {
+                leaves(value, &format!("{path}/{n}"), out);
+            }
+        }
+        _ => {
+            // The app keeps these as f32, which changes the last digits.
+            let number = value.as_f64().filter(|_| value.is_f64());
+            let value = number.map_or_else(|| value.clone(), |n| json!((n as f32).to_string()));
+            out.insert(path.to_owned(), value);
+        }
+    }
+}
+
+/// A file of preview 5, with binds, badge icons and settings for every module,
+/// also for those that were removed since.
 #[test]
-fn old_defaults_become_the_new_ones_and_own_values_stay() {
-    let load = |file: serde_json::Value| serde_json::from_value::<Settings>(file).unwrap();
-    // As the first version saved it.
-    let old = load(json!({ "modules": { "p30k": {
-        "replay": false,
-        "timed_block_secs": 10.0,
-        "infinite_hold_secs": 10.0,
-        "infinite_release_secs": 2.0,
-        "deploy_first_secs": 10.0,
-        "deploy_release_secs": 1.0,
-        "deploy_second_secs": 10.0,
-    } } }));
-    let mut expected = Settings::default();
-    expected.modules.p30k.replay = false;
-    assert_eq!(old, expected);
-    let p = &old.modules.p30k;
-    assert_eq!(p.timed_block_secs, 13.0);
-    let deploy = |p: &Settings30k| {
-        (
-            p.deploy_first_secs,
-            p.deploy_release_secs,
-            p.deploy_second_secs,
-        )
+fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
+    let file: serde_json::Value = serde_json::from_str(include_str!("preview5.json")).unwrap();
+    let loaded: Settings = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(loaded.modules.p30k.slow_delay_secs, 4.5);
+    assert_eq!(loaded.swaps.quick_open.delay_ms, 650);
+    assert_eq!(loaded.keybinds.active().name, "Raids");
+    // Those of all modules, the crosshair has none, and that of a swap profile.
+    assert_eq!(loaded.hotkeys().len(), ModuleId::ALL.len() + 1);
+
+    let (mut old, mut new) = (BTreeMap::new(), BTreeMap::new());
+    leaves(&file, "", &mut old);
+    leaves(&serde_json::to_value(&loaded).unwrap(), "", &mut new);
+    let removed = |path: &str| {
+        let settings = [
+            "/modules/super_30k/",
+            "/modules/swap_triggers/",
+            "/modules/p30k/timed_block_secs",
+            "/modules/p30k/deploy_",
+            "/swaps/quick_swap/",
+            // Only in Overlay now.
+            "/general/run_timer",
+            "/general/first_input_timer",
+        ];
+        let ids = [
+            "30k_super",
+            "30k_timed",
+            "30k_4th_deploy",
+            "shot_sync",
+            "drip_flush",
+            "7500_release_shot",
+        ];
+        let of_id = path.contains("/binds/") || path.contains("/badge_icons/");
+        settings.iter().any(|start| path.starts_with(start))
+            // Was never shown, and did nothing.
+            || path.ends_with("/extra_delay_ul_ms")
+            || of_id && path.split('/').any(|part| ids.contains(&part))
     };
-    assert_eq!(deploy(p), (11.0, 3.0, 7.0));
-    assert!(!serde_json::to_string(&old).unwrap().contains("infinite_"));
+    let gone = old.keys().filter(|path| removed(path)).count();
+    assert!(gone > 6 * 3 + 20, "the file has them: {gone}");
+    old.retain(|path, _| !removed(path));
+    let added = [
+        "/general/sidebar_collapsed",
+        "/modules/p7500/damage_75_untick_ms",
+    ];
+    for path in added {
+        assert!(new.remove(path).is_some(), "{path}");
+    }
+    assert_eq!(old.remove("/version"), Some(json!(2)));
+    assert_eq!(new.remove("/version"), Some(json!(3)));
+    type Values = BTreeMap<String, serde_json::Value>;
+    let only = |a: &Values, b: &Values| -> Vec<String> {
+        let other = a
+            .iter()
+            .filter(|(path, value)| b.get(*path) != Some(*value));
+        other
+            .map(|(path, value)| format!("{path} {value}"))
+            .collect()
+    };
+    assert_eq!((only(&old, &new), only(&new, &old)), (vec![], vec![]));
 
-    let own = load(json!({ "modules": { "p30k": {
-        "timed_block_secs": 8.5, "deploy_first_secs": 10, "deploy_release_secs": 2,
-    } } }));
-    assert_eq!(own.modules.p30k.timed_block_secs, 8.5);
-    assert_eq!(deploy(&own.modules.p30k), (11.0, 2.0, 7.0));
+    // Saved and loaded again, nothing more happens.
+    let text = serde_json::to_string(&loaded).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), loaded);
+}
 
-    // Chosen in this version, so it stays, also after saving and loading.
-    let mut new = Settings::default();
-    new.modules.p30k.timed_block_secs = 10.0;
-    new.sanitize();
-    assert_eq!(new.modules.p30k.timed_block_secs, 10.0);
-    let new = load(serde_json::to_value(&new).unwrap());
-    assert_eq!(new.modules.p30k.timed_block_secs, 10.0);
-    for damaged in [json!({ "modules": 3 }), json!({ "version": "x" })] {
-        assert_eq!(load(damaged), Settings::default());
+/// A timer had a switch in General and one in Overlay, and both had to be on.
+#[test]
+fn an_old_timer_stays_on_only_if_both_of_its_switches_were_on() {
+    let load = |file: &serde_json::Value| -> Settings {
+        // As text, which is what the app reads.
+        serde_json::from_str(&file.to_string()).unwrap()
+    };
+    let old: serde_json::Value = serde_json::from_str(include_str!("preview5.json")).unwrap();
+    let states = [None, Some(false), Some(true)];
+    for timer in ["run_timer", "first_input_timer"] {
+        for version in [None, Some(2)] {
+            for (general, overlay) in states.iter().flat_map(|g| states.map(|o| (*g, o))) {
+                let mut file = old.clone();
+                let mut expected = load(&old);
+                let set = |object: &mut serde_json::Value, name: &str, on: Option<bool>| {
+                    let object = object.as_object_mut().unwrap();
+                    object.remove(name);
+                    if let Some(on) = on {
+                        object.insert(name.into(), on.into());
+                    }
+                };
+                if version.is_none() {
+                    file.as_object_mut().unwrap().remove("version");
+                }
+                set(&mut file["general"], timer, general);
+                set(&mut file["overlay"][timer], "enabled", overlay);
+                file["overlay"][timer]["x"] = json!(0.25);
+                let id = match timer {
+                    "run_timer" => WidgetId::RunTimer,
+                    _ => WidgetId::FirstInputTimer,
+                };
+                let widget = expected.overlay.widget_mut(id);
+                widget.enabled = (general, overlay) == (Some(true), Some(true));
+                widget.x = 0.25;
+                let loaded = load(&file);
+                assert_eq!(
+                    loaded, expected,
+                    "{timer} {version:?} {general:?} {overlay:?}"
+                );
+
+                // Saved by this version, nothing is changed again.
+                let mut again = loaded.clone();
+                again.sanitize();
+                for _ in 0..2 {
+                    assert_eq!(again, expected);
+                    again = load(&serde_json::to_value(&again).unwrap());
+                }
+            }
+        }
     }
 }
 
 #[test]
-fn quick_swap_binds_need_their_switch() {
+fn a_timer_turned_on_in_this_version_stays_on() {
     let mut s = Settings::default();
-    let target = KeyTarget::QuickSwap(4);
-    s.set_chord(target, Chord::new(["F5"]));
-    assert!(s.hotkeys().is_empty());
-    s.swaps.quick_swap.slots[4].enabled = true;
-    assert_eq!(s.hotkeys(), [(target, Chord::new(["F5"]))]);
-    // Out of range is ignored.
-    s.set_chord(KeyTarget::QuickSwap(20), Chord::new(["F6"]));
-    assert_eq!(s.hotkeys().len(), 1);
+    s.overlay.run_timer.enabled = true;
+    s.overlay.first_input_timer.enabled = true;
+    let expected = s.clone();
+    s.sanitize();
+    for _ in 0..3 {
+        assert_eq!(s, expected);
+        s = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    }
+    // Unusual old files.
+    for file in [
+        json!({ "general": { "run_timer": true } }),
+        json!({ "general": { "run_timer": false }, "overlay": { "run_timer": 1 } }),
+        json!({ "general": 1, "overlay": { "run_timer": { "enabled": true } } }),
+        json!({ "version": "3", "overlay": { "run_timer": { "enabled": true } } }),
+    ] {
+        let loaded: Settings = serde_json::from_value(file).unwrap();
+        assert_eq!(loaded, Settings::default());
+    }
+}
+
+#[test]
+fn a_file_of_the_first_version_keeps_the_users_values() {
+    let load = |file: serde_json::Value| serde_json::from_value::<Settings>(file).unwrap();
+    let old = load(json!({ "modules": { "p30k": {
+        "replay": false, "timed_block_secs": 10.0, "infinite_hold_secs": 10.0,
+    } } }));
+    let mut expected = Settings::default();
+    expected.modules.p30k.replay = false;
+    assert_eq!(old, expected);
+    for damaged in [json!({ "modules": 3 }), json!({ "version": "x" })] {
+        assert_eq!(load(damaged), Settings::default());
+    }
 }
 
 #[test]
@@ -500,7 +619,7 @@ fn hotkeys_skip_timer_binds_while_the_timer_is_off() {
         Chord::new(["F6"]),
     );
     assert_eq!(s.hotkeys().len(), 1);
-    s.general.first_input_timer = true;
+    s.overlay.first_input_timer.enabled = true;
     assert_eq!(s.hotkeys().len(), 2);
 }
 

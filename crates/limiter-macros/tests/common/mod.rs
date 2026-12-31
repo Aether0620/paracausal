@@ -19,7 +19,6 @@ pub const BLOCK_3074_UL: Module = Module::Block(Port::P3074, Direction::Up);
 pub const BLOCK_3074_DL: Module = Module::Block(Port::P3074, Direction::Down);
 pub const BLOCK_27K_UL: Module = Module::Block(Port::P27K, Direction::Up);
 pub const BLOCK_7500: Module = Module::Block(Port::P7500, Direction::Down);
-pub const SLOW_3074_UL: Module = Module::Slow(Port::P3074, Direction::Up);
 
 pub fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
@@ -274,6 +273,9 @@ pub struct World {
     pub pointer_lag: u64,
     /// Where the game took each click while the page was open.
     pub taken: Vec<Point>,
+    /// Clicks that equip nothing, counted from 0.
+    pub deaf: BTreeSet<usize>,
+    clicks: usize,
     clicks_here: u32,
     mouse: Point,
     moves: Vec<(u64, Point)>,
@@ -302,6 +304,8 @@ impl World {
             coming: Vec::new(),
             pointer_lag: 0,
             taken: Vec::new(),
+            deaf: BTreeSet::new(),
+            clicks: 0,
             clicks_here: 0,
             mouse: ORIGIN,
             moves: Vec::new(),
@@ -451,7 +455,8 @@ impl World {
                 return;
             }
         }
-        if self.equipped != Some(place) {
+        self.clicks += 1;
+        if self.equipped != Some(place) && !self.deaf.contains(&(self.clicks - 1)) {
             self.equipped = Some(place);
             self.swaps += 1;
         }
@@ -515,6 +520,11 @@ impl World {
         self.modules.insert(module, on);
         self.expected.insert(module, on);
         self.send(m, Event::Module { module, on });
+    }
+
+    /// When the next answer arrives that is on its way.
+    pub fn next_answer(&self) -> Option<u64> {
+        self.coming.iter().map(|(at, _)| *at).min()
     }
 
     /// Polls at each deadline and delivers answers up to `time` ms after the start.

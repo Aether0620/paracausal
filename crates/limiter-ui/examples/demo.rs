@@ -20,11 +20,14 @@ fn main() -> eframe::Result {
     let shots = (args.next().as_deref() == Some("--shots"))
         .then(|| PathBuf::from(args.next().expect("--shots needs a directory")));
     let backend = Arc::new(FakeApp::default());
+    let mut settings = demo_settings();
+    // The clicks of the tour are in page coordinates.
+    settings.general.sidebar_collapsed = shots.is_some();
     eframe::run_native(
         limiter_ui::APP_NAME,
-        limiter_ui::native_options(),
+        limiter_ui::native_options(&settings),
         Box::new(move |cc| {
-            let app = UiApp::new(&cc.egui_ctx, demo_settings(), backend);
+            let app = UiApp::new(&cc.egui_ctx, settings, backend);
             let tour = shots.map(Tour::new);
             Ok(Box::new(Demo { app, tour }))
         }),
@@ -524,13 +527,13 @@ const SHOTS: &[Shot] = &[
     ("modules-3", Page::Modules, &[], 9999.0),
     ("modules-4", Page::Modules, &[], 2700.0),
     ("swaps-sequence", Page::Swaps, &[], 0.0),
-    ("swaps-ports", Page::Swaps, &[(243.0, 154.0)], 0.0),
-    ("swaps-timing", Page::Swaps, &[(352.0, 154.0)], 0.0),
-    ("swaps-advanced", Page::Swaps, &[(570.0, 154.0)], 0.0),
+    ("swaps-ports", Page::Swaps, &[(285.0, 154.0)], 0.0),
+    ("swaps-timing", Page::Swaps, &[(421.0, 154.0)], 0.0),
+    ("swaps-advanced", Page::Swaps, &[(557.0, 154.0)], 0.0),
     (
         "swaps-skip",
         Page::Swaps,
-        &[(135.0, 154.0), (343.0, 78.0)],
+        &[(149.0, 154.0), (343.0, 78.0)],
         0.0,
     ),
     ("keybinds-1", Page::Keybinds, &[], 0.0),
@@ -538,7 +541,7 @@ const SHOTS: &[Shot] = &[
     ("overlay-1", Page::Overlay, &[], 0.0),
     ("overlay-2", Page::Overlay, &[], 9999.0),
     ("crosshair", Page::Crosshair, &[], 0.0),
-    ("crosshair-plus", Page::Crosshair, &[(351.0, 302.0)], 0.0),
+    ("crosshair-plus", Page::Crosshair, &[(351.0, 266.0)], 0.0),
     ("general", Page::General, &[], 0.0),
     ("general-2", Page::General, &[], 9999.0),
     ("log", Page::Log, &[], 0.0),

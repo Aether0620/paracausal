@@ -14,6 +14,8 @@ const SEND_GAP: Duration = Duration::from_millis(15);
 /// A connection that was silent for longer is not used. The game sends something
 /// every few seconds.
 const SILENT: Duration = Duration::from_secs(60);
+/// How long after a click its bytes are measured.
+const MEASURE: Duration = Duration::from_millis(500);
 const MAX_CONNECTIONS: usize = 64;
 /// Loadouts of one connection that can wait for their acknowledgement.
 const MAX_WAITING: usize = 64;
@@ -39,6 +41,8 @@ struct Connection {
     last_send: Option<Instant>,
     /// Loadouts without an acknowledgement, and the byte where each ends.
     waiting: VecDeque<(u64, u64)>,
+    /// New bytes since [`Sends::measure`].
+    measured: u64,
 }
 
 /// Follows all 30K connections.
@@ -46,6 +50,8 @@ struct Connection {
 pub(crate) struct Sends {
     connections: Vec<Connection>,
     next: u64,
+    /// The click that is being measured.
+    clicked: Option<Instant>,
 }
 
 impl Sends {
@@ -54,6 +60,20 @@ impl Sends {
         self.connections
             .iter()
             .any(|c| c.open && now.saturating_duration_since(c.heard) < SILENT)
+    }
+
+    /// Starts to measure what is sent for a click.
+    pub fn measure(&mut self, clicked: Instant) {
+        self.clicked = Some(clicked);
+        for connection in &mut self.connections {
+            connection.measured = 0;
+        }
+    }
+
+    /// New bytes since then, on the connection that sent most.
+    pub fn measured(&self) -> u64 {
+        let all = self.connections.iter().map(|c| c.measured);
+        all.max().unwrap_or(0)
     }
 
     /// Takes in an [`Event::Upload`]; ignores the others.
@@ -85,6 +105,7 @@ impl Sends {
                 recent: VecDeque::new(),
                 last_send: None,
                 waiting: VecDeque::new(),
+                measured: 0,
             });
             return news;
         };
@@ -97,6 +118,12 @@ impl Sends {
             connection.recent.clear();
             connection.last_send = None;
             connection.waiting.clear();
+        }
+        let since = self
+            .clicked
+            .and_then(|from| at.checked_duration_since(from));
+        if since.is_some_and(|since| since <= MEASURE) {
+            connection.measured += sent - connection.sent;
         }
         if connection.grow(sent, at) {
             news.sent = Some(self.next);
@@ -222,6 +249,28 @@ mod tests {
         // The first one grew to 6000.
         assert_eq!(line.see(120, 9000, 5999), News::default());
         assert_eq!(line.see(125, 9000, 9000).acknowledged, [0, 1]);
+    }
+
+    #[test]
+    fn measures_the_connection_that_sent_most() {
+        let mut line = Line::new(1000);
+        line.event(50_001, 0, 0, 0);
+        // Before the first click.
+        line.see(5, 1500, 0);
+        assert_eq!(line.sends.measured(), 0);
+        line.sends.measure(line.t0 + Duration::from_millis(10));
+        // Captured before the click, but told later.
+        line.see(9, 1600, 0);
+        line.see(10, 1700, 0);
+        line.event(50_001, 300, 250, 0);
+        line.see(510, 1900, 0);
+        line.see(511, 9000, 0);
+        assert_eq!(line.sends.measured(), 300);
+        line.sends.measure(line.t0 + Duration::from_millis(600));
+        assert_eq!(line.sends.measured(), 0);
+        // Starts over.
+        line.see(610, 70, 0);
+        assert_eq!(line.sends.measured(), 70);
     }
 
     #[test]

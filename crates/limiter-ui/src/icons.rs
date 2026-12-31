@@ -17,6 +17,8 @@ pub enum Icon {
     Crosshair,
     Gear,
     Chart,
+    /// Shows or hides the names in the sidebar.
+    Sidebar,
     Eye,
     EyeOff,
     Play,
@@ -41,7 +43,6 @@ impl Icon {
             ModuleGroup::P27k => Self::Relay,
             ModuleGroup::P7500 => Self::Box,
             ModuleGroup::P30k => Self::Server,
-            ModuleGroup::SwapTriggers => Self::Swap,
             ModuleGroup::Game => Self::Pause,
         }
     }
@@ -128,6 +129,7 @@ impl Icon {
                 (3.5, 1.0),
                 (6.5, 1.0),
             ])],
+            Self::Sidebar => vec![frame(13.0, 11.0, 2.0), line(&[(-2.0, -5.5), (-2.0, 5.5)])],
             Self::Eye | Self::EyeOff => {
                 let lid = |sign: f32| {
                     let points = (0..=12)

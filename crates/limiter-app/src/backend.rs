@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
 use limiter_model::{AppEvent, AppSnapshot, ScreenRect, UiCommand};
-use limiter_platform::system;
+use limiter_platform::{frame, system};
 use limiter_ui::{Backend, Waker};
 
 use crate::world::Message;
@@ -82,6 +82,10 @@ impl Backend for AppBackend {
             height: s.height,
         };
         system::screens().into_iter().map(screen).collect()
+    }
+
+    fn remove_frame(&self, title: &str) -> bool {
+        frame::remove(title)
     }
 
     fn date(&self, time: SystemTime) -> Option<String> {

@@ -1,12 +1,14 @@
 Limiter build status
 Last updated: 2027-01-01
 
-Items 1 to 34 of the next version are built and reviewed. The user has tried
-preview 4, which had all of them. What they confirmed is listed below. Items 35 to
-37 come from that preview and are for preview 5. They are built and reviewed, but
-none of the three has been tried in the game.
-No block has been confirmed in the game on its own. Of the macros, only 75 Damage
-has.
+Items 1 to 37 of the next version are built and reviewed. The user has tried
+preview 5, which had all of them. What they confirmed is listed below. Items 38 to
+44 come from that preview and are for preview 6. They are written and have tests.
+Their review is finished. The timer merge and the last duplicates (item 44) came
+after it and were read and accepted by the lead, without a separate review. None of
+them has been tried in the game.
+No block has been confirmed in the game on its own. Of the macros, swaps (that they
+change the loadouts) and 75 Damage (that its shots work) have.
 
 Confirmed by the user in preview 1
   keybinds work
@@ -43,6 +45,10 @@ Confirmed by the user in preview 4
   item 36.
   overlay texts take the chosen colour (item 27), but see item 37.
 Not confirmed: swaps. The loadout page closed before they were done (item 35).
+
+Confirmed by the user in preview 5
+  swaps change the loadouts. They still showed an error at the end (item 38).
+  75 Damage: its shots work. See item 39.
 
 NEXT VERSION
 This is the only to-do list. Every item is "to do" until it is verified.
@@ -97,7 +103,7 @@ Dark modules, built
 12. [to do] Wish Wall. Written.
 13. [to do] 7500 Smooth release. Written.
 14. [to do] Real times for 30K Timed block, Infinite 30K and 4th Deploy.
-    Written.
+    Written. Only Infinite 30K is left, see item 43.
 15. [to do] 27K auto-resync end packet. Nothing to change: BobLimt, Dark and
     Stopwatch all hold it only when its direction is not blocked, as we do.
 
@@ -125,9 +131,9 @@ Requested after preview 2. Items 19 to 26 are all built and reviewed.
     DarkLimiter does, instead of after a fixed time. Built and reviewed, not
     tried in the game: Swaps > Timing > Next click, for each profile. "Sent"
     (the default) waits until the game has sent the loadout, "Confirmed" until
-    the server has confirmed it, "Timer" only for the click delay. QuickSwap
-    keeps its fixed pace. The result with all its numbers stays on the Swaps
-    page. Item 35 adds a shortest time between clicks.
+    the server has confirmed it, "Timer" only for the click delay. The result with
+    all its numbers stays on the Swaps page. Item 35 adds a shortest time between
+    clicks, and item 38 changes what counts as a swap.
     Note: Dark itself does not wait for each loadout. It clicks at a set pace,
     counts what the game sends, and checks only the ending loadout.
 22. [confirmed by the user] Home: move the status items into a small, compact
@@ -185,10 +191,10 @@ Requested after preview 3. Items 27 to 34 are all built and reviewed.
     the page, the next one opens it again. The key is not pressed again with less
     than 1 s left. After a repeated press it waits at least 0.4 s before it
     clicks, so that a closing page is not clicked.
-    If the page never appears, a swap or Dialogue Skip gives up after 5 to 6 s,
-    and QuickSwap after 5.4 to 7.6 s. Test detection takes as long as QuickSwap,
-    plus up to 4.5 s to bring Destiny to the front, and can press the key a 4th
-    time. A swap whose page opens normally is not slower.
+    If the page never appears, a swap or Dialogue Skip gives up after 5 to 6 s.
+    Test detection takes 5.4 to 7.6 s, plus up to 4.5 s to bring Destiny to the
+    front, and can press the key 4 times. A swap whose page opens normally is not
+    slower.
     When it gives up, nothing is clicked, the ports are released and the message
     says which step failed and what was seen. The inventory is closed after a
     failure only if it or the page was recognised; otherwise the message says
@@ -203,10 +209,9 @@ Requested after preview 3. Items 27 to 34 are all built and reviewed.
     opens after the shot. In preview 4 it worked when started from Duality.
     Starting with another gun and trying again are not confirmed.
 33. [to do] Swaps: the loadouts are found automatically during a swap, without a
-    search or a capture. Built and reviewed: also for QuickSwap and Dialogue
-    Skip. Swaps > Advanced has a test of the detection, and points captured by
-    hand for when it fails. The positions found last are saved and looked at
-    first.
+    search or a capture. Built and reviewed: also for Dialogue Skip. Swaps >
+    Advanced has a test of the detection, and points captured by hand for when it
+    fails. The positions found last are saved and looked at first.
 34. [to do] 75 Damage: Duality and Lorentz Driver are recognised without pictures
     from the user. Built and reviewed: Limiter gets Bungie's own pictures of both
     guns and their ornaments once, without a key, and 75 Damage looks for all of
@@ -226,21 +231,97 @@ Requested after preview 4
     Clicks on different slots are so at least 55 ms apart, even with a shorter
     click delay, such as 25 ms. A run that ends after a set time fits fewer swaps
     then. With "Sent", nothing is lost if the game needs 55 ms or more to send.
+    In preview 5 the swaps changed the loadouts, but showed an error, see item 38.
 36. [to do] 75 Damage: 7500 is ticked only once Duality is equipped and checked
     and the mouse is on Lorentz Driver, just before the click, so that the time
     with 7500 ticked is as short as possible. Built and reviewed: 7500 is ticked
     35 ms before the click, after every check, so nothing on the screen is looked
     at while it is held. From the tick to the shot it is now about 1.7 s, unless
-    the user holds the left button (see Known limits). Before, it was about 1.8 to
+    the user holds the left button (see Known limits) or changes the new setting of
+    item 39. Before, it was about 1.8 to
     2.1 s, and longer when the screen checks were slow. While the
     user holds the left button before that click, 7500 stays unticked. If the
     user had ticked 7500 themselves, it is unticked at the start.
 37. [to do] Overlay: no border around texts whose colour is close to the
     background. Built and reviewed, not seen on the screen yet.
 
+Requested after preview 5. Items 38 to 44 are written with tests and reviewed,
+except the timer merge and the last duplicates of item 44. Those came after the
+review and were read and accepted by the lead, without a separate review. The review
+led to three small fixes, in items 38 and 39. None has been tried in the game.
+38. [to do] Swaps change the loadouts, but show an error at the end. Written.
+    Cause: Limiter recognised only 1 of about 19 sends on 30K.
+    A swap that was counted at the watch point is now not missed, and the next
+    click comes at once, at least 55 ms after the last one. An ending loadout whose
+    send was not recognised is a note, not an error.
+    The result shows "30K per click: smallest / middle / largest bytes". Please pass
+    these on from several runs. One run can mislead, because a late send may be added
+    to the next click. So the threshold must not be chosen from the smallest or the
+    largest number alone.
+    Fixed after the review: if the reserved ending loadout is also in the click
+    order, the result could count one swap too many. It can now end one short, such
+    as 2 / 3, which is the true number. And if the ending is on the same slot as the
+    last counted swap, a late send of that swap is no longer ignored.
+    Tip: choose a watch point whose colour clearly changes with every swap, well
+    beyond the tolerance. For what is still open, see Known limits.
+39. [to do] 75 Damage: Duality only shoots with Lorentz Driver's ammo if 7500 is
+    unticked early enough. A couple of 100 ms too late, and the weapons just swap.
+    The user asked for an adjustable delay, with the default left as it is.
+    Written: Modules > 7500 > 75 Damage untick, 700 to 3000 ms after the inventory
+    key that closes the inventory. The default is 1500 ms, as before. The shot comes
+    50 ms before the untick. To try: 1400, then 1300.
+    Fixed after the review: the hint now says that the time runs from the inventory
+    key that closes the inventory.
+40. [to do] GroundSkate works only about 1 time in 3. Written. Likely cause, not
+    proven: keys were pressed and released in the same instant, so the game could
+    miss one. Each key is now held for 35 ms and goes down at the same time as
+    before.
+    Wish Wall's shot and reload are held for 35 ms as well. On Fast the aim now
+    rests for 55 ms before a shot instead of 90. Try Slow if wishes fail.
+41. [to do] The screen flashes white every 5 to 10 s. NOT fixed: the cause is
+    unknown. The user saw it only while Limiter's main window was in focus. It began
+    after about 20 minutes of use and has not come back since a restart.
+    Written: the overlay and the crosshair are no longer redrawn while they are
+    empty. That may or may not help.
+    Two more leads from the code, neither proven: Limiter asks Bungie for data every
+    5 s while Destiny runs, and the overlay's window is made again if the game is
+    not found for a moment.
+42. [to do] The overlay draws a thin border around the whole screen. Written, not
+    seen on the screen yet. Likely cause: a frame of 1 pixel that Windows keeps
+    around the overlay's window. It is removed, for the crosshair's window too.
+43. [to do] Remove Super 30K, 30K Timed block, 4th Deploy, the swap triggers (Shot
+    Sync and Drip Flush), 7500 Release Shot and all of QuickSwap. Written. Nothing
+    that stays needed them. Infinite 30K stays, and so does Quick Open, whose
+    switches are now under Swaps > Timing. Old settings still load. Only the
+    settings of the removed features are dropped.
+44. [to do] A sidebar with icons and names that can be collapsed to icons, and no
+    duplicates. Written. The names show at first, and Limiter remembers the choice.
+    Scripts is now in the sidebar.
+    Removed: Scripts in the title bar and in General, the bind on the Crosshair page
+    (it is on the Keybinds page) and Size under Module badges (it is under Widget
+    look).
+    The user agreed to merge the timers and to remove other duplicates. Written after
+    the review, and read and accepted by the lead, without a separate review:
+    First input timer and Run timer have one switch each, under Overlay > Widgets. On
+    means that the timer runs, its binds work and it is shown. It goes on while the
+    overlay is hidden. Personal best is beside the Run timer switch, and shows only
+    while that is on. No personal best is recorded while the Run timer is off.
+    With old settings, a timer stays on only if both of its switches were on.
+    Modules > Dialogue skip: the row with the same name is now "Auto on every load".
+    Swaps > Advanced says only once that hand-made points are for a failed detection,
+    and no longer repeats that the loadouts are found automatically.
+    Some code and settings that nothing used are removed.
+
 Dropped by the user
     Damage UL Slow
     the unknown sidebar page (sidebar item 9)
+
+Removed at the user's request
+    FPS cap, and the Style option for module badges (items 1 and 2)
+    Super 30K, 30K Timed block, 4th Deploy (item 43)
+    swap triggers: Shot Sync and Drip Flush (item 43)
+    7500 Release Shot (item 43)
+    QuickSwap (item 43)
 
 1. IMPLEMENTED (code written, reviewed, tests passing)
 Only things that do not need the game.
@@ -260,7 +341,7 @@ checked once by hand (as administrator, Destiny closed, all blocks off)
 2. IMPLEMENTED, NEEDS IN-GAME CHECK
 The code exists and its logic is tested where that is possible without the
 game. No block on real traffic, sent input, sound, AHK script or file dialog has
-been confirmed live, except what 75 Damage uses.
+been confirmed live, except what swaps and 75 Damage use.
 
 3074
   3074 DL block
@@ -290,13 +371,10 @@ been confirmed live, except what 75 Damage uses.
   30K slow (6 seconds late by default instead of blocked, keepalives pass)
   replay held packets on untick
   30K auto untick
-  Super 30K
   RON 30K
   Auto Join
   30K rate limit
-  30K timed block
   Infinite 30K
-  4th Deploy
   30K reconnect
 
 7500
@@ -304,7 +382,6 @@ been confirmed live, except what 75 Damage uses.
   7500 auto untick
   release before error (unticks when the server resets the connection)
   7500 Reset (one press resets the connection so the game opens a fresh one)
-  7500 Release Shot (blocks 3074 UL, holds left mouse, unticks 7500, releases both)
   7500 Smooth release (item 13)
 
 all ports
@@ -312,25 +389,22 @@ all ports
 
 macros
   Only one macro that sends keys or mouse input runs at a time: loadout swap,
-  7500 Release Shot, Dialogue Skip (also while it waits for a load's dialogue),
-  GroundSkate, Wish Wall, 75 Damage, Test detection. Quick Open gives way to
-  them.
+  Dialogue Skip (also while it waits for a load's dialogue), GroundSkate, Wish
+  Wall, 75 Damage, Test detection. Quick Open gives way to them.
   game pauser
   dialogue skip
   load manipulation (delays 30000 traffic for a set duration, not a game freeze)
-  swap trigger: Shot Sync
-  swap trigger: Drip Flush
-  GroundSkate (item 11)
-  Wish Wall (item 12)
-  75 Damage (item 10)
+  GroundSkate (items 11 and 40)
+  Wish Wall (items 12 and 40)
+  75 Damage (items 10, 32, 34, 36 and 39)
   AHK script manager
   background binds
 
 swaps
   swap profiles 1-5, and the Skip profile
   finding the loadouts on the screen (items 20, 30, 33)
-  next click when the loadout is sent or confirmed (item 21)
-  result of the last swap on the Swaps page
+  next click when the loadout is sent, confirmed or counted (items 21 and 38)
+  result of the last swap on the Swaps page, with the bytes per click (item 38)
   loadout pixel capture, 20 slots
   sequence / custom order
   ending loadout, reserve ending, close inventory
@@ -338,8 +412,7 @@ swaps
   watch point capture
   swaps Ports tab (per-port holds during the swap)
   swaps Timing tab (settle delays and click confirms)
-  QuickSwap binds
-  Quick Open (goes on to the loadouts after the inventory key)
+  Quick Open (goes on to the loadouts after the inventory key), under Timing
 
 overlay
   module badges
@@ -363,11 +436,11 @@ crosshair
   size, thickness, gap, opacity
   dark/light preview
   custom image, drag and drop or browse
-  toggle bind
+  toggle bind, on the Keybinds page
   hide in menus (item 9)
 
 UI
-  borderless window shell with sidebar
+  borderless window shell with a sidebar that can be collapsed (item 44)
   Home page
   Modules page
   Swaps page
@@ -375,6 +448,7 @@ UI
   Overlay page
   Crosshair page
   General page
+  Scripts page, from the sidebar
   keybind profiles
   accent colour picker, tints the app
   change log / local stats (item 5)
@@ -412,18 +486,22 @@ finding the loadouts (items 20, 30, 33)
   open after a failed swap.
   HDR, ultrawide and 16:10 screens.
 clicks of a swap (item 35)
-  whether the loadout page stays open and the swaps land.
+  whether the loadout page stays open until the swaps are done.
   whether 80 ms on the first slot and 35 ms on later ones are enough, especially
   at low frame rates.
-pace of swaps (item 21)
-  whether each loadout sends at least 2,000 bytes on 30K, and one that is
-  already equipped sends nothing. Limiter counts sent loadouts that way.
+pace and result of swaps (items 21 and 38)
+  whether the false error is gone.
+  how many bytes each loadout sends on 30K, and whether one that is already
+  equipped sends nothing. Limiter counts 2,000 bytes or more as sent, and in
+  preview 5 that recognised only 1 of about 19.
   whether "confirmed" by the server really means equipped, also while 3074 or
   27K is blocked.
-  please pass on the result on the Swaps page: clicks, sent, confirmed, missed.
+  please pass on the result on the Swaps page from several runs: clicks, sent,
+  confirmed, missed, and above all the three numbers of "30K per click". One run
+  is not enough (item 38).
   whether the first click comes at the right time. A swap starts to click once it
   has seen the loadout slots on the screen.
-75 Damage (items 32, 34 and 36)
+75 Damage (items 32, 34, 36 and 39)
   whether Bungie's pictures match every look of the guns: plain, the two
   ornaments of each, and with the season watermark on the icon. The user's own
   guns were recognised, but which looks they have is not known.
@@ -435,9 +513,25 @@ pace of swaps (item 21)
   how the game reacts if the left button is held while 75 Damage aims.
   whether the health boost now works on every shot, and whether 35 ms between
   ticking 7500 and the click on Lorentz Driver is enough (item 36).
-GroundSkate, Wish Wall, 7500 Smooth release
+  which "75 Damage untick" makes Duality shoot with Lorentz Driver's ammo every
+  time (item 39). Try 1400 ms, then 1300.
+GroundSkate (item 40)
+  whether it now works every time.
+Wish Wall, 7500 Smooth release
   everything: the times, and whether Destiny takes the sent keys and mouse
-  movement.
+  movement. For Wish Wall also each speed: if wishes fail on Fast, try Slow.
+white flash (item 41)
+  whether it comes back in more than 20 minutes of use. If it does: whether the
+  whole screen flashes or only Limiter's window, and whether it stops with the
+  overlay off, and then with the crosshair off as well. Also to try: a run without
+  the Bungie key.
+border around the screen (item 42)
+  whether it is gone, and whether the overlay still looks and works as before: see
+  through, clicks reach the game, on top, edit mode, hide from recordings.
+sidebar (item 44)
+  whether the window stays on the screen when the names are shown.
+timers (item 44)
+  whether they run, and their binds work, while the overlay is hidden.
 hide in menus
   whether Destiny shows Windows' mouse pointer in every menu and nowhere else.
 Wish Wall and the user's mouse
@@ -501,10 +595,18 @@ slow loadout page
   the game may take a press while the page is opening as "close". Nothing is
   clicked then.
 "Swaps 19 / 20" in the result of a swap
-  this can be too high. It was shown although only 1 loadout was sent. The watch
-  point counts changes of its colour, and it counted the turning character after
-  the page had closed. Trust "sent" and "confirmed" in the result. The counting
-  has not been changed.
+  the watch point counts changes of its colour, not loadouts. In preview 4 the
+  number was too high: it counted the turning character after the page had closed.
+  Since item 38 the next click goes by this count too, so a good watch point matters
+  more. "sent" and "confirmed" can be far too low for now (item 38).
+  the ending loadout is not checked at the watch point, so 19 / 20 can be normal.
+two monitors with different Windows scaling
+  if the game is on another monitor than Limiter's window, the overlay may get the
+  wrong size and place. Older than preview 6. Found by reading the code, not seen.
+swaps that end on Time or Sent
+  they do not use the watch point, so the next click still waits for a send that is
+  often not recognised. They stay slow, and a run that ends on Sent may stop with
+  "Swap ran out of time".
 bumping the mouse during a swap
   just before a click, it can still make that click land beside the slot.
 left button during 75 Damage

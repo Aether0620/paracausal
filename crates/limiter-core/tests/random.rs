@@ -39,7 +39,7 @@ impl Lcg {
 }
 
 /// Every switch, in the same order as the core enum.
-const ALL_SWITCHES: [Switch; 29] = [
+const ALL_SWITCHES: [Switch; 26] = [
     Switch::PveInbound,
     Switch::PveOutbound,
     Switch::PveSlowInbound,
@@ -58,10 +58,7 @@ const ALL_SWITCHES: [Switch; 29] = [
     Switch::PvpAltOutbound,
     Switch::RateLimit,
     Switch::Slow30k,
-    Switch::Timed30k,
     Switch::Infinite30k,
-    Switch::Deploy30k,
-    Switch::Super30k,
     Switch::Ron30k,
     Switch::AutoJoin,
     Switch::LoadHold,
@@ -187,17 +184,12 @@ fn random_config(rng: &mut Lcg, provider: ProviderId) -> Config {
         return filter(rng);
     }
     match provider {
-        ProviderId::Xbox3074 => match rng.below(2) {
-            0 => Config::Slow3074 {
-                inbound: duration(rng),
-                outbound: duration(rng),
-            },
-            _ => Config::Motes {
-                auto_untick: optional(rng),
-            },
+        ProviderId::Xbox3074 => Config::Slow3074 {
+            inbound: duration(rng),
+            outbound: duration(rng),
         },
         ProviderId::Players27k => filter(rng),
-        ProviderId::Tcp30k => match rng.below(10) {
+        ProviderId::Tcp30k => match rng.below(5) {
             0 => Config::Instance {
                 auto_untick: optional(rng),
             },
@@ -209,18 +201,6 @@ fn random_config(rng: &mut Lcg, provider: ProviderId) -> Config {
             },
             3 => Config::LoadHold {
                 delay: duration(rng),
-            },
-            4 => Config::Timed30k {
-                hold: duration(rng),
-            },
-            5 | 6 => Config::Deploy30k {
-                first: duration(rng),
-                release: duration(rng),
-                second: duration(rng),
-            },
-            7 | 8 => Config::Super30k {
-                stall: duration(rng),
-                auto_untick: optional(rng),
             },
             _ => Config::AutoJoin {
                 start: near(rng),

@@ -31,25 +31,6 @@ pub enum FileTarget {
     Script,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TimerId {
-    Activity,
-    Run,
-    FirstInput,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TimerAction {
-    /// Wait for the first input, then start. First input timer only.
-    Arm,
-    /// Pause if running, resume if paused.
-    TogglePause,
-    /// First input timer: back to zero. Run timer: start a new run.
-    Reset,
-    /// End the run and keep its time. Run timer only.
-    Finish,
-}
-
 /// What the UI asks the app to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiCommand {
@@ -68,16 +49,15 @@ pub enum UiCommand {
     StartPixelCapture(PixelTarget),
     /// Stop a key or pixel capture. No answer is needed.
     CancelCapture,
-    RunSwap(SwapProfileId),
     StopSwap,
     /// Try whether the loadout slots are recognised. Shown in the snapshot, and
     /// answered with [`AppEvent::SlotsFound`] if it works.
     FindSlots,
     StopFindSlots,
-    Timer {
-        timer: TimerId,
-        action: TimerAction,
-    },
+    /// End the run of the run timer and keep its time.
+    FinishRun,
+    /// Forget the current run and start a new one.
+    RestartRun,
     /// Forget the run timer's personal best.
     ClearPersonalBest,
     RunScript(String),

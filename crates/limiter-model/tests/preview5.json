@@ -1,0 +1,1315 @@
+{
+  "version": 2,
+  "modules": {
+    "p3074": {
+      "hold": {
+        "buffering": true,
+        "auto_resync": true
+      },
+      "slow_dl_ms": 1000,
+      "slow_ul_ms": 1000
+    },
+    "p27k": {
+      "buffering": true,
+      "auto_resync": true
+    },
+    "p7500": {
+      "auto_untick_secs": 20.0,
+      "release_before_error": true,
+      "smooth_release": false
+    },
+    "p30k": {
+      "replay": true,
+      "auto_untick_secs": 0.0,
+      "rate_limit_bps": 125000,
+      "slow_delay_secs": 4.5,
+      "timed_block_secs": 8.5,
+      "deploy_first_secs": 9.0,
+      "deploy_release_secs": 2.0,
+      "deploy_second_secs": 5.0
+    },
+    "super_30k": {
+      "stall_secs": 12.0,
+      "auto_untick_secs": 60.0
+    },
+    "ron_30k": {
+      "trigger_size": 900,
+      "tolerance": 20
+    },
+    "auto_join": {
+      "start_size": 0,
+      "start_tolerance": 20,
+      "end_size": 0,
+      "end_tolerance": 20,
+      "untick_delay_ms": 0
+    },
+    "load_manipulation": {
+      "duration_secs": 3.0,
+      "auto_every_load": false,
+      "keepalives": false
+    },
+    "swap_triggers": {
+      "hold_3074_ul": true,
+      "hold_27k_ul": false,
+      "ul_hold_ms": 150,
+      "match_size": 900,
+      "cooldown_ms": 1500,
+      "flush_delay_ms": 2000,
+      "match_tolerance": 0,
+      "max_hold_secs": 30.0,
+      "time_limit_mins": 5
+    },
+    "dialogue_skip": {
+      "enabled": false,
+      "trigger": "packet",
+      "watch_secs": 20.0,
+      "auto_focus": false,
+      "packet_size": 114,
+      "packet_tolerance": 0,
+      "load_delay_ms": 2000,
+      "trigger_delay_ms": 0,
+      "focus_timeout_secs": 5.0,
+      "black_level": 16,
+      "black_samples": 2
+    },
+    "size_filters": {
+      "p3074": {
+        "on": false,
+        "min_size": 0,
+        "max_size": 0,
+        "invert": false,
+        "random_min_ms": 200,
+        "random_max_ms": 800
+      },
+      "p27k": {
+        "on": false,
+        "min_size": 0,
+        "max_size": 0,
+        "invert": false,
+        "random_min_ms": 200,
+        "random_max_ms": 800
+      },
+      "p30k": {
+        "on": false,
+        "min_size": 0,
+        "max_size": 0,
+        "invert": false,
+        "random_min_ms": 200,
+        "random_max_ms": 800
+      },
+      "p7500": {
+        "on": false,
+        "min_size": 0,
+        "max_size": 0,
+        "invert": false,
+        "random_min_ms": 200,
+        "random_max_ms": 800
+      }
+    },
+    "ground_skate": {
+      "swap_to_sword": false,
+      "swap_off_sword": false,
+      "swap_off_to": "kinetic"
+    },
+    "wish_wall": {
+      "wish": 0,
+      "sensitivity": 0,
+      "speed": 2,
+      "step_on_plate": false
+    },
+    "destiny_keys": {
+      "jump": [],
+      "light_attack": [],
+      "air_dive": [],
+      "kinetic": [],
+      "energy": [],
+      "power": [],
+      "shoot": [],
+      "reload": [],
+      "forward": [],
+      "back": []
+    }
+  },
+  "swaps": {
+    "profiles": [
+      {
+        "bind": [],
+        "end_on": "swaps",
+        "swap_count": 20,
+        "duration_ms": 2000,
+        "sent_count": 10,
+        "at_most_ms": 2000,
+        "pace": "sent",
+        "click_delay_ms": 25,
+        "advanced_delay": true,
+        "swap_counter": true,
+        "watch_point": null,
+        "watch_tolerance": 12,
+        "order": "slots",
+        "custom_order": [],
+        "ending_loadout": 1,
+        "ending_clicks": 8,
+        "reserve_ending": true,
+        "close_inventory": true,
+        "slots": [
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          }
+        ],
+        "port_3074": true,
+        "port_3074_dl": false,
+        "port_27k": false,
+        "port_27k_dl": false,
+        "disable_buffering": false,
+        "menu_settle_ms": 100,
+        "loadout_settle_ms": 150,
+        "click_confirm_ms": 12,
+        "hover_confirm": false,
+        "equip_confirm": false,
+        "release_delay_ms": 500,
+        "extra_delay_dl_ms": 0,
+        "extra_delay_ul_ms": 0
+      },
+      {
+        "bind": [
+          "F6"
+        ],
+        "end_on": "swaps",
+        "swap_count": 33,
+        "duration_ms": 2000,
+        "sent_count": 10,
+        "at_most_ms": 2000,
+        "pace": "sent",
+        "click_delay_ms": 25,
+        "advanced_delay": true,
+        "swap_counter": true,
+        "watch_point": null,
+        "watch_tolerance": 12,
+        "order": "slots",
+        "custom_order": [],
+        "ending_loadout": 1,
+        "ending_clicks": 8,
+        "reserve_ending": true,
+        "close_inventory": true,
+        "slots": [
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          }
+        ],
+        "port_3074": true,
+        "port_3074_dl": false,
+        "port_27k": false,
+        "port_27k_dl": false,
+        "disable_buffering": false,
+        "menu_settle_ms": 100,
+        "loadout_settle_ms": 150,
+        "click_confirm_ms": 12,
+        "hover_confirm": false,
+        "equip_confirm": false,
+        "release_delay_ms": 500,
+        "extra_delay_dl_ms": 0,
+        "extra_delay_ul_ms": 0
+      },
+      {
+        "bind": [],
+        "end_on": "swaps",
+        "swap_count": 20,
+        "duration_ms": 2000,
+        "sent_count": 10,
+        "at_most_ms": 2000,
+        "pace": "sent",
+        "click_delay_ms": 25,
+        "advanced_delay": true,
+        "swap_counter": true,
+        "watch_point": null,
+        "watch_tolerance": 12,
+        "order": "slots",
+        "custom_order": [],
+        "ending_loadout": 1,
+        "ending_clicks": 8,
+        "reserve_ending": true,
+        "close_inventory": true,
+        "slots": [
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          }
+        ],
+        "port_3074": true,
+        "port_3074_dl": false,
+        "port_27k": false,
+        "port_27k_dl": false,
+        "disable_buffering": false,
+        "menu_settle_ms": 100,
+        "loadout_settle_ms": 150,
+        "click_confirm_ms": 12,
+        "hover_confirm": false,
+        "equip_confirm": false,
+        "release_delay_ms": 500,
+        "extra_delay_dl_ms": 0,
+        "extra_delay_ul_ms": 0
+      },
+      {
+        "bind": [],
+        "end_on": "swaps",
+        "swap_count": 20,
+        "duration_ms": 2000,
+        "sent_count": 10,
+        "at_most_ms": 2000,
+        "pace": "sent",
+        "click_delay_ms": 25,
+        "advanced_delay": true,
+        "swap_counter": true,
+        "watch_point": null,
+        "watch_tolerance": 12,
+        "order": "slots",
+        "custom_order": [],
+        "ending_loadout": 1,
+        "ending_clicks": 8,
+        "reserve_ending": true,
+        "close_inventory": true,
+        "slots": [
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          }
+        ],
+        "port_3074": true,
+        "port_3074_dl": false,
+        "port_27k": false,
+        "port_27k_dl": false,
+        "disable_buffering": false,
+        "menu_settle_ms": 100,
+        "loadout_settle_ms": 150,
+        "click_confirm_ms": 12,
+        "hover_confirm": false,
+        "equip_confirm": false,
+        "release_delay_ms": 500,
+        "extra_delay_dl_ms": 0,
+        "extra_delay_ul_ms": 0
+      },
+      {
+        "bind": [],
+        "end_on": "swaps",
+        "swap_count": 20,
+        "duration_ms": 2000,
+        "sent_count": 10,
+        "at_most_ms": 2000,
+        "pace": "sent",
+        "click_delay_ms": 25,
+        "advanced_delay": true,
+        "swap_counter": true,
+        "watch_point": null,
+        "watch_tolerance": 12,
+        "order": "slots",
+        "custom_order": [],
+        "ending_loadout": 1,
+        "ending_clicks": 8,
+        "reserve_ending": true,
+        "close_inventory": true,
+        "slots": [
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          },
+          {
+            "enabled": false,
+            "point": null
+          }
+        ],
+        "port_3074": true,
+        "port_3074_dl": false,
+        "port_27k": false,
+        "port_27k_dl": false,
+        "disable_buffering": false,
+        "menu_settle_ms": 100,
+        "loadout_settle_ms": 150,
+        "click_confirm_ms": 12,
+        "hover_confirm": false,
+        "equip_confirm": false,
+        "release_delay_ms": 500,
+        "extra_delay_dl_ms": 0,
+        "extra_delay_ul_ms": 0
+      }
+    ],
+    "skip": {
+      "bind": [],
+      "end_on": "swaps",
+      "swap_count": 20,
+      "duration_ms": 2000,
+      "sent_count": 10,
+      "at_most_ms": 2000,
+      "pace": "sent",
+      "click_delay_ms": 25,
+      "advanced_delay": true,
+      "swap_counter": true,
+      "watch_point": null,
+      "watch_tolerance": 12,
+      "order": "slots",
+      "custom_order": [],
+      "ending_loadout": 1,
+      "ending_clicks": 8,
+      "reserve_ending": true,
+      "close_inventory": true,
+      "slots": [
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        },
+        {
+          "enabled": false,
+          "point": null
+        }
+      ],
+      "port_3074": true,
+      "port_3074_dl": false,
+      "port_27k": false,
+      "port_27k_dl": false,
+      "disable_buffering": false,
+      "menu_settle_ms": 100,
+      "loadout_settle_ms": 150,
+      "click_confirm_ms": 12,
+      "hover_confirm": false,
+      "equip_confirm": false,
+      "release_delay_ms": 500,
+      "extra_delay_dl_ms": 0,
+      "extra_delay_ul_ms": 0
+    },
+    "inventory_key": [
+      "F1"
+    ],
+    "loadout_key": [
+      "Left"
+    ],
+    "quick_swap": {
+      "settle_ms": 700,
+      "slots": [
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": true,
+          "bind": [
+            "F5"
+          ]
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        },
+        {
+          "enabled": false,
+          "bind": []
+        }
+      ]
+    },
+    "quick_open": {
+      "enabled": true,
+      "delay_ms": 650
+    },
+    "found_slots": null
+  },
+  "keybinds": {
+    "active": 1,
+    "profiles": [
+      {
+        "name": "Profile 1",
+        "binds": {
+          "3074_dl": [
+            "Key0"
+          ],
+          "3074_ul": [
+            "Key1"
+          ],
+          "3074_ul_slow": [
+            "Key2"
+          ],
+          "3074_dl_slow": [
+            "Key3"
+          ],
+          "3074_alt_dl": [
+            "Key4"
+          ],
+          "3074_alt_ul": [
+            "Key5"
+          ],
+          "3074_reinject": [
+            "Key6"
+          ],
+          "3074_perma": [
+            "Key7"
+          ],
+          "3074_motes": [
+            "Key8"
+          ],
+          "27k_dl": [
+            "Key9"
+          ],
+          "27k_ul": [
+            "Key10"
+          ],
+          "27k_alt_dl": [
+            "Key11"
+          ],
+          "27k_alt_ul": [
+            "Key12"
+          ],
+          "27k_revive": [
+            "Key13"
+          ],
+          "27k_solo": [
+            "Key14"
+          ],
+          "7500": [
+            "Key15"
+          ],
+          "7500_weasel": [
+            "Key16"
+          ],
+          "7500_release_shot": [
+            "Key17"
+          ],
+          "30k": [
+            "Key18"
+          ],
+          "30k_rate_limit": [
+            "Key19"
+          ],
+          "30k_slow": [
+            "Key20"
+          ],
+          "30k_super": [
+            "Key21"
+          ],
+          "30k_ron": [
+            "Key22"
+          ],
+          "30k_auto_join": [
+            "Key23"
+          ],
+          "30k_timed": [
+            "Key24"
+          ],
+          "30k_infinite": [
+            "Key25"
+          ],
+          "30k_4th_deploy": [
+            "Key26"
+          ],
+          "30k_reconnect": [
+            "Key27"
+          ],
+          "load_manipulation": [
+            "Key28"
+          ],
+          "shot_sync": [
+            "Key29"
+          ],
+          "drip_flush": [
+            "Key30"
+          ],
+          "game_pause": [
+            "Key31"
+          ],
+          "dialogue_skip": [
+            "Key32"
+          ],
+          "ground_skate": [
+            "Key33"
+          ],
+          "wish_wall": [
+            "Key34"
+          ],
+          "damage_75": [
+            "Key35"
+          ],
+          "timer_arm": [
+            "F9"
+          ]
+        }
+      },
+      {
+        "name": "Raids",
+        "binds": {
+          "3074_dl": [
+            "Key0"
+          ],
+          "3074_ul": [
+            "Key1"
+          ],
+          "3074_ul_slow": [
+            "Key2"
+          ],
+          "3074_dl_slow": [
+            "Key3"
+          ],
+          "3074_alt_dl": [
+            "Key4"
+          ],
+          "3074_alt_ul": [
+            "Key5"
+          ],
+          "3074_reinject": [
+            "Key6"
+          ],
+          "3074_perma": [
+            "Key7"
+          ],
+          "3074_motes": [
+            "Key8"
+          ],
+          "27k_dl": [
+            "Key9"
+          ],
+          "27k_ul": [
+            "Key10"
+          ],
+          "27k_alt_dl": [
+            "Key11"
+          ],
+          "27k_alt_ul": [
+            "Key12"
+          ],
+          "27k_revive": [
+            "Key13"
+          ],
+          "27k_solo": [
+            "Key14"
+          ],
+          "7500": [
+            "Key15"
+          ],
+          "7500_weasel": [
+            "Key16"
+          ],
+          "7500_release_shot": [
+            "Key17"
+          ],
+          "30k": [
+            "Key18"
+          ],
+          "30k_rate_limit": [
+            "Key19"
+          ],
+          "30k_slow": [
+            "Key20"
+          ],
+          "30k_super": [
+            "Key21"
+          ],
+          "30k_ron": [
+            "Key22"
+          ],
+          "30k_auto_join": [
+            "Key23"
+          ],
+          "30k_timed": [
+            "Key24"
+          ],
+          "30k_infinite": [
+            "Key25"
+          ],
+          "30k_4th_deploy": [
+            "Key26"
+          ],
+          "30k_reconnect": [
+            "Key27"
+          ],
+          "load_manipulation": [
+            "Key28"
+          ],
+          "shot_sync": [
+            "Key29"
+          ],
+          "drip_flush": [
+            "Key30"
+          ],
+          "game_pause": [
+            "Key31"
+          ],
+          "dialogue_skip": [
+            "Key32"
+          ],
+          "ground_skate": [
+            "Key33"
+          ],
+          "wish_wall": [
+            "Key34"
+          ],
+          "damage_75": [
+            "Key35"
+          ],
+          "timer_arm": [
+            "F9"
+          ]
+        }
+      }
+    ]
+  },
+  "overlay": {
+    "visible": true,
+    "always_visible": false,
+    "hide_from_recordings": false,
+    "color": null,
+    "background_color": "#0E0F11",
+    "background_opacity": 0.9,
+    "app_icon": false,
+    "badges": {
+      "enabled": true,
+      "x": 0.5,
+      "y": 0.02,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "activity_timer": {
+      "enabled": true,
+      "x": 0.01,
+      "y": 0.02,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "run_timer": {
+      "enabled": false,
+      "x": 0.01,
+      "y": 0.08,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "first_input_timer": {
+      "enabled": false,
+      "x": 0.01,
+      "y": 0.14,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "net_monitor": {
+      "enabled": false,
+      "x": 0.25,
+      "y": 0.15,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "key_display": {
+      "enabled": false,
+      "x": 0.99,
+      "y": 0.8,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "macro_status": {
+      "enabled": true,
+      "x": 0.5,
+      "y": 0.09,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "notifications": {
+      "enabled": true,
+      "x": 0.99,
+      "y": 0.02,
+      "scale": 1.0,
+      "opacity": 1.0,
+      "color": null,
+      "background_color": null
+    },
+    "badge_position": "default",
+    "show_inactive": false,
+    "badge_icons": false,
+    "direction_arrows": true,
+    "active_time": true
+  },
+  "crosshair": {
+    "enabled": false,
+    "hide_in_menus": true,
+    "style": "dot",
+    "color": "#00FF7F",
+    "outline": true,
+    "size": 9,
+    "thickness": 2,
+    "gap": 3,
+    "image_size": 64,
+    "opacity": 1.0,
+    "image": null
+  },
+  "general": {
+    "first_input_timer": false,
+    "run_timer": false,
+    "background_binds": false,
+    "accent": "#41B2AC",
+    "background_color": "#0E0F11",
+    "background": null,
+    "background_fit": "resize",
+    "tick_sound": null,
+    "volume": 55,
+    "badge_icons": {
+      "3074_dl": "3074_dl.png",
+      "3074_ul": "3074_ul.png",
+      "3074_ul_slow": "3074_ul_slow.png",
+      "3074_dl_slow": "3074_dl_slow.png",
+      "3074_alt_dl": "3074_alt_dl.png",
+      "3074_alt_ul": "3074_alt_ul.png",
+      "3074_reinject": "3074_reinject.png",
+      "3074_perma": "3074_perma.png",
+      "3074_motes": "3074_motes.png",
+      "27k_dl": "27k_dl.png",
+      "27k_ul": "27k_ul.png",
+      "27k_alt_dl": "27k_alt_dl.png",
+      "27k_alt_ul": "27k_alt_ul.png",
+      "27k_revive": "27k_revive.png",
+      "27k_solo": "27k_solo.png",
+      "7500": "7500.png",
+      "7500_weasel": "7500_weasel.png",
+      "7500_release_shot": "7500_release_shot.png",
+      "30k": "30k.png",
+      "30k_rate_limit": "30k_rate_limit.png",
+      "30k_slow": "30k_slow.png",
+      "30k_super": "30k_super.png",
+      "30k_ron": "30k_ron.png",
+      "30k_auto_join": "30k_auto_join.png",
+      "30k_timed": "30k_timed.png",
+      "30k_infinite": "30k_infinite.png",
+      "30k_4th_deploy": "30k_4th_deploy.png",
+      "30k_reconnect": "30k_reconnect.png",
+      "load_manipulation": "load_manipulation.png",
+      "shot_sync": "shot_sync.png",
+      "drip_flush": "drip_flush.png",
+      "game_pause": "game_pause.png",
+      "dialogue_skip": "dialogue_skip.png",
+      "ground_skate": "ground_skate.png",
+      "wish_wall": "wish_wall.png",
+      "damage_75": "damage_75.png"
+    },
+    "bungie_name": "",
+    "completed_runs_only": false,
+    "traffic_log": true
+  }
+}

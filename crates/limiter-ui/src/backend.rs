@@ -1,7 +1,7 @@
 //! The connection between the UI and the app.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use eframe::egui;
@@ -9,7 +9,7 @@ use limiter_model::{
     AppError, AppEvent, AppSnapshot, BungieState, DriverState, GameState, ScreenRect, UiCommand,
 };
 
-use crate::overlay::{crosshair_viewport, overlay_viewport};
+use crate::overlay::{crosshair_viewport, overlay_viewport, Shared};
 use crate::pages::run::run_viewport;
 
 /// Implemented by the app. Methods are called on the UI thread and must not
@@ -27,6 +27,11 @@ pub trait Backend: Send + Sync + 'static {
     fn screens(&self) -> Vec<ScreenRect> {
         Vec::new()
     }
+    /// Takes the border, shadow and rounded corners from the window of the
+    /// calling thread that has this title. Whether it was found.
+    fn remove_frame(&self, _title: &str) -> bool {
+        true
+    }
     /// Date and time on the user's clock, such as `31 Dec 2026, 14:05`.
     fn date(&self, _time: SystemTime) -> Option<String> {
         None
@@ -41,6 +46,8 @@ type KeyState = (GameState, DriverState, bool, Vec<AppError>);
 #[derive(Clone)]
 pub struct Waker {
     ctx: egui::Context,
+    /// Weak, because the app that it belongs to holds the waker.
+    shared: Weak<Shared>,
     /// The visible page shows live data.
     pub(crate) live_page: Arc<AtomicBool>,
     last_key_state: Arc<Mutex<KeyState>>,
@@ -48,9 +55,10 @@ pub struct Waker {
 }
 
 impl Waker {
-    pub(crate) fn new(ctx: egui::Context) -> Self {
+    pub(crate) fn new(ctx: egui::Context, shared: Weak<Shared>) -> Self {
         Self {
             ctx,
+            shared,
             live_page: Arc::default(),
             last_key_state: Arc::default(),
             last_bungie: Arc::default(),
@@ -94,8 +102,15 @@ impl Waker {
         if new_runs {
             self.ctx.request_repaint_of(run_viewport());
         }
-        self.ctx.request_repaint_of(overlay_viewport());
-        if important {
+        // A full-screen window that shows nothing must not be painted again and
+        // again. Changed settings and edit mode wake these windows themselves.
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        if shared.overlay_needs_frame(snapshot) {
+            self.ctx.request_repaint_of(overlay_viewport());
+        }
+        if important && shared.crosshair_needs_frame(snapshot) {
             self.ctx.request_repaint_of(crosshair_viewport());
         }
     }

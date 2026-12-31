@@ -7,10 +7,9 @@ use std::time::Duration;
 use limiter_bungie::GUN_LOOKS;
 use limiter_core::{Command, Config, ModuleOption, NearSize, ProviderId, Switch};
 use limiter_macros::{
-    Damage75Config, DialogueConfig, DialogueTrigger, DripFlushConfig, EndOn, FirstInputConfig,
-    FoundSlots, GameKeys, GroundSkateConfig, GunIcon, Input, LoadConfig, LoadoutSlot, MenuTiming,
-    Pace, Point, ShotSyncConfig, SizeMatch, SmoothReleaseConfig, SwapOrder, SwapPorts, SwapProfile,
-    Wish, WishSpeed, WishWallConfig,
+    Damage75Config, DialogueConfig, DialogueTrigger, EndOn, FirstInputConfig, FoundSlots, GameKeys,
+    GroundSkateConfig, GunIcon, Input, LoadConfig, LoadoutSlot, MenuTiming, Pace, Point, SizeMatch,
+    SmoothReleaseConfig, SwapOrder, SwapPorts, SwapProfile, Wish, WishSpeed, WishWallConfig,
 };
 use limiter_model::{
     BindAction, Chord, DestinyKeys, FoundKey, GameKey, Gun, GunPicture, KeyTarget, OffSword, Port,
@@ -40,10 +39,6 @@ fn seconds(secs: f32) -> Duration {
     Duration::try_from_secs_f32(secs).unwrap_or_default()
 }
 
-fn minutes(mins: u32) -> Duration {
-    Duration::from_secs(60 * u64::from(mins))
-}
-
 /// 0 = off.
 fn optional(secs: f32) -> Option<Duration> {
     Some(seconds(secs)).filter(|time| !time.is_zero())
@@ -52,15 +47,6 @@ fn optional(secs: f32) -> Option<Duration> {
 /// 0 = not set.
 fn near(size: u32, tolerance: u32) -> Option<NearSize> {
     (size > 0).then_some(NearSize { size, tolerance })
-}
-
-/// 0 = any.
-fn size_match(size: u32, tolerance: u32) -> SizeMatch {
-    if size == 0 {
-        SizeMatch::Any
-    } else {
-        SizeMatch::Near { size, tolerance }
-    }
 }
 
 fn byte(value: u32) -> u8 {
@@ -89,18 +75,6 @@ pub fn engine(settings: &Settings) -> Vec<Command> {
             delay: seconds(m.p30k.slow_delay_secs),
         },
         Config::LoadHold { delay: LOAD_DELAY },
-        Config::Timed30k {
-            hold: seconds(m.p30k.timed_block_secs),
-        },
-        Config::Deploy30k {
-            first: seconds(m.p30k.deploy_first_secs),
-            release: seconds(m.p30k.deploy_release_secs),
-            second: seconds(m.p30k.deploy_second_secs),
-        },
-        Config::Super30k {
-            stall: seconds(m.super_30k.stall_secs),
-            auto_untick: optional(m.super_30k.auto_untick_secs),
-        },
         Config::Ron30k {
             trigger: near(m.ron_30k.trigger_size, m.ron_30k.tolerance),
         },
@@ -154,29 +128,6 @@ pub fn load(settings: &Settings) -> LoadConfig {
         auto_on_load: s.auto_every_load,
         let_keepalives_through: s.keepalives,
         ..LoadConfig::default()
-    }
-}
-
-pub fn shot_sync(settings: &Settings) -> ShotSyncConfig {
-    let s = &settings.modules.swap_triggers;
-    ShotSyncConfig {
-        hold_3074_ul: s.hold_3074_ul,
-        hold_27k_ul: s.hold_27k_ul,
-        ul_hold: millis(s.ul_hold_ms),
-        match_size: size_match(s.match_size, s.match_tolerance),
-        cooldown: millis(s.cooldown_ms),
-        max_hold: seconds(s.max_hold_secs),
-        max_active: minutes(s.time_limit_mins),
-        ..ShotSyncConfig::default()
-    }
-}
-
-pub fn drip_flush(settings: &Settings) -> DripFlushConfig {
-    let s = &settings.modules.swap_triggers;
-    DripFlushConfig {
-        flush_delay: millis(s.flush_delay_ms),
-        match_size: size_match(s.match_size, s.match_tolerance),
-        max_active: minutes(s.time_limit_mins),
     }
 }
 
@@ -316,6 +267,7 @@ pub fn damage_75(settings: &Settings, found: &Found) -> Damage75Config {
         inventory: inventory_key(settings),
         duality: looks(found, Gun::Duality),
         lorentz: looks(found, Gun::Lorentz),
+        untick_after: millis(settings.modules.p7500.damage_75_untick_ms),
     }
 }
 
@@ -451,22 +403,9 @@ pub fn swap(settings: &Settings, id: SwapProfileId) -> SwapProfile {
     }
 }
 
-/// QuickSwap to one loadout (zero-based).
-pub fn quick_swap(settings: &Settings, slot: u8) -> SwapProfile {
-    let slots = &settings.swaps.get(SwapProfileId::Numbered(0)).slots;
-    let captured = slots.get(usize::from(slot)).and_then(|slot| slot.point);
-    let open_delay = millis(settings.swaps.quick_swap.settle_ms);
-    let point = captured.map(map::point);
-    let mut profile = SwapProfile::quick_swap(slot.saturating_add(1), point, open_delay);
-    profile.found = found_slots(settings);
-    profile.menu.inventory_key = inventory_key(settings);
-    profile.menu.loadout_key = loadout_key(settings);
-    profile
-}
-
 #[cfg(test)]
 mod tests {
-    use limiter_macros::SLOT_COUNT;
+    use limiter_macros::{MAX_UNTICK_AFTER, MIN_UNTICK_AFTER, SLOT_COUNT};
 
     use limiter_model::{PixelPoint, Rgb};
 
@@ -484,6 +423,17 @@ mod tests {
         let settings = Settings::default();
         let mut found = Found::default();
         let none = damage_75(&settings, &found);
+        assert_eq!(none.untick_after, Damage75Config::default().untick_after);
+        let mut later = settings.clone();
+        later.modules.p7500.damage_75_untick_ms = 2100;
+        let time = damage_75(&later, &found).untick_after;
+        assert_eq!(time, Duration::from_millis(2100));
+        // The app has the same limits as the macro.
+        for (chosen, limit) in [(0, MIN_UNTICK_AFTER), (u32::MAX, MAX_UNTICK_AFTER)] {
+            later.modules.p7500.damage_75_untick_ms = chosen;
+            later.sanitize();
+            assert_eq!(damage_75(&later, &found).untick_after, limit);
+        }
         assert!(none.duality.is_empty() && none.lorentz.is_empty());
         found.icons = (0..GUN_LOOKS.len()).map(picture).collect();
         let same = |looks: Vec<GunIcon>, expected: &[usize]| {
@@ -521,7 +471,6 @@ mod tests {
         settings.modules.dialogue_skip.packet_size = 0;
         settings.swaps.profiles[0].ending_loadout = 0;
         assert_eq!(dialogue(&settings).load_packet, None);
-        assert_eq!(shot_sync(&settings).match_size, SizeMatch::Any);
         let numbered = SwapProfileId::Numbered(0);
         assert_eq!(swap(&settings, numbered).ending_loadout, None);
     }
@@ -555,18 +504,12 @@ mod tests {
             let expected = (0..SLOT_COUNT).map(|index| captured.filter(|_| index == 1));
             assert!(points.eq(expected));
         }
-        for (slot, point) in [(1, captured), (13, None)] {
-            let quick = quick_swap(&settings, slot);
-            assert_eq!(quick.slots[usize::from(slot)].point, point);
-            assert_eq!(quick.found.as_ref(), Some(&found));
-        }
         settings.swaps.found_slots = None;
         assert_eq!(swap(&settings, SwapProfileId::Skip).found, None);
-        assert_eq!(quick_swap(&settings, 0).found, None);
     }
 
     #[test]
-    fn the_pace_is_the_chosen_one_but_quick_swap_keeps_its_own() {
+    fn the_pace_is_the_chosen_one() {
         for (chosen, pace) in [
             (SwapPace::Sent, Pace::Sent),
             (SwapPace::Applied, Pace::Applied),
@@ -577,8 +520,6 @@ mod tests {
             settings.swaps.profiles[0].pace = chosen;
             assert_eq!(swap(&settings, id).pace, pace);
             assert_eq!(swap(&settings, SwapProfileId::Skip).pace, Pace::Sent);
-            let quick = quick_swap(&settings, 0);
-            assert_eq!(quick.pace, Pace::Fixed);
         }
     }
 

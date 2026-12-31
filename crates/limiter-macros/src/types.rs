@@ -214,8 +214,6 @@ fn steps(half: i32, step: i32) -> impl Iterator<Item = i32> {
 /// Matches a packet by size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SizeMatch {
-    /// Every packet.
-    Any,
     /// Packets within `tolerance` bytes of `size`.
     Near {
         /// Target size in bytes.
@@ -228,10 +226,8 @@ pub enum SizeMatch {
 impl SizeMatch {
     /// Whether a packet of this size matches.
     pub fn matches(self, packet: u32) -> bool {
-        match self {
-            SizeMatch::Any => true,
-            SizeMatch::Near { size, tolerance } => packet.abs_diff(size) <= tolerance,
-        }
+        let SizeMatch::Near { size, tolerance } = self;
+        packet.abs_diff(size) <= tolerance
     }
 }
 
@@ -335,8 +331,6 @@ pub enum Event {
     Focus(bool),
     /// A loading screen started.
     LoadingStarted,
-    /// A loading screen ended.
-    LoadingEnded,
     /// A module was switched by someone other than this macro.
     Module {
         /// The module.
@@ -344,13 +338,6 @@ pub enum Event {
         /// Its new state.
         on: bool,
     },
-}
-
-/// Sounds the app can play.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Sound {
-    /// The configured tick sound.
-    Tick,
 }
 
 /// Something the app must do.
@@ -420,26 +407,10 @@ pub enum Action {
         /// New state.
         on: bool,
     },
-    /// Send every delayed or held packet for a port now, leaving modules as they are.
-    FlushPort {
-        /// Traffic group.
-        port: Port,
-        /// Direction.
-        direction: Direction,
-    },
-    /// Send only the oldest held packet for a port. No current macro uses this.
-    SendHeldPacket {
-        /// Traffic group.
-        port: Port,
-        /// Direction.
-        direction: Direction,
-    },
     /// Suspend the game process.
     SuspendGame,
     /// Resume the game process.
     ResumeGame,
-    /// Play a sound. No current macro uses this.
-    PlaySound(Sound),
     /// Show status text.
     Status(String),
 }

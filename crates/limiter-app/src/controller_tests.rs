@@ -539,12 +539,9 @@ fn every_switch_module_reaches_its_switch() {
         (ModuleId::Block30k, Instance),
         (ModuleId::RateLimit30k, RateLimit),
         (ModuleId::Slow30k, Slow30k),
-        (ModuleId::Super30k, Super30k),
         (ModuleId::Ron30k, Ron30k),
         (ModuleId::AutoJoin, AutoJoin),
-        (ModuleId::Timed30k, Timed30k),
         (ModuleId::Infinite30k, Infinite30k),
-        (ModuleId::FourthDeploy, Deploy30k),
     ];
     let mut test = Test::new(Settings::default());
     for (module, switch) in expected {
@@ -557,7 +554,7 @@ fn every_switch_module_reaches_its_switch() {
     }
     // The rest is covered by the next two tests and those for the macros that
     // press keys.
-    assert_eq!(expected.len() + 3 + 9, ModuleId::ALL.len());
+    assert_eq!(expected.len() + 3 + 6, ModuleId::ALL.len());
 }
 
 #[test]
@@ -592,36 +589,12 @@ fn every_macro_module_runs_its_macro() {
     test.wait(Duration::from_secs(3));
     assert_eq!(test.commands(), [Command::Set(Switch::LoadHold, false)]);
 
-    test.fire(bind(ModuleId::DripFlush));
-    let slow = |on| Command::Set(Switch::PveSlowOutbound, on);
-    assert_eq!(test.commands(), [slow(true)]);
-    test.fire(bind(ModuleId::DripFlush));
-    assert_eq!(test.commands(), [slow(false)]);
-
-    for (module, id) in [
-        (ModuleId::ShotSync, MacroId::ShotSync),
-        (ModuleId::DialogueSkip, MacroId::Dialogue),
-    ] {
-        test.fire(bind(module));
-        assert!(test.controller.macros.running(id));
-        assert!(test.snapshot().module(module).is_active());
-        test.fire(bind(module));
-        assert!(!test.controller.macros.running(id));
-    }
-
-    test.fire(bind(ModuleId::Block7500));
-    test.commands();
-    test.fire(bind(ModuleId::ReleaseShot7500));
-    test.wait(Duration::from_secs(1));
-    assert_eq!(
-        test.commands(),
-        [
-            Command::Set(Switch::PveOutbound, true),
-            Command::Set(Switch::Api, false),
-            Command::Set(Switch::PveOutbound, false),
-        ]
-    );
-    assert!(!test.controller.is_on(ModuleId::Block7500));
+    let module = ModuleId::DialogueSkip;
+    test.fire(bind(module));
+    assert!(test.controller.macros.running(MacroId::Dialogue));
+    assert!(test.snapshot().module(module).is_active());
+    test.fire(bind(module));
+    assert!(!test.controller.macros.running(MacroId::Dialogue));
 
     let module = ModuleId::GamePause;
     test.fire(bind(module));
@@ -684,34 +657,6 @@ fn changed_settings_apply_at_once() {
     test.fire(bind(ModuleId::LoadManipulation));
     let ends_at = test.snapshot().module(ModuleId::LoadManipulation).ends_at;
     assert_eq!(ends_at, Some(test.now + Duration::from_secs(1)));
-}
-
-#[test]
-fn an_armed_macro_is_armed_again_with_new_settings() {
-    let mut test = Test::new(Settings::default());
-    test.set(ModuleId::DripFlush, true);
-    test.commands();
-    let mut settings = Settings::default();
-    settings.modules.swap_triggers.flush_delay_ms = 100;
-    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
-    assert!(test.controller.is_on(ModuleId::DripFlush));
-    assert!(!test.controller.macros_stale);
-    let slow = |on| Command::Set(Switch::PveSlowOutbound, on);
-    assert_eq!(test.commands(), [slow(false), slow(true)]);
-
-    let swap = EngineEvent::Packet {
-        remote: ([1, 2, 3, 4], 7500).into(),
-        inbound: false,
-        length: 300,
-        outcome: PacketOutcome::Passed,
-    };
-    test.engine(ProviderId::Tcp7500, swap);
-    test.wait(Duration::from_millis(100));
-    let flush = Command::Flush {
-        provider: ProviderId::Xbox3074,
-        inbound: Some(false),
-    };
-    assert_eq!(test.commands(), [flush]);
 }
 
 #[test]
@@ -1058,7 +1003,7 @@ fn traffic_is_counted_but_not_logged() {
 #[test]
 fn the_instance_display_follows_the_30k_connection() {
     let mut settings = Settings::default();
-    settings.general.run_timer = true;
+    settings.overlay.run_timer.enabled = true;
     let mut test = Test::new(settings);
     let id = ProviderId::Tcp30k;
     let greet = |test: &mut Test, n: u8| {
@@ -1088,10 +1033,7 @@ fn the_instance_display_follows_the_30k_connection() {
     assert_eq!(snapshot.instance.since, Some(next));
     assert_eq!(snapshot.run_timer.running_since, Some(next));
     test.wait(Duration::from_secs(7));
-    test.ui(UiCommand::Timer {
-        timer: TimerId::Run,
-        action: TimerAction::Finish,
-    });
+    test.ui(UiCommand::FinishRun);
     assert_eq!(test.snapshot().run_best, Some(Duration::from_secs(7)));
 
     // Silence ends it, and so does closing the game.
@@ -1208,7 +1150,7 @@ fn a_new_instance_starts_what_runs_by_itself() {
     let mut settings = swap_settings();
     settings.modules.load_manipulation.auto_every_load = true;
     settings.modules.dialogue_skip.enabled = true;
-    settings.general.run_timer = true;
+    settings.overlay.run_timer.enabled = true;
     settings.swaps.skip = settings.swaps.profiles[0].clone();
     let mut test = Test::new(settings);
     let remote = ([1, 2, 3, 4], 30_000).into();
@@ -1227,10 +1169,7 @@ fn a_new_instance_starts_what_runs_by_itself() {
     let inventory = format!("press {:?}", Input::Key(0x70));
     assert!(test.calls().contains(&inventory));
 
-    test.ui(UiCommand::Timer {
-        timer: TimerId::Run,
-        action: TimerAction::Finish,
-    });
+    test.ui(UiCommand::FinishRun);
     assert!(test.calls().contains(&"save bests 1".to_owned()));
     let best = test.snapshot().run_best.unwrap();
     assert!(best >= Duration::from_secs(4));
@@ -1239,30 +1178,70 @@ fn a_new_instance_starts_what_runs_by_itself() {
 }
 
 #[test]
-fn quick_swap_asks_for_the_inventory_and_needs_no_points() {
+fn timers_and_their_binds_work_while_the_overlay_is_hidden() {
+    let arm = KeyTarget::Bind(BindAction::ArmTimer);
+    let pause = KeyTarget::Bind(BindAction::PauseTimer);
+    let registered = |test: &Test, target: KeyTarget| {
+        let world = test.world.get();
+        world.bindings.iter().any(|b| b.id == target.id())
+    };
     let mut settings = Settings::default();
-    for slot in [2, 12] {
-        settings.swaps.quick_swap.slots[slot].enabled = true;
-        settings.swaps.quick_swap.slots[slot].bind = Chord::new([format!("F{slot}")]);
-    }
-    let mut test = Test::new(settings);
-    assert_eq!(test.world.get().bindings.len(), 2);
-    for slot in [2u8, 12] {
-        test.world.get().samples.clear();
-        test.fire(KeyTarget::QuickSwap(slot));
-        test.wait(Duration::from_millis(100));
-        let request = test.world.get().samples[0];
-        assert_eq!(request.area, SampleArea::Inventory);
-        assert_eq!(request.owner, MacroId::Swap);
-        assert_eq!(test.snapshot().swap, None, "not a profile");
-        let name = format!("QuickSwap {}", slot + 1);
-        assert_eq!(test.snapshot().macros[0].name, name);
-        test.calls();
-        test.wait(Duration::from_secs(5));
-        let calls = test.calls();
-        assert!(first_move_is_to(&calls, WINDOW, slot.into()), "{calls:?}");
-        assert!(!test.controller.macros.running(MacroId::Swap));
-    }
+    settings.set_chord(arm, Chord::new(["F5"]));
+    settings.set_chord(pause, Chord::new(["F6"]));
+    let mut test = Test::new(settings.clone());
+    let greet = |test: &mut Test| {
+        let remote = ([1, 2, 3, 4], 30_000).into();
+        test.engine(ProviderId::Tcp30k, EngineEvent::NewInstance { remote });
+    };
+    greet(&mut test);
+    assert_eq!(test.snapshot().run_timer.running_since, None);
+
+    settings.overlay.run_timer.enabled = true;
+    settings.overlay.first_input_timer.enabled = true;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings.clone())));
+    assert!(registered(&test, arm) && registered(&test, pause));
+    test.ui(UiCommand::RestartRun);
+    let start = test.now;
+    test.fire(arm);
+    assert!(test.snapshot().first_input_timer.armed);
+
+    // Hidden with the eye button.
+    settings.overlay.visible = false;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings.clone())));
+    assert!(registered(&test, arm) && registered(&test, pause));
+    let event = HotkeyEvent::Input {
+        key: Key::from_vk(0x57),
+        down: true,
+        cursor: (30, 40),
+    };
+    test.controller.hotkey(event, test.now);
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.run_timer.running_since, Some(start));
+    assert_eq!(snapshot.first_input_timer.running_since, Some(start));
+
+    // Hidden because Destiny is not in front.
+    test.focus(false);
+    test.focus(true);
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.run_timer.running_since, Some(start));
+    assert_eq!(snapshot.first_input_timer.running_since, Some(start));
+    test.fire(pause);
+    let paused = test.snapshot().first_input_timer;
+    assert_eq!(paused.running_since, None);
+    assert_eq!(paused.accumulated, test.now - start);
+    test.ui(UiCommand::FinishRun);
+    assert_eq!(test.snapshot().run_best, Some(test.now - start));
+
+    // Their own switches do turn them off.
+    test.fire(pause);
+    test.ui(UiCommand::RestartRun);
+    settings.overlay.run_timer.enabled = false;
+    settings.overlay.first_input_timer.enabled = false;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.run_timer.running_since, None);
+    assert_eq!(snapshot.first_input_timer.running_since, None);
+    assert!(!registered(&test, arm) && !registered(&test, pause));
 }
 
 #[test]
@@ -1525,8 +1504,8 @@ fn every_refused_start_tells_the_user() {
 }
 
 /// Puts the controller in a busy state: the game is frozen by the pauser, a
-/// swap holds input in the middle of its run or a Release Shot is running, and
-/// several blocks are on. Returns the switches that were on.
+/// swap holds input in the middle of its run or only Load Manipulation is
+/// running, and several blocks are on. Returns the switches that were on.
 fn busy(test: &mut Test, with: MacroId) -> Vec<Switch> {
     if with == MacroId::Swap {
         test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
@@ -1541,14 +1520,15 @@ fn busy(test: &mut Test, with: MacroId) -> Vec<Switch> {
         ModuleId::Block30k,
         ModuleId::Block7500,
         ModuleId::LoadManipulation,
-        ModuleId::DripFlush,
+        ModuleId::SlowUl3074,
     ] {
         test.set(module, true);
     }
-    test.set(ModuleId::GamePause, true);
-    if with == MacroId::ReleaseShot {
-        test.fire(bind(ModuleId::ReleaseShot7500));
+    if with != MacroId::Swap {
+        // The swap holds it itself.
+        test.set(ModuleId::Ul3074, true);
     }
+    test.set(ModuleId::GamePause, true);
 
     assert!(test.controller.macros.running(with));
     assert!(test.controller.is_on(ModuleId::GamePause));
@@ -1610,8 +1590,8 @@ fn assert_put_back(test: &Test, on: &[Switch], extra_off: &[Switch]) {
 }
 
 #[test]
-fn shutdown_with_pauser_swap_release_shot_and_blocks_on_puts_everything_back() {
-    for with in [MacroId::Swap, MacroId::ReleaseShot] {
+fn shutdown_with_pauser_swap_and_blocks_on_puts_everything_back() {
+    for with in [MacroId::Swap, MacroId::Load] {
         let mut test = Test::new(swap_settings());
         let on = busy(&mut test, with);
         test.forget();
@@ -1628,13 +1608,13 @@ fn shutdown_with_pauser_swap_release_shot_and_blocks_on_puts_everything_back() {
             );
         }
         assert!(!test.controller.is_on(ModuleId::GamePause));
-        assert!(!test.controller.is_on(ModuleId::ReleaseShot7500));
+        assert!(!test.controller.is_on(ModuleId::LoadManipulation));
     }
 }
 
 #[test]
 fn quitting_and_a_panic_during_shutdown_while_busy_puts_everything_back() {
-    for with in [MacroId::Swap, MacroId::ReleaseShot] {
+    for with in [MacroId::Swap, MacroId::Load] {
         for panic in [None, Some("stop scripts"), Some("resume"), Some("save")] {
             let mut test = Test::new(swap_settings());
             let on = busy(&mut test, with);
@@ -1688,7 +1668,7 @@ fn quitting_and_a_panic_during_shutdown_while_busy_puts_everything_back() {
 
 #[test]
 fn a_panic_while_busy_still_puts_everything_back() {
-    for with in [MacroId::Swap, MacroId::ReleaseShot] {
+    for with in [MacroId::Swap, MacroId::Load] {
         let mut test = Test::new(swap_settings());
         let on = busy(&mut test, with);
         test.world.get().panic.push("play sound");
@@ -1826,7 +1806,7 @@ fn a_second_swap_is_refused_with_a_message() {
     let swap = |number| KeyTarget::Swap(SwapProfileId::Numbered(number));
     let mut test = ready();
     test.fire(swap(0));
-    for other in [swap(1), KeyTarget::QuickSwap(0)] {
+    for other in [swap(1), KeyTarget::Swap(SwapProfileId::Skip)] {
         let before = test.snapshot().notifications.len();
         test.fire(other);
         assert_eq!(test.snapshot().notifications.len(), before + 1);
@@ -2298,10 +2278,12 @@ fn a_swap_that_sees_no_page_clicks_nothing_and_lets_go() {
     let mut settings = ready_settings();
     settings.swaps.profiles[0].port_3074 = true;
     settings.swaps.found_slots = Some(old_slots());
-    settings.swaps.quick_swap.slots[3].enabled = true;
+    settings.swaps.profiles[1] = settings.swaps.profiles[0].clone();
+    settings.swaps.profiles[1].port_3074 = false;
+    let without_ports = KeyTarget::Swap(SwapProfileId::Numbered(1));
     let profile = KeyTarget::Swap(SwapProfileId::Numbered(0));
     for (name, trouble) in troubles {
-        for target in [profile, KeyTarget::QuickSwap(3)] {
+        for target in [profile, without_ports] {
             let what = format!("{name}, {target:?}");
             let mut test = Test::with(settings.clone(), true, |fake| {
                 prepare(fake);
@@ -2493,54 +2475,24 @@ fn a_crash_while_a_new_macro_sends_input_puts_everything_back() {
 }
 
 #[test]
-fn a_crash_during_a_smooth_release_or_release_shot_frees_the_uploads() {
-    for shot in [false, true] {
-        let mut settings = Settings::default();
-        settings.modules.p7500.smooth_release = true;
-        let mut test = Test::new(settings);
-        test.world.get().user_holds.push("MouseRight".into());
-        test.set(ModuleId::Block7500, true);
-        if shot {
-            test.fire(bind(ModuleId::ReleaseShot7500));
-        } else {
-            test.set(ModuleId::Block7500, false);
-        }
-        assert!(test.controller.is_on(ModuleId::Ul3074));
-        let world = test.world.clone();
-        world.get().panic.push("play sound");
-        let (sender, messages) = crossbeam_channel::unbounded();
-        let (module, on) = (ModuleId::Dl27k, true);
-        let command = UiCommand::SetModule { module, on };
-        sender.send(Message::Ui(command)).unwrap();
-        assert!(!run(test.controller, &messages, never()));
-        let state = world.get();
-        assert!(state.held.is_empty());
-        assert_eq!(left_on(Vec::new(), &state.commands), [], "shot: {shot}");
-    }
-}
-
-#[test]
-fn a_release_shot_and_the_other_input_macros_exclude_each_other() {
-    let shot = bind(ModuleId::ReleaseShot7500);
-    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
-    let others = ALONE.map(|(id, module, _)| (id, bind(module)));
-    for (id, target) in others.into_iter().chain([(MacroId::Swap, swap)]) {
-        let mut test = ready();
-        test.set(ModuleId::Block7500, true);
-        test.fire(target);
-        assert!(test.running(id), "{id:?}");
-        test.fire(shot);
-        assert!(!test.running(MacroId::ReleaseShot), "during {id:?}");
-        let note = test.last_note();
-        assert!(note.starts_with("7500 Release Shot not started"), "{note}");
-
-        let mut test = ready();
-        test.set(ModuleId::Block7500, true);
-        test.fire(shot);
-        assert!(test.running(MacroId::ReleaseShot));
-        test.fire(target);
-        assert!(!test.running(id), "{id:?} during a release shot");
-    }
+fn a_crash_during_a_smooth_release_frees_the_uploads() {
+    let mut settings = Settings::default();
+    settings.modules.p7500.smooth_release = true;
+    let mut test = Test::new(settings);
+    test.world.get().user_holds.push("MouseRight".into());
+    test.set(ModuleId::Block7500, true);
+    test.set(ModuleId::Block7500, false);
+    assert!(test.controller.is_on(ModuleId::Ul3074));
+    let world = test.world.clone();
+    world.get().panic.push("play sound");
+    let (sender, messages) = crossbeam_channel::unbounded();
+    let (module, on) = (ModuleId::Dl27k, true);
+    let command = UiCommand::SetModule { module, on };
+    sender.send(Message::Ui(command)).unwrap();
+    assert!(!run(test.controller, &messages, never()));
+    let state = world.get();
+    assert!(state.held.is_empty());
+    assert_eq!(left_on(Vec::new(), &state.commands), []);
 }
 
 #[test]
@@ -2673,11 +2625,6 @@ fn macros_never_untick_7500_through_the_smooth_release() {
         panic!("7500 stayed on");
     };
     let mut test = start();
-    test.set(ModuleId::Block7500, true);
-    test.fire(bind(ModuleId::ReleaseShot7500));
-    watch(&mut test);
-
-    let mut test = start();
     damage_75_holds(&mut test);
     // The helper lets go of everything, and 7500 is only ticked now.
     test.world.get().user_holds = vec!["MouseRight".into()];
@@ -2685,12 +2632,6 @@ fn macros_never_untick_7500_through_the_smooth_release() {
     // It was the shot that let go, not an early end.
     assert!(test.running(MacroId::Damage75));
     assert!(test.controller.is_on(ModuleId::Ul3074));
-
-    let mut test = start();
-    test.fire(bind(ModuleId::ShotSync));
-    let swap = packet(false, 300, PacketOutcome::Passed);
-    test.engine(ProviderId::Tcp7500, swap);
-    watch(&mut test);
 }
 
 /// 75 Damage unticks what the user has ticked, at the start and once it knows the gun
@@ -2807,11 +2748,11 @@ fn every_way_of_unticking_7500_can_release_it_smoothly() {
 }
 
 #[test]
-fn a_smooth_release_ends_on_shutdown_and_before_a_release_shot() {
-    let mut settings = Settings::default();
+fn a_smooth_release_ends_on_shutdown_and_before_75_damage() {
+    let mut settings = ready_settings();
     settings.modules.p7500.smooth_release = true;
     for shutdown in [true, false] {
-        let mut test = Test::new(settings.clone());
+        let mut test = Test::with(settings.clone(), true, prepare);
         test.world.get().user_holds.push("MouseRight".into());
         test.set(ModuleId::Block7500, true);
         test.set(ModuleId::Block7500, false);
@@ -2820,7 +2761,8 @@ fn a_smooth_release_ends_on_shutdown_and_before_a_release_shot() {
         if shutdown {
             test.controller.shutdown(test.now);
         } else {
-            test.fire(bind(ModuleId::ReleaseShot7500));
+            test.fire(bind(ModuleId::Damage75));
+            assert!(test.running(MacroId::Damage75));
         }
         assert!(!test.running(MacroId::SmoothRelease));
         let free = Command::Set(Switch::PveOutbound, false);
@@ -2832,6 +2774,8 @@ fn a_smooth_release_ends_on_shutdown_and_before_a_release_shot() {
 fn a_swap_keeps_its_upload_hold_after_a_smooth_release() {
     let mut settings = swap_settings();
     settings.modules.p7500.smooth_release = true;
+    settings.swaps.profiles[1] = settings.swaps.profiles[0].clone();
+    settings.swaps.profiles[1].port_3074 = false;
     let released = || {
         let mut test = Test::new(settings.clone());
         test.world.get().user_holds.push("MouseRight".into());
@@ -2851,7 +2795,7 @@ fn a_swap_keeps_its_upload_hold_after_a_smooth_release() {
 
     // A swap that holds nothing leaves the release alone.
     let mut test = released();
-    test.fire(KeyTarget::QuickSwap(0));
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(1)));
     assert!(test.running(MacroId::Swap));
     test.wait(Duration::from_millis(749));
     assert!(test.controller.is_on(ModuleId::Ul3074));
@@ -3331,11 +3275,8 @@ fn a_crash_during_a_search_puts_everything_back() {
 #[test]
 fn a_search_and_the_other_input_macros_exclude_each_other() {
     let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
-    let shot = bind(ModuleId::ReleaseShot7500);
     let others = ALONE.map(|(id, module, _)| (id, bind(module)));
-    let others = others
-        .into_iter()
-        .chain([(MacroId::Swap, swap), (MacroId::ReleaseShot, shot)]);
+    let others = others.into_iter().chain([(MacroId::Swap, swap)]);
     for (id, target) in others {
         let mut test = before_search();
         test.set(ModuleId::Block7500, true);
@@ -3574,15 +3515,12 @@ fn a_search_with_blocks_on_shuts_down_cleanly_even_with_panics() {
 }
 
 #[test]
-fn every_profile_and_quick_swap_find_the_loadouts() {
+fn every_profile_finds_the_loadouts() {
     let mut settings = ready_settings();
     // The second profile uses loadout 15 only, which had no default point.
     settings.swaps.profiles[1] = settings.swaps.profiles[0].clone();
     settings.swaps.profiles[1].slots[1].enabled = false;
     settings.swaps.profiles[1].slots[14].enabled = true;
-    // QuickSwap to loadout 18.
-    settings.swaps.quick_swap.slots[17].enabled = true;
-    settings.swaps.quick_swap.slots[17].bind = Chord::new(["F5"]);
     let mut test = Test::with(settings, true, prepare);
 
     let swap = KeyTarget::Swap(SwapProfileId::Numbered(1));
@@ -3594,15 +3532,6 @@ fn every_profile_and_quick_swap_find_the_loadouts() {
     assert!(!test.running(MacroId::Swap));
     test.wait(Duration::from_secs(1));
     assert!(test.world.get().held.is_empty());
-    test.world.get().inventory = Inventory::default();
-    test.calls();
-
-    test.fire(KeyTarget::QuickSwap(17));
-    test.wait(Duration::from_secs(5));
-    let calls = test.calls();
-    assert!(first_move_is_to(&calls, WINDOW, 17), "{calls:?}");
-    assert!(!test.running(MacroId::Swap));
-    assert!(test.world.get().held.is_empty());
 }
 
 #[test]
@@ -3610,10 +3539,8 @@ fn slots_found_by_every_kind_of_swap_are_saved_and_looked_at_first() {
     let mut settings = ready_settings();
     settings.swaps.skip.duration_ms = 1000;
     settings.swaps.profiles[0].duration_ms = 1000;
-    settings.swaps.quick_swap.slots[1].enabled = true;
     let targets = [
         (MacroId::Swap, KeyTarget::Swap(SwapProfileId::Numbered(0))),
-        (MacroId::Swap, KeyTarget::QuickSwap(1)),
         (MacroId::Dialogue, bind(ModuleId::DialogueSkip)),
     ];
     for (id, target) in targets {

@@ -36,7 +36,6 @@ pub enum Page {
     Crosshair,
     General,
     Log,
-    /// Opened from General and the title bar.
     Scripts,
     /// Opened from the title bar.
     Help,
@@ -56,13 +55,14 @@ impl Page {
         Self::Help,
     ];
 
-    pub(crate) const SIDEBAR: [(Self, Icon); 8] = [
+    pub(crate) const SIDEBAR: [(Self, Icon); 9] = [
         (Self::Home, Icon::Home),
         (Self::Modules, Icon::Switch),
         (Self::Swaps, Icon::Swap),
         (Self::Keybinds, Icon::Keyboard),
         (Self::Overlay, Icon::Sliders),
         (Self::Crosshair, Icon::Crosshair),
+        (Self::Scripts, Icon::Play),
         (Self::General, Icon::Gear),
         (Self::Log, Icon::Chart),
     ];
@@ -80,11 +80,6 @@ impl Page {
             Self::Scripts => "Scripts",
             Self::Help => "Help",
         }
-    }
-
-    /// The sidebar page this one belongs to.
-    pub(crate) fn parent(self) -> Option<Self> {
-        (self == Self::Scripts).then_some(Self::General)
     }
 
     pub(crate) fn shows_live_data(self) -> bool {
@@ -137,7 +132,8 @@ pub struct Cx<'a> {
     pub accent: Accent,
     pub commands: &'a mut Vec<UiCommand>,
     pub shared: &'a Shared,
-    /// Top left of the window.
+    /// Where the pages are placed from: the top left of the window while the
+    /// sidebar is collapsed.
     pub origin: Pos2,
 }
 
@@ -146,7 +142,7 @@ impl Cx<'_> {
         self.commands.push(command);
     }
 
-    /// Rect in window coordinates.
+    /// Rect in page coordinates.
     pub fn at(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(self.origin + vec2(x, y), vec2(w, h))
     }

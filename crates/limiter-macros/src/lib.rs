@@ -14,9 +14,9 @@
 //!
 //! ## Loadouts
 //!
-//! A swap, QuickSwap and Dialogue Skip now look for the loadout slots after the
-//! loadout key, and click only once they were seen, at the middle of the slots
-//! that were seen. Nobody has to capture points or search first.
+//! A swap and Dialogue Skip now look for the loadout slots after the loadout key,
+//! and click only once they were seen, at the middle of the slots that were seen.
+//! Nobody has to capture points or search first.
 //!
 //! 1. These macros now send [`Action::RequestImage`] with [`ImageArea::Loadouts`]
 //!    and [`Action::SearchSlots`], and wait for [`Event::Image`] (or
@@ -33,13 +33,12 @@
 //!    `None`: no longer those from [`slot_points`], and no defaults. They are only
 //!    used if the slots cannot be told apart, but the page is open around those
 //!    points. A slot without a point is no longer an error.
-//! 5. [`SwapProfile::quick_swap`] takes a [`Point`], an `Option<Point>` or `None`.
-//! 6. [`SlotFinder`] no longer moves the mouse and needs no
+//! 5. [`SlotFinder`] no longer moves the mouse and needs no
 //!    [`Event::MouseMoved`]. It is a test of the same search.
 //!    The mark that the page is open is gone from [`FoundSlots`] and [`MenuTiming`].
 //!    [`MenuTiming::loadout_presses`] and [`MenuTiming::loadout_key_gap`] are only
 //!    for Quick Open.
-//! 7. If the page does not open, the swap ends with [`EndReason::TimedOut`], and
+//! 6. If the page does not open, the swap ends with [`EndReason::TimedOut`], and
 //!    its status text says which step failed and what was seen.
 //!
 //! [`ImageArea::Loadouts`] is now larger: from the left edge of the window to 1000
@@ -60,6 +59,9 @@
 //! [`Damage75`] reacts to the left mouse button that the user holds, so send it
 //! [`Event::Input`] while it runs. Without that it works, but does not wait for the
 //! button, and a click that is lost costs a try.
+//!
+//! [`Damage75Config::untick_after`] sets when 7500 unticks, from [`MIN_UNTICK_AFTER`]
+//! to [`MAX_UNTICK_AFTER`] after the inventory key that closes the inventory came up.
 //!
 //! The matcher looks at shapes now and leaves out what the game draws over an icon,
 //! so the official 96x96 icons work. Once a look has matched, only that one is
@@ -105,11 +107,21 @@
 //! Clicks on different slots are at least 55 ms apart, whatever the click delay: the
 //! pointer stays for 20 ms after a click and rests on the next slot for 35 ms.
 //!
-//! A click without a send after 180 ms was missed. After 3 in a row, clicks stay
+//! With [`EndOn::Swaps`], a swap that was counted at the watch point is as good as a
+//! send: the next click comes, and nothing was missed.
+//!
+//! A click without either after 180 ms was missed. After 3 in a row, clicks stay
 //! at least 130 ms apart for the rest of the run. The ending loadout is clicked
 //! every 60 ms until it is sent, for up to 400 ms, and then has 500 ms to be
 //! acknowledged. The ports are released after that, or after giving up; `ending`
-//! and the last status text say which. It then ends with [`EndReason::TimedOut`].
+//! and the last status text say which. An ending whose send was not recognised is no
+//! error. One that the server did not acknowledge ends with [`EndReason::TimedOut`], and
+//! so does a run in which the watch point was looked at and neither it nor 30K showed a
+//! swap. Without the watch point, a run without a recognised send is no error: its text
+//! says that it could not tell.
+//!
+//! The last text also says how many bytes went out on 30K per click: the smallest, the
+//! middle and the largest number.
 //!
 //! With the pace of 30K, `advanced_delay` and `equip_confirm` do nothing, and
 //! `ending_clicks` only matters if it is 0. [`EndOn::Sent`] now counts sends on
@@ -170,12 +182,11 @@
 //!
 //! However a macro ends (finished, cancelled, timed out or game focus lost), it
 //! resumes the game, releases held inputs and restores the modules it changed,
-//! and only those. [`ReleaseShot`], [`SmoothRelease`] and [`Damage75`] are meant
-//! to leave 7500 unticked. [`Damage75`] may still hold the inventory key for 30 ms
-//! after its end, to close the inventory, so go on polling it. The one
-//! exception to the focus rule is the game pauser in
-//! [`Throttle`]: it freezes the game until the user turns it off, so the app must
-//! cancel it on shutdown.
+//! and only those. [`SmoothRelease`] and [`Damage75`] are meant to leave 7500
+//! unticked. [`Damage75`] may still hold the inventory key for 30 ms after its end,
+//! to close the inventory, so go on polling it. The one exception to the focus rule
+//! is the game pauser in [`Throttle`]: it freezes the game until the user turns it
+//! off, so the app must cancel it on shutdown.
 //!
 //! # Round 3 interface
 //!
@@ -224,10 +235,9 @@
 //! time limit) stay as they are.
 //!
 //! An [`Action::SetModule`] from a macro never goes through it. So
-//! [`ReleaseShot`], [`ShotSync`] and [`Damage75`], which bring their own 3074
-//! upload hold, cannot trigger it a second time. Cancel a running
-//! [`SmoothRelease`] before starting [`ReleaseShot`] or [`Damage75`], so that its
-//! end does not fall into their hold.
+//! [`Damage75`], which brings its own 3074 upload hold, cannot trigger it a second
+//! time. Cancel a running [`SmoothRelease`] before starting [`Damage75`], so that its
+//! end does not fall into that hold.
 //!
 //! ## Only the app can check
 //!
@@ -245,14 +255,11 @@
 //!   window for 15 s, then lets three outgoing packets through with an open one,
 //!   then closes it for 14 s, and so on. Nothing is held and there is nothing to
 //!   set, so the hold and release settings can go.
-//! - limiter-core: defaults are now 13 s for `Config::Timed30k`, and 11 s, 3 s and
-//!   7 s for `Config::Deploy30k`. Settings that the app sends still win.
 
 mod capture;
 mod core;
 mod damage75;
 mod dialogue;
-mod drip_flush;
 mod finder;
 mod grid;
 mod ground_skate;
@@ -261,10 +268,8 @@ mod image;
 mod keys;
 mod load;
 mod opening;
-mod release_shot;
 mod script;
 mod sends;
-mod shot_sync;
 mod slots;
 mod smooth_release;
 mod swaps;
@@ -275,9 +280,8 @@ mod wish_wall;
 mod wishes;
 
 pub use capture::{Capture, CaptureConfig, CaptureRequest, CaptureTarget};
-pub use damage75::{Damage75, Damage75Config};
+pub use damage75::{Damage75, Damage75Config, MAX_UNTICK_AFTER, MIN_UNTICK_AFTER};
 pub use dialogue::{DialogueConfig, DialogueSkip, DialogueTrigger};
-pub use drip_flush::{DripFlush, DripFlushConfig};
 pub use finder::{slot_points, FoundSlots, SlotFinder};
 pub use grid::{SlotSearch, SlotsSeen};
 pub use ground_skate::{GroundSkate, GroundSkateConfig};
@@ -285,8 +289,6 @@ pub use guns::{GunIcon, GunSearch, GunSeen, GunsSeen, IconError};
 pub use image::{Area, ImageArea, ScreenImage};
 pub use keys::GameKeys;
 pub use load::{LoadConfig, LoadManipulation, LoadMethod};
-pub use release_shot::{ReleaseShot, ReleaseShotConfig};
-pub use shot_sync::{ShotSync, ShotSyncConfig};
 pub use slots::default_slot_points;
 pub use smooth_release::{SmoothRelease, SmoothReleaseConfig};
 pub use swaps::{
@@ -294,11 +296,9 @@ pub use swaps::{
     SwapProfile, SwapProfiles, SwapProgress, SLOT_COUNT,
 };
 pub use throttle::Throttle;
-pub use timers::{
-    ActivityTimer, FirstInputConfig, FirstInputState, FirstInputTimer, RunResult, RunTimer,
-};
+pub use timers::{ActivityTimer, FirstInputConfig, FirstInputState, FirstInputTimer, RunTimer};
 pub use types::{
     Action, Direction, EndReason, Event, Input, Macro, Module, MouseButton, Point, Port, Rgb,
-    RunState, SampleArea, SizeMatch, Sound, Status, MAX_WAIT,
+    RunState, SampleArea, SizeMatch, Status, MAX_WAIT,
 };
 pub use wish_wall::{Wish, WishSpeed, WishWall, WishWallConfig};

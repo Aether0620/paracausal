@@ -15,12 +15,9 @@ use limiter_platform::screen;
 /// The state machines the app drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MacroId {
-    /// A swap profile or a QuickSwap.
+    /// A swap profile.
     Swap,
     Load,
-    ShotSync,
-    DripFlush,
-    ReleaseShot,
     /// Unticks 7500 for the user.
     SmoothRelease,
     Dialogue,
@@ -39,12 +36,9 @@ pub enum MacroId {
 }
 
 impl MacroId {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 14] = [
         Self::Swap,
         Self::Load,
-        Self::ShotSync,
-        Self::DripFlush,
-        Self::ReleaseShot,
         Self::SmoothRelease,
         Self::Dialogue,
         Self::GroundSkate,
@@ -94,20 +88,14 @@ pub fn work(module: ModuleId) -> Work {
         ModuleId::Solo27k => Work::Switch(Switch::Solo),
         ModuleId::Block7500 => Work::Switch(Switch::Api),
         ModuleId::Weasel => Work::Send(Command::Reset7500),
-        ModuleId::ReleaseShot7500 => Work::Macro(MacroId::ReleaseShot),
         ModuleId::Block30k => Work::Switch(Switch::Instance),
         ModuleId::RateLimit30k => Work::Switch(Switch::RateLimit),
         ModuleId::Slow30k => Work::Switch(Switch::Slow30k),
-        ModuleId::Super30k => Work::Switch(Switch::Super30k),
         ModuleId::Ron30k => Work::Switch(Switch::Ron30k),
         ModuleId::AutoJoin => Work::Switch(Switch::AutoJoin),
-        ModuleId::Timed30k => Work::Switch(Switch::Timed30k),
         ModuleId::Infinite30k => Work::Switch(Switch::Infinite30k),
-        ModuleId::FourthDeploy => Work::Switch(Switch::Deploy30k),
         ModuleId::Reconnect30k => Work::Send(Command::Reconnect),
         ModuleId::LoadManipulation => Work::Macro(MacroId::Load),
-        ModuleId::ShotSync => Work::Macro(MacroId::ShotSync),
-        ModuleId::DripFlush => Work::Macro(MacroId::DripFlush),
         ModuleId::GamePause => Work::GamePause,
         ModuleId::DialogueSkip => Work::Macro(MacroId::Dialogue),
         ModuleId::GroundSkate => Work::Macro(MacroId::GroundSkate),
@@ -177,10 +165,7 @@ pub fn macro_switch(switch: Switch) -> Option<Module> {
         | Switch::PvpAltOutbound
         | Switch::RateLimit
         | Switch::Slow30k
-        | Switch::Timed30k
         | Switch::Infinite30k
-        | Switch::Deploy30k
-        | Switch::Super30k
         | Switch::Ron30k
         | Switch::AutoJoin
         | Switch::SizeFilter3074
@@ -246,22 +231,6 @@ pub fn macro_port(provider: ProviderId) -> macros::Port {
         ProviderId::Players27k => macros::Port::P27K,
         ProviderId::Tcp30k => macros::Port::P30K,
         ProviderId::Tcp7500 => macros::Port::P7500,
-    }
-}
-
-pub fn provider_of(port: macros::Port) -> ProviderId {
-    match port {
-        macros::Port::P3074 => ProviderId::Xbox3074,
-        macros::Port::P27K => ProviderId::Players27k,
-        macros::Port::P30K => ProviderId::Tcp30k,
-        macros::Port::P7500 => ProviderId::Tcp7500,
-    }
-}
-
-pub fn is_inbound(direction: macros::Direction) -> bool {
-    match direction {
-        macros::Direction::Down => true,
-        macros::Direction::Up => false,
     }
 }
 
@@ -472,7 +441,6 @@ mod tests {
     fn ports_survive_both_ways() {
         for id in ProviderId::ALL {
             assert_eq!(provider(port(id)), id);
-            assert_eq!(provider_of(macro_port(id)), id);
         }
     }
 

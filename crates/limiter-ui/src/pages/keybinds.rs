@@ -43,8 +43,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                     action,
                     BindAction::ArmTimer | BindAction::PauseTimer | BindAction::ResetTimer
                 );
-                let enabled = !is_timer || cx.settings.general.first_input_timer;
-                let hint = if enabled { "" } else { "timer off in General" };
+                let enabled = !is_timer || cx.settings.overlay.first_input_timer.enabled;
+                let hint = if enabled { "" } else { "timer off in Overlay" };
                 let mut row = fixed_row(ui, accent, rect, i > 0, action.label(), hint, enabled);
                 bind_field(&mut row, cx, KeyTarget::Bind(action), "No keybind");
             }

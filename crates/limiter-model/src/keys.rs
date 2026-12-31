@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::{ModuleGroup, ModuleId, SwapProfileId, SLOT_COUNT};
+use crate::{ModuleGroup, ModuleId, SwapProfileId};
 
 /// Keys that must be held together, as the stable names used by
 /// `limiter-platform` (`"LControl"`, `"Numpad1"`), sorted and without
@@ -304,8 +304,6 @@ pub enum KeyTarget {
     Bind(BindAction),
     /// The bind that starts a swap profile.
     Swap(SwapProfileId),
-    /// The bind that equips one loadout. Zero-based.
-    QuickSwap(u8),
     /// A key that the game uses. Only captured, never registered as a hotkey.
     Game(GameKey),
 }
@@ -317,7 +315,6 @@ impl KeyTarget {
             Self::Bind(action) => action.id().to_owned(),
             Self::Swap(SwapProfileId::Numbered(i)) => format!("swap_{i}"),
             Self::Swap(SwapProfileId::Skip) => "swap_skip".to_owned(),
-            Self::QuickSwap(i) => format!("quick_swap_{i}"),
             Self::Game(key) => key.id().to_owned(),
         }
     }
@@ -327,7 +324,6 @@ impl KeyTarget {
             .into_iter()
             .map(Self::Swap)
             .chain(GameKey::ALL.map(Self::Game))
-            .chain((0..SLOT_COUNT as u8).map(Self::QuickSwap))
             .find(|t| t.id() == id)
             .or_else(|| BindAction::from_id(id).map(Self::Bind))
     }

@@ -368,8 +368,6 @@ impl ProviderEngine {
             connections: self.traffic.live_connections(),
             held: self.traffic.held_packets(),
             counters: self.traffic.counters,
-            instance_started: self.traffic.instance_started,
-            last_packet: self.traffic.last_packet,
         }
     }
 }

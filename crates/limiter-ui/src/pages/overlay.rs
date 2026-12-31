@@ -3,12 +3,12 @@
 use std::sync::atomic::Ordering;
 
 use eframe::egui::Ui;
-use limiter_model::{BadgePosition, OverlaySettings, Rgb, WidgetId, WIDGET_SCALE};
+use limiter_model::{BadgePosition, OverlaySettings, Rgb, UiCommand, WidgetId, WIDGET_SCALE};
 
 use super::{color_row, own_color_row, Cx};
 use crate::overlay::{overlay_viewport, why_hidden};
 use crate::theme::{stands_out, HINT, KNOB_OFF};
-use crate::widgets::section;
+use crate::widgets::{clock_tenths, section};
 
 /// Slider edges of standard rows: the track runs from x=256 to x=638.
 const EDGES: (f32, f32) = (176.0, 76.0);
@@ -26,8 +26,9 @@ fn color_hint(highlight: Rgb, background: Rgb, hint: &'static str) -> &'static s
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
     let hidden = why_hidden(cx.settings, cx.snapshot);
-    let general = &cx.settings.general;
-    let app_accent = general.accent;
+    let app_accent = cx.settings.general.accent;
+    let best = cx.snapshot.run_best;
+    let commands = &mut *cx.commands;
     let o = &mut cx.settings.overlay;
 
     section(ui, accent, "Widgets", |card| {
@@ -42,19 +43,24 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             .toggle(&mut o.activity_timer.enabled);
         card.row("Net monitor", "live 3074 / 27K / 30K rates")
             .toggle(&mut o.net_monitor.enabled);
-        let hint = if general.first_input_timer {
-            "starts on your first input"
-        } else {
-            "timer is off in General"
-        };
-        card.row("First input timer", hint)
+        card.row("First input timer", "arm it with its bind")
             .toggle(&mut o.first_input_timer.enabled);
-        let hint = if general.run_timer {
-            "with your personal best"
-        } else {
-            "timer is off in General"
-        };
-        card.row("Run timer", hint).toggle(&mut o.run_timer.enabled);
+        card.row("Run timer", "starts on each new instance")
+            .toggle(&mut o.run_timer.enabled);
+        if o.run_timer.enabled {
+            let mut row = card.row("Personal best", "");
+            if row.button_if("Clear", best.is_some()).clicked() {
+                commands.push(UiCommand::ClearPersonalBest);
+            }
+            if row.button("Finish").clicked() {
+                commands.push(UiCommand::FinishRun);
+            }
+            if row.button("Restart").clicked() {
+                commands.push(UiCommand::RestartRun);
+            }
+            let best = best.map_or_else(|| "none yet".to_owned(), clock_tenths);
+            row.long_hint(&best, HINT);
+        }
         card.row("Key display", "keys you press, for clips")
             .toggle(&mut o.key_display.enabled);
         card.row("Macro status", "swaps and running macros")
@@ -68,6 +74,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             cx.shared.editing.store(!editing, Ordering::Relaxed);
             row.ui.ctx().request_repaint_of(overlay_viewport());
         }
+        card.note("A timer that is on also runs while the overlay is hidden.");
     });
 
     section(ui, accent, "Module badges", |card| {
@@ -93,9 +100,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             .toggle(&mut o.direction_arrows);
         card.row("Active time", "seconds in each badge")
             .toggle(&mut o.active_time);
-        let shown = percent(o.badges.scale);
-        card.row("Size", "")
-            .slider(&mut o.badges.scale, SIZES, EDGES, &shown);
     });
 
     section(ui, accent, "Widget look", |card| {

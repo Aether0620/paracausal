@@ -2,7 +2,8 @@
 //! with movable widgets, and a second small window for the crosshair.
 //!
 //! Both are deferred viewports. They redraw on their own, when the snapshot
-//! changes or a running clock ticks, without the main window redrawing.
+//! changes or a running clock ticks, without the main window redrawing. While
+//! they show nothing they are not redrawn at all.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -46,9 +47,65 @@ pub struct Shared {
     pub moved: Mutex<Vec<(WidgetId, WidgetSettings)>>,
     /// The window with the details of a run.
     pub run: Mutex<RunWindow>,
-    /// Last hide-from-recordings state sent to each open window.
-    overlay_protected: Mutex<Option<bool>>,
-    crosshair_protected: Mutex<Option<bool>>,
+    overlay: OverlayWindow,
+    crosshair: OverlayWindow,
+}
+
+/// What is known about the overlay or the crosshair window.
+#[derive(Default)]
+struct OverlayWindow {
+    /// Last hide-from-recordings state sent to the window. `None` until a new
+    /// window was painted for the first time.
+    protected: Mutex<Option<bool>>,
+    /// Windows no longer gives it a frame.
+    frameless: AtomicBool,
+    /// Something is on it, or is about to be.
+    drawn: AtomicBool,
+}
+
+impl OverlayWindow {
+    /// Call on every root frame while the window should exist.
+    fn open(&self, ctx: &Context, id: ViewportId) {
+        if lock(&self.protected).is_none() {
+            // The first frame also sets the window up, even if it stays empty.
+            ctx.request_repaint_of(id);
+        }
+    }
+
+    fn closed(&self) {
+        *lock(&self.protected) = None;
+        self.frameless.store(false, Ordering::SeqCst);
+        self.drawn.store(false, Ordering::SeqCst);
+    }
+
+    /// Call at the start of every frame of the window.
+    fn set_up(&self, ctx: &Context, shared: &Shared, name: &str) {
+        if !self.frameless.load(Ordering::SeqCst) {
+            let done = shared.backend.remove_frame(&title(name));
+            self.frameless.store(done, Ordering::SeqCst);
+        }
+        let wanted = shared.settings().overlay.hide_from_recordings;
+        let mut last = lock(&self.protected);
+        if *last != Some(wanted) {
+            ctx.send_viewport_cmd(ViewportCommand::ContentProtected(wanted));
+            *last = Some(wanted);
+        }
+    }
+
+    /// Runs `draws` to find out whether this frame shows anything. Until then
+    /// the window counts as drawn, so that a snapshot published in the
+    /// meantime always leads to another frame.
+    fn begin<T>(&self, draws: impl FnOnce() -> Option<T>) -> Option<T> {
+        self.drawn.store(true, Ordering::SeqCst);
+        let drawn = draws();
+        self.drawn.store(drawn.is_some(), Ordering::SeqCst);
+        drawn
+    }
+
+    /// Whether a new snapshot has to be painted.
+    fn needs_frame(&self, draws: bool) -> bool {
+        draws || self.drawn.load(Ordering::SeqCst)
+    }
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -64,8 +121,8 @@ impl Shared {
             editing: AtomicBool::new(false),
             moved: Mutex::default(),
             run: Mutex::default(),
-            overlay_protected: Mutex::default(),
-            crosshair_protected: Mutex::default(),
+            overlay: OverlayWindow::default(),
+            crosshair: OverlayWindow::default(),
         }
     }
 
@@ -78,6 +135,19 @@ impl Shared {
 
     pub fn is_editing(&self) -> bool {
         self.editing.load(Ordering::Relaxed)
+    }
+
+    /// Whether the overlay has to be painted for a new snapshot: it shows
+    /// something, or still has to be emptied.
+    pub(crate) fn overlay_needs_frame(&self, snapshot: &AppSnapshot) -> bool {
+        let draws = overlay_draws(&self.settings(), snapshot, self.is_editing());
+        self.overlay.needs_frame(draws)
+    }
+
+    /// The same for the crosshair.
+    pub(crate) fn crosshair_needs_frame(&self, snapshot: &AppSnapshot) -> bool {
+        let draws = crosshair_draws(&self.settings(), snapshot);
+        self.crosshair.needs_frame(draws)
     }
 }
 
@@ -129,31 +199,38 @@ impl Windows {
     /// Opens, updates or closes the windows. Call on every root frame.
     pub fn show(self, ctx: &Context, shared: &Arc<Shared>) {
         if let Some(rect) = self.overlay {
-            let builder = window("Overlay", rect).with_mouse_passthrough(!shared.is_editing());
+            let builder = window(OVERLAY, rect).with_mouse_passthrough(!shared.is_editing());
+            shared.overlay.open(ctx, overlay_viewport());
             let state = shared.clone();
             ctx.show_viewport_deferred(overlay_viewport(), builder, move |ui, _| {
-                protect(ui.ctx(), &state, &state.overlay_protected);
-                show_overlay(ui, &state);
+                paint_window(ui, &state, overlay_viewport());
             });
         } else {
-            *lock(&shared.overlay_protected) = None;
+            shared.overlay.closed();
         }
         if let Some(rect) = self.crosshair {
-            let builder = window("Crosshair", rect).with_mouse_passthrough(true);
+            let builder = window(CROSSHAIR, rect).with_mouse_passthrough(true);
+            shared.crosshair.open(ctx, crosshair_viewport());
             let state = shared.clone();
             ctx.show_viewport_deferred(crosshair_viewport(), builder, move |ui, _| {
-                protect(ui.ctx(), &state, &state.crosshair_protected);
-                show_crosshair(ui, &state);
+                paint_window(ui, &state, crosshair_viewport());
             });
         } else {
-            *lock(&shared.crosshair_protected) = None;
+            shared.crosshair.closed();
         }
     }
 }
 
+const OVERLAY: &str = "Overlay";
+const CROSSHAIR: &str = "Crosshair";
+
+fn title(name: &str) -> String {
+    format!("{} {name}", crate::APP_NAME)
+}
+
 fn window(name: &str, rect: Rect) -> ViewportBuilder {
     ViewportBuilder::default()
-        .with_title(format!("{} {name}", crate::APP_NAME))
+        .with_title(title(name))
         .with_position(rect.min)
         .with_inner_size(rect.size())
         .with_clamp_size_to_monitor_size(false)
@@ -166,23 +243,33 @@ fn window(name: &str, rect: Rect) -> ViewportBuilder {
         .with_active(false)
 }
 
-/// Applies hide-from-recordings when it changed or the window is new.
-fn protect(ctx: &Context, shared: &Shared, last: &Mutex<Option<bool>>) {
-    let wanted = shared.settings().overlay.hide_from_recordings;
-    let mut last = lock(last);
-    if *last != Some(wanted) {
-        ctx.send_viewport_cmd(ViewportCommand::ContentProtected(wanted));
-        *last = Some(wanted);
+/// A frame of the overlay or the crosshair window.
+pub(crate) fn paint_window(ui: &mut Ui, shared: &Shared, id: ViewportId) {
+    if id == overlay_viewport() {
+        shared.overlay.set_up(ui.ctx(), shared, OVERLAY);
+        show_overlay(ui, shared);
+    } else {
+        shared.crosshair.set_up(ui.ctx(), shared, CROSSHAIR);
+        show_crosshair(ui, shared);
     }
 }
 
+/// Whether the crosshair window shows the crosshair. Decides both what is
+/// painted and which snapshots wake the window.
+fn crosshair_draws(settings: &Settings, snapshot: &AppSnapshot) -> bool {
+    let (s, game) = (&settings.crosshair, &snapshot.game);
+    s.enabled && game.focused && !(s.hide_in_menus && game.in_menu)
+}
+
 fn show_crosshair(ui: &Ui, shared: &Shared) {
-    let game = shared.backend.snapshot().game;
-    let settings = shared.settings();
-    let s = &settings.crosshair;
-    if game.focused && !(s.hide_in_menus && game.in_menu) {
+    let settings = shared.crosshair.begin(|| {
+        let settings = shared.settings();
+        crosshair_draws(&settings, &shared.backend.snapshot()).then_some(settings)
+    });
+    if let Some(settings) = settings {
         let center = ui.max_rect().center();
-        crosshair::paint(ui.ctx(), ui.painter(), center, s, &mut lock(&shared.images));
+        let images = &mut lock(&shared.images);
+        crosshair::paint(ui.ctx(), ui.painter(), center, &settings.crosshair, images);
     }
 }
 
@@ -203,13 +290,18 @@ fn widget_scale(chosen: f32, height: f32, pixels_per_point: f32) -> f32 {
 }
 
 fn show_overlay(ui: &mut Ui, shared: &Shared) {
-    let snapshot = shared.backend.snapshot();
-    let settings = shared.settings();
-    let o = &settings.overlay;
-    let editing = shared.is_editing();
-    if !editing && !shown_now(&settings, &snapshot) {
+    let state = shared.overlay.begin(|| {
+        let state = (
+            shared.backend.snapshot(),
+            shared.settings(),
+            shared.is_editing(),
+        );
+        overlay_draws(&state.1, &state.0, state.2).then_some(state)
+    });
+    let Some((snapshot, settings, editing)) = state else {
         return;
-    }
+    };
+    let o = &settings.overlay;
     let screen = ui.max_rect();
     let pixels_per_point = ui.ctx().pixels_per_point();
     let accent = Accent::new(settings.general.accent);
@@ -239,7 +331,7 @@ fn show_overlay(ui: &mut Ui, shared: &Shared) {
             .find(|(w, _)| *w == id)
             .map(|(_, look)| look.clone());
         let mut look = moved.unwrap_or_else(|| o.widget(id).clone());
-        if !look.enabled || !timer_enabled(&settings, id) {
+        if !look.enabled {
             continue;
         }
         if id == WidgetId::Badges && o.badge_position == BadgePosition::Default {
@@ -306,6 +398,12 @@ fn game_paused(snapshot: &AppSnapshot) -> bool {
     snapshot.module(ModuleId::GamePause).is_active()
 }
 
+/// Whether the overlay window shows anything. Decides both what is painted and
+/// which snapshots wake the window.
+fn overlay_draws(settings: &Settings, snapshot: &AppSnapshot, editing: bool) -> bool {
+    editing || settings.overlay.visible && shown_now(settings, snapshot)
+}
+
 /// Whether an open overlay draws its widgets. A paused game keeps it up even
 /// behind another window, so that the user can see the game is frozen.
 fn shown_now(settings: &Settings, snapshot: &AppSnapshot) -> bool {
@@ -322,14 +420,6 @@ pub fn why_hidden(settings: &Settings, snapshot: &AppSnapshot) -> Option<&'stati
         Some("Destiny is not in front. See Always visible below.")
     } else {
         Some("Destiny is not running. See Always visible below.")
-    }
-}
-
-fn timer_enabled(settings: &Settings, id: WidgetId) -> bool {
-    match id {
-        WidgetId::RunTimer => settings.general.run_timer,
-        WidgetId::FirstInputTimer => settings.general.first_input_timer,
-        _ => true,
     }
 }
 
@@ -922,5 +1012,30 @@ mod tests {
         assert!(overlay.height() < 864.0);
         let center = plan.crosshair.unwrap().center();
         assert!((center - pos2(2816.0, 432.0)).length() < 0.01);
+    }
+
+    /// One row less than the game, or Windows takes it for a fullscreen app.
+    #[test]
+    fn the_overlay_is_exactly_one_pixel_lower_than_the_game() {
+        let settings = Settings::default();
+        let mut snapshot = game(true);
+        for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            for (x, y) in [(0, 0), (-3840, -2160), (2560, 361)] {
+                for scaling in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+                    snapshot.game.window = Some(ScreenRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
+                    let plan = Windows::plan(&settings, &snapshot, false, None, scaling);
+                    // As egui-winit and winit turn it into pixels.
+                    let window = plan.overlay.unwrap() * scaling;
+                    let size = window.size().round();
+                    assert_eq!(size, vec2(width as f32, height as f32 - 1.0), "{scaling}");
+                    assert_eq!(window.min.round(), pos2(x as f32, y as f32), "{scaling}");
+                }
+            }
+        }
     }
 }

@@ -118,25 +118,18 @@ fn activity_timer_restarts_per_instance() {
 #[test]
 fn run_timer_keeps_personal_bests() {
     let mut world = World::new();
-    let saved = BTreeMap::from([("Vault".to_owned(), ms(5000))]);
+    let saved = BTreeMap::from([(String::new(), ms(5000))]);
     let mut m = RunTimer::new(true, saved);
-    assert_eq!(m.finish(world.now), None);
+    assert!(!m.finish(world.now));
     let mut time = 0;
-    let mut run = |m: &mut RunTimer, activity: &str, length: u64| {
-        m.set_activity(activity);
-        world.send(m, Event::NewInstance);
+    for (length, best) in [(6000, 5000), (4000, 4000), (4500, 4000)] {
+        world.send(&mut m, Event::NewInstance);
         time += length;
-        world.run_to(m, time);
-        let result = m.finish(world.now).unwrap();
-        assert_eq!(result.time, ms(length));
-        (result.new_best, result.previous_best)
-    };
-    assert_eq!(run(&mut m, "Vault", 6000), (false, Some(ms(5000))));
-    assert_eq!(run(&mut m, "Vault", 4000), (true, Some(ms(5000))));
-    assert_eq!(run(&mut m, "Vault", 4000), (false, Some(ms(4000))));
-    assert_eq!(run(&mut m, "Crypt", 9000), (true, None));
-    assert_eq!(m.bests()["Vault"], ms(4000));
-    assert_eq!(m.bests()["Crypt"], ms(9000));
+        world.run_to(&mut m, time);
+        assert!(m.finish(world.now));
+        assert_eq!(m.elapsed(world.now), ms(length));
+        assert_eq!(*m.bests(), BTreeMap::from([(String::new(), ms(best))]));
+    }
 }
 
 #[test]
@@ -148,7 +141,7 @@ fn unfinished_runs_are_not_recorded() {
     world.start(&mut m);
     world.run_to(&mut m, 1000);
     world.cancel(&mut m);
-    assert_eq!(m.finish(world.now), None);
+    assert!(!m.finish(world.now));
     assert!(m.bests().is_empty());
     world.assert_clean(&m);
 }

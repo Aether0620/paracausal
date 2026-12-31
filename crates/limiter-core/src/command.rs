@@ -35,14 +35,8 @@ pub enum ModuleId {
     Reset7500,
     /// 30K Slow.
     Slow30k,
-    /// 30K timed block.
-    Timed30k,
     /// Infinite 30K.
     Infinite30k,
-    /// 4th Deploy.
-    Deploy30k,
-    /// Super 30K.
-    Super30k,
     /// RON 30K.
     Ron30k,
     /// Auto Join.
@@ -61,7 +55,7 @@ pub enum ModuleId {
 
 impl ModuleId {
     /// Every module.
-    pub const ALL: [ModuleId; 24] = [
+    pub const ALL: [ModuleId; 21] = [
         ModuleId::Pve,
         ModuleId::Revive,
         ModuleId::Solo,
@@ -75,10 +69,7 @@ impl ModuleId {
         ModuleId::PvpAlt,
         ModuleId::Reset7500,
         ModuleId::Slow30k,
-        ModuleId::Timed30k,
         ModuleId::Infinite30k,
-        ModuleId::Deploy30k,
-        ModuleId::Super30k,
         ModuleId::Ron30k,
         ModuleId::AutoJoin,
         ModuleId::LoadHold,
@@ -104,10 +95,7 @@ impl ModuleId {
             ModuleId::Instance
             | ModuleId::Reconnect
             | ModuleId::Slow30k
-            | ModuleId::Timed30k
             | ModuleId::Infinite30k
-            | ModuleId::Deploy30k
-            | ModuleId::Super30k
             | ModuleId::Ron30k
             | ModuleId::AutoJoin
             | ModuleId::LoadHold
@@ -157,14 +145,8 @@ pub enum Switch {
     RateLimit,
     /// 30K Slow.
     Slow30k,
-    /// 30K timed block. Turns itself off.
-    Timed30k,
     /// Infinite 30K.
     Infinite30k,
-    /// 4th Deploy. Turns itself off.
-    Deploy30k,
-    /// Super 30K.
-    Super30k,
     /// RON 30K.
     Ron30k,
     /// Auto Join. Turns itself off.
@@ -199,10 +181,7 @@ impl Switch {
             Switch::PveAltInbound | Switch::PveAltOutbound => ModuleId::PveAlt,
             Switch::PvpAltInbound | Switch::PvpAltOutbound => ModuleId::PvpAlt,
             Switch::Slow30k => ModuleId::Slow30k,
-            Switch::Timed30k => ModuleId::Timed30k,
             Switch::Infinite30k => ModuleId::Infinite30k,
-            Switch::Deploy30k => ModuleId::Deploy30k,
-            Switch::Super30k => ModuleId::Super30k,
             Switch::Ron30k => ModuleId::Ron30k,
             Switch::AutoJoin => ModuleId::AutoJoin,
             Switch::LoadHold => ModuleId::LoadHold,
@@ -275,11 +254,6 @@ pub enum Config {
         /// UL Slow.
         outbound: Duration,
     },
-    /// Turns 3074 Motes off after this long. Default `None`.
-    Motes {
-        /// `None` = until it is unticked.
-        auto_untick: Option<Duration>,
-    },
     /// Turns 7500 off after this long. Default `None`.
     Api {
         /// `None` = until it is unticked.
@@ -304,29 +278,6 @@ pub enum Config {
     LoadHold {
         /// The delay.
         delay: Duration,
-    },
-    /// 30K timed block. Default 13 s.
-    Timed30k {
-        /// Length of the block.
-        hold: Duration,
-    },
-    /// 4th Deploy. Default 11 s, 3 s and 7 s.
-    Deploy30k {
-        /// Length of the first block.
-        first: Duration,
-        /// Pause between the blocks.
-        release: Duration,
-        /// Length of the second block.
-        second: Duration,
-    },
-    /// Super 30K. Default 15 s and no automatic untick. The pause between two
-    /// stalls is not a time: it lasts for three outgoing packets.
-    Super30k {
-        /// Length of the first stall, at least 1 s. Each repeat is 1 s
-        /// shorter than this.
-        stall: Duration,
-        /// `None` = until it is unticked.
-        auto_untick: Option<Duration>,
     },
     /// The packet that makes RON 30K send what it holds, once. Default
     /// 718 +/- 20.
@@ -364,16 +315,13 @@ impl Config {
     /// The provider this setting is for.
     pub fn provider(self) -> ProviderId {
         match self {
-            Config::Slow3074 { .. } | Config::Motes { .. } => ProviderId::Xbox3074,
+            Config::Slow3074 { .. } => ProviderId::Xbox3074,
             Config::Api { .. } => ProviderId::Tcp7500,
             Config::SizeFilter { provider, .. } => provider,
             Config::Instance { .. }
             | Config::RateLimit { .. }
             | Config::Slow30k { .. }
             | Config::LoadHold { .. }
-            | Config::Timed30k { .. }
-            | Config::Deploy30k { .. }
-            | Config::Super30k { .. }
             | Config::Ron30k { .. }
             | Config::AutoJoin { .. } => ProviderId::Tcp30k,
         }
@@ -466,13 +414,13 @@ pub enum ReconnectProblem {
 pub enum PacketOutcome {
     /// Sent on at once, unchanged.
     Passed,
-    /// Sent on at once with another TCP window. Only Super 30K does this.
+    /// Sent on at once with another TCP window. Only Infinite 30K does this.
     Modified,
     /// Kept by a block. It can still be thrown away later, for example if
     /// buffering is off when the block ends.
     Held,
     /// Kept for a limited time by a slow, Load Manipulation or a size filter.
-    /// Super 30K may have changed it as well.
+    /// Infinite 30K may have changed it as well.
     Delayed,
     /// Thrown away. A resync can still send a 3074 packet later.
     Dropped,
@@ -680,26 +628,4 @@ pub struct Snapshot {
     pub held: usize,
     /// Totals since the engine was created.
     pub counters: Counters,
-    /// When 3074 traffic last started after a silence.
-    pub instance_started: Option<Instant>,
-    /// The last 3074 packet.
-    pub last_packet: Option<Instant>,
-}
-
-impl Snapshot {
-    /// Time in the current instance, judged by 3074 traffic. It freezes after
-    /// 1 s without packets and is zero after 10 s.
-    pub fn instance_duration(&self, now: Instant) -> Duration {
-        let (Some(started), Some(last)) = (self.instance_started, self.last_packet) else {
-            return Duration::ZERO;
-        };
-        let idle = now.saturating_duration_since(last);
-        if idle > Duration::from_secs(10) {
-            Duration::ZERO
-        } else if idle > Duration::from_secs(1) {
-            last.saturating_duration_since(started)
-        } else {
-            now.saturating_duration_since(started)
-        }
-    }
 }

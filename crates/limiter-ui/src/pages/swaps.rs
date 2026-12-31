@@ -2,8 +2,8 @@
 
 use eframe::egui::{vec2, Align2, Rect, Ui, Vec2};
 use limiter_model::{
-    FoundSlots, GameKey, KeyTarget, PixelPoint, PixelTarget, SwapEnd, SwapOrder, SwapPace,
-    SwapProfile, SwapProfileId, UiCommand, SLOT_COUNT,
+    FoundSlots, GameKey, KeyTarget, PixelPoint, PixelTarget, QuickOpenSettings, SwapEnd, SwapOrder,
+    SwapPace, SwapProfile, SwapProfileId, UiCommand, SLOT_COUNT,
 };
 
 use super::{bind_field, Capture, Cx};
@@ -21,7 +21,6 @@ pub enum Tab {
     Sequence,
     Ports,
     Timing,
-    QuickSwap,
     Advanced,
 }
 
@@ -51,7 +50,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             ("Sequence", Tab::Sequence),
             ("Ports", Tab::Ports),
             ("Timing", Tab::Timing),
-            ("QuickSwap", Tab::QuickSwap),
             ("Advanced", Tab::Advanced),
         ],
         true,
@@ -65,7 +63,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         }
         Tab::Ports => ports(ui, cx),
         Tab::Timing => timing(ui, cx),
-        Tab::QuickSwap => quick_swap(ui, cx),
         Tab::Advanced => {
             advanced(ui, cx);
             loadouts(ui, cx);
@@ -299,66 +296,6 @@ fn ending(ui: &mut Ui, cx: &mut Cx<'_>) {
     }
 }
 
-/// The same for every swap profile.
-fn quick_swap(ui: &mut Ui, cx: &mut Cx<'_>) {
-    fixed_card(ui, cx.at(78.0, 176.0, 644.0, 120.0), "Quick open");
-    let hint = "open your loadouts whenever you open the inventory";
-    wide_row(ui, cx, 0, "Quick open", hint, true).toggle(&mut cx.settings.swaps.quick_open.enabled);
-    let on = cx.settings.swaps.quick_open.enabled;
-    let hint = "wait before pressing the loadout menu key";
-    wide_row(ui, cx, 1, "Inventory open delay", hint, on).value(
-        &mut cx.settings.swaps.quick_open.delay_ms,
-        Unit::Millis,
-        None,
-    );
-
-    fixed_card(ui, cx.at(78.0, 308.0, 644.0, 324.0), "QuickSwap");
-    let rect = cx.at(78.0, 344.0, 644.0, 40.0);
-    let hint = "wait for the inventory to open before clicking";
-    fixed_row(ui, cx.accent, rect, false, "Settle delay", hint, true).value(
-        &mut cx.settings.swaps.quick_swap.settle_ms,
-        Unit::Millis,
-        None,
-    );
-    for index in 0..SLOT_COUNT {
-        let (column, row) = ((index % 4) as f32, (index / 4) as f32);
-        let rect = cx.at(90.0 + 155.0 * column, 392.0 + 42.0 * row, 145.0, 36.0);
-        let target = KeyTarget::QuickSwap(index as u8);
-        let slot = &mut cx.settings.swaps.quick_swap.slots[index];
-        // The bind field is added later, so it wins clicks over the cell.
-        let response = click_area(ui, ui.scope_id().with(("quick swap", index)), rect, true);
-        if response.clicked() {
-            slot.enabled = !slot.enabled;
-        }
-        let (fill, dot, number) = if slot.enabled {
-            (FIELD, cx.accent.main, TEXT)
-        } else {
-            (SLOT_OFF, DOT_OFF, HINT)
-        };
-        let painter = ui.painter();
-        painter.rect_filled(rect, 8.0, fill);
-        painter.circle_filled(rect.left_center() + vec2(14.0, 0.0), 3.0, dot);
-        painter.text(
-            rect.left_center() + vec2(24.0, 0.0),
-            Align2::LEFT_CENTER,
-            index + 1,
-            mono(12.0),
-            number,
-        );
-        let mut field = fixed_row(ui, cx.accent, rect, false, "", "", true);
-        field.control = Some(vec2(82.0, 24.0));
-        bind_field(&mut field, cx, target, "No bind");
-    }
-    text(
-        ui.painter(),
-        cx.origin + vec2(92.0, 616.0),
-        Align2::LEFT_CENTER,
-        "Click a loadout to switch its bind on. Its position is found automatically.",
-        ui_font(11.0),
-        HINT,
-    );
-}
-
 fn parse_order(text: &str) -> Vec<u8> {
     text.split(|c: char| !c.is_ascii_digit())
         .filter_map(|n| n.parse().ok())
@@ -377,9 +314,8 @@ fn point_text(point: Option<PixelPoint>) -> String {
 /// needs any of this unless the slots are not recognised.
 fn advanced(ui: &mut Ui, cx: &mut Cx<'_>) {
     fixed_card(ui, cx.at(78.0, 176.0, 644.0, 268.0), "Loadout positions");
-    let help = "Every swap finds the loadouts on the screen by itself, so nothing has to be set \
-                here. Test detection opens the loadout page in Destiny once and says what was \
-                found. It never clicks.";
+    let help = "Test detection opens the loadout page in Destiny once and says what was found. \
+                It never clicks.";
     let at = cx.origin + vec2(92.0, 210.0);
     text_wrapped(ui.painter(), at, 460.0, help, ui_font(11.5), HINT);
 
@@ -413,7 +349,7 @@ fn advanced(ui: &mut Ui, cx: &mut Cx<'_>) {
     let captured = |slot: &&mut limiter_model::LoadoutSlot| slot.point.is_some();
     let count = profile(cx).slots.iter_mut().filter(captured).count();
     let name = super::swap_profile_name(cx.state.swaps.profile);
-    let hint = format!("{count} in {name}, only used if detection fails");
+    let hint = format!("{count} in {name}");
     let rect = cx.at(78.0, 364.0, 644.0, 40.0);
     let mut row = fixed_row(ui, cx.accent, rect, true, "Captured by hand", &hint, true);
     if row.button_if("Clear all", count > 0).clicked() {
@@ -539,7 +475,7 @@ fn loadouts(ui: &Ui, cx: &mut Cx<'_>) {
     text(painter, at, Align2::LEFT_CENTER, note, ui_font(11.0), HINT);
 }
 
-/// A full-width row of the Ports and Timing cards.
+/// A full-width row of the Ports card.
 fn wide_row<'u>(
     ui: &'u mut Ui,
     cx: &Cx<'_>,
@@ -549,6 +485,20 @@ fn wide_row<'u>(
     on: bool,
 ) -> Row<'u> {
     let rect = cx.at(78.0, 212.0 + 40.0 * index as f32, 644.0, 40.0);
+    fixed_row(ui, cx.accent, rect, index > 0, label, hint, on)
+}
+
+/// A lower one, of the cards on the Timing tab. `top` is that of the first row.
+fn timing_row<'u>(
+    ui: &'u mut Ui,
+    cx: &Cx<'_>,
+    top: f32,
+    index: usize,
+    label: &str,
+    hint: &str,
+    on: bool,
+) -> Row<'u> {
+    let rect = cx.at(78.0, top + 34.0 * index as f32, 644.0, 34.0);
     fixed_row(ui, cx.accent, rect, index > 0, label, hint, on)
 }
 
@@ -587,13 +537,14 @@ fn ports(ui: &mut Ui, cx: &mut Cx<'_>) {
 }
 
 fn timing(ui: &mut Ui, cx: &mut Cx<'_>) {
-    fixed_card(ui, cx.at(78.0, 176.0, 644.0, 520.0), "Timing");
+    const TOP: f32 = 210.0;
+    fixed_card(ui, cx.at(78.0, 176.0, 644.0, 472.0), "Timing");
     let hint = match profile(cx).pace {
         SwapPace::Sent => "when the game has sent the loadout",
         SwapPace::Applied => "when the server has confirmed the loadout, slower",
         SwapPace::Fixed => "always after the click delay",
     };
-    let mut row = wide_row(ui, cx, 0, "Next click", hint, true);
+    let mut row = timing_row(ui, cx, TOP, 0, "Next click", hint, true);
     row.control = Some(vec2(220.0, 28.0));
     row.segmented(
         &mut profile(cx).pace,
@@ -605,46 +556,48 @@ fn timing(ui: &mut Ui, cx: &mut Cx<'_>) {
     );
     let paced = paced(cx);
     let hint = "wait after the inventory key";
-    wide_row(ui, cx, 1, "Inventory settle", hint, true).value(
+    timing_row(ui, cx, TOP, 1, "Inventory settle", hint, true).value(
         &mut profile(cx).menu_settle_ms,
         Unit::Millis,
         None,
     );
     let hint = "wait after the loadout menu keys, before the first click";
-    wide_row(ui, cx, 2, "Loadout settle", hint, true).value(
+    timing_row(ui, cx, TOP, 2, "Loadout settle", hint, true).value(
         &mut profile(cx).loadout_settle_ms,
         Unit::Millis,
         None,
     );
     let hold = cx.state.swaps.profile != SwapProfileId::Skip;
     let hint = "uploads stay held this long after the sequence";
-    wide_row(ui, cx, 3, "UL untick delay", hint, hold).value(
+    timing_row(ui, cx, TOP, 3, "UL untick delay", hint, hold).value(
         &mut profile(cx).release_delay_ms,
         Unit::Millis,
         None,
     );
     let hint = "downloads stay held this much longer than uploads";
-    wide_row(ui, cx, 4, "DL extra delay", hint, hold).value(
+    timing_row(ui, cx, TOP, 4, "DL extra delay", hint, hold).value(
         &mut profile(cx).extra_delay_dl_ms,
         Unit::Millis,
         None,
     );
     let hint = "Destiny's own key, the same for all profiles";
-    let mut row = wide_row(ui, cx, 5, "Inventory key", hint, true);
+    let mut row = timing_row(ui, cx, TOP, 5, "Inventory key", hint, true);
     bind_field(&mut row, cx, KeyTarget::Game(GameKey::Inventory), "");
-    let mut row = wide_row(ui, cx, 6, "Loadout menu key", hint, true);
+    let mut row = timing_row(ui, cx, TOP, 6, "Loadout menu key", hint, true);
     bind_field(&mut row, cx, KeyTarget::Game(GameKey::Loadouts), "");
     let hint = "wait up to 60 ms for the slot's border to turn white";
-    wide_row(ui, cx, 7, "Hover confirm", hint, true).toggle(&mut profile(cx).hover_confirm);
+    timing_row(ui, cx, TOP, 7, "Hover confirm", hint, true).toggle(&mut profile(cx).hover_confirm);
     let hint = if paced {
         TIMER_ONLY
     } else {
         "click again for up to 300 ms until the slot flashes white"
     };
-    wide_row(ui, cx, 8, "Equip confirm", hint, !paced).toggle(&mut profile(cx).equip_confirm);
-    wide_row(
+    timing_row(ui, cx, TOP, 8, "Equip confirm", hint, !paced)
+        .toggle(&mut profile(cx).equip_confirm);
+    timing_row(
         ui,
         cx,
+        TOP,
         9,
         "Click length",
         "how long each click is held",
@@ -657,25 +610,43 @@ fn timing(ui: &mut Ui, cx: &mut Cx<'_>) {
     } else {
         "clicks on the ending loadout after the sequence"
     };
-    wide_row(ui, cx, 10, "Ending clicks", hint, ending).value(
+    timing_row(ui, cx, TOP, 10, "Ending clicks", hint, ending).value(
         &mut profile(cx).ending_clicks,
         Unit::None,
         None,
     );
     let hint = "how much the watch point's colour has to change, of 255";
-    wide_row(ui, cx, 11, "Watch tolerance", hint, true).value(
+    timing_row(ui, cx, TOP, 11, "Watch tolerance", hint, true).value(
         &mut profile(cx).watch_tolerance,
         Unit::None,
         None,
     );
     text(
         ui.painter(),
-        cx.origin + vec2(92.0, 712.0),
+        cx.origin + vec2(92.0, 632.0),
         Align2::LEFT_CENTER,
         "Both confirms need the game to run at your monitor's resolution.",
         ui_font(11.0),
         HINT,
     );
+
+    const QUICK_OPEN: f32 = 692.0;
+    fixed_card(
+        ui,
+        cx.at(78.0, 658.0, 644.0, 108.0),
+        "Quick open, the same for all profiles",
+    );
+    let quick_open = &mut cx.settings.swaps.quick_open;
+    let (mut enabled, mut delay_ms) = (quick_open.enabled, quick_open.delay_ms);
+    let hint = "open your loadouts whenever you open the inventory";
+    timing_row(ui, cx, QUICK_OPEN, 0, "Quick open", hint, true).toggle(&mut enabled);
+    let hint = "wait before pressing the loadout menu key";
+    timing_row(ui, cx, QUICK_OPEN, 1, "Inventory open delay", hint, enabled).value(
+        &mut delay_ms,
+        Unit::Millis,
+        None,
+    );
+    cx.settings.swaps.quick_open = QuickOpenSettings { enabled, delay_ms };
 }
 
 #[cfg(test)]

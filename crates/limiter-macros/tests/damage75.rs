@@ -126,6 +126,44 @@ fn a_run_from_duality_keeps_every_time() {
 }
 
 #[test]
+fn the_untick_can_be_set() {
+    assert_eq!(Damage75Config::default().untick_after, ms(1500));
+    // Beyond the limits, the limit counts.
+    for (set, untick) in [
+        (0, 700),
+        (700, 700),
+        (1300, 1300),
+        (1500, 1500),
+        (3000, 3000),
+        (90_000, 3000),
+    ] {
+        let mut world = World::new();
+        world.guns = Some(Guns::new(false));
+        let mut m = Damage75::new(Damage75Config {
+            untick_after: ms(set),
+            ..config()
+        });
+        world.send(&mut m, Event::Focus(true));
+        world.start(&mut m);
+        world.run_to(&mut m, 4000);
+        let closed = held(&world, F1)[1].1;
+        assert_eq!(closed, 680);
+        assert_eq!(
+            world.set_times(BLOCK_7500, false)[0],
+            closed + untick,
+            "{set}"
+        );
+        let shot = closed + untick - 50;
+        assert_eq!(held(&world, LMB)[1], (shot, shot + 100), "{set}");
+        assert_eq!(world.set_times(BLOCK_3074_UL, true)[0], shot, "{set}");
+        // The menu takes as long to close as always.
+        assert_eq!(held(&world, RMB)[0].0, closed + 450, "{set}");
+        world.cancel(&mut m);
+        ends_clean(m, world, EndReason::Cancelled);
+    }
+}
+
+#[test]
 fn a_run_from_lorentz_driver_equips_duality_first() {
     let (_, world) = run(Guns::new(true), 1500);
     // Not before Duality is equipped and the mouse is on Lorentz Driver.

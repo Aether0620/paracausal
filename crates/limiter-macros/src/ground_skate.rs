@@ -6,6 +6,11 @@ use crate::core::Core;
 use crate::keys::GameKeys;
 use crate::script::{Op, Script};
 use crate::types::{Action, EndReason, Event, Input, Macro, Status};
+
+/// How long each key is held, in ms. The game may only look once per frame, and would
+/// not see a key that goes down and up between two frames.
+const HOLD: u64 = 35;
+
 /// GroundSkate settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GroundSkateConfig {
@@ -37,20 +42,19 @@ impl GroundSkateConfig {
         let key = |key: Option<Input>, name: &str| {
             key.ok_or_else(|| format!("GroundSkate needs Destiny's key for {name}."))
         };
-        let wait = |ms| Op::Wait(Duration::from_millis(ms));
-        let mut ops = Vec::new();
+        // When each key goes down, in ms.
+        let mut presses = Vec::new();
+        let mut start = 0;
         if self.swap_to_sword {
-            ops.extend([Op::Tap(key(self.keys.power, "power weapon")?), wait(600)]);
+            presses.push((start, key(self.keys.power, "power weapon")?));
+            start += 600;
         }
-        let jump = Op::Tap(key(self.keys.jump, "jump")?);
-        ops.extend([
-            jump,
-            wait(10),
-            Op::Tap(key(self.keys.light_attack, "light attack")?),
-            wait(100),
-            jump,
-            wait(10),
-            Op::Tap(key(self.keys.air_dive, "air dive")?),
+        let jump = key(self.keys.jump, "jump")?;
+        presses.extend([
+            (start, jump),
+            (start + 10, key(self.keys.light_attack, "light attack")?),
+            (start + 110, jump),
+            (start + 120, key(self.keys.air_dive, "air dive")?),
         ]);
         if self.swap_off_sword {
             let weapon = if self.swap_off_to_kinetic {
@@ -58,8 +62,19 @@ impl GroundSkateConfig {
             } else {
                 key(self.keys.energy, "energy weapon")?
             };
-            ops.extend([wait(10), Op::Tap(weapon)]);
+            presses.push((start + 130, weapon));
         }
+        // The holds overlap.
+        let mut keys: Vec<(u64, Op)> = presses
+            .into_iter()
+            .flat_map(|(at, key)| [(at, Op::Press(key)), (at + HOLD, Op::Release(key))])
+            .collect();
+        keys.sort_by_key(|(at, _)| *at);
+        let mut before = 0;
+        let ops = keys.into_iter().flat_map(|(at, op)| {
+            let wait = Duration::from_millis(at - std::mem::replace(&mut before, at));
+            [Op::Wait(wait), op]
+        });
         Ok(Script::new(ops))
     }
 }

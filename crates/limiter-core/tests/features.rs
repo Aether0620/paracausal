@@ -204,7 +204,7 @@ fn flush_works_on_every_provider() {
 
     let mut rig = instance();
     rig.set(Switch::Instance, true);
-    rig.set(Switch::Super30k, true);
+    rig.set(Switch::Infinite30k, true);
     rig.packet(data(1000, 100));
     assert_eq!(rig.command(flush(ProviderId::Tcp30k, Some(false))).len(), 0);
     let sent = rig.command(flush(ProviderId::Tcp30k, Some(true)));
@@ -285,25 +285,19 @@ fn perma_lets_nothing_out() {
 #[test]
 fn motes_suspends_buffering_and_auto_resync() {
     let mut rig = xbox();
-    configure(
-        &mut rig,
-        Config::Motes {
-            auto_untick: Some(ms(5000)),
-        },
-    );
     rig.set(Switch::PveOutbound, true);
+
     rig.set(Switch::Motes, true);
     assert!(!rig.passes(game(true, 500)));
     assert!(!rig.passes(game(false, 500)));
     assert_eq!(rig.held(), 0);
     // A new connection is not let through.
     assert!(!rig.passes(udp(PEER, 3074, true, &message(1, 60))));
-    assert_eq!(
-        rig.engine.snapshot().modules[1].ends_at,
-        Some(rig.t0 + ms(5000))
-    );
+    // It stays on until it is unticked.
+    assert_eq!(rig.engine.snapshot().modules[1].ends_at, None);
     rig.run_to(5000);
-    assert!(!rig.is_on(Switch::Motes));
+    assert!(rig.is_on(Switch::Motes));
+    rig.set(Switch::Motes, false);
     assert!(rig.passes(game(true, 500)));
     rig.packet(game(false, 500));
     assert_eq!(rig.held(), 1);
@@ -537,60 +531,25 @@ fn rate_limit_keeps_up_with_late_polls() {
 }
 
 #[test]
-fn timed_block_overrides_the_ordinary_block() {
+fn another_block_overrides_the_ordinary_one() {
     let mut rig = instance();
-    configure(&mut rig, Config::Timed30k { hold: ms(4000) });
     rig.command(Command::SetOption(ModuleOption::InstanceBuffer, false));
     rig.set(Switch::RateLimit, true);
     rig.set(Switch::Instance, true);
-    rig.set(Switch::Timed30k, true);
+    rig.set(Switch::Ron30k, true);
     rig.packet(data(1000, 100));
-    // The rate limit lets go of it, but the timed block does not.
+    // The rate limit lets go of it, but the other block does not.
     assert!(rig.run_to(1000).is_empty());
     // Neither does unticking 30K without buffering throw it away.
     rig.packet(data(1100, 100));
     assert!(rig.set(Switch::Instance, false).is_empty());
-    assert_eq!(timed_seqs(&rig.run_to(9000)), [(4000, 1000), (4000, 1100)]);
-    assert!(!rig.is_on(Switch::Timed30k));
-
-    // Pressing again stops it early.
-    rig.command(Command::Toggle(Switch::Timed30k));
-    rig.packet(data(1200, 100));
-    let sent = rig.command(Command::Toggle(Switch::Timed30k));
-    assert_eq!(seqs(&sent), [1200]);
-}
-
-/// Sends a segment every 100 ms and returns the times nothing came through.
-fn stalls(rig: &mut Rig, until: u64) -> Vec<(u64, u64)> {
-    let mut stalls = Vec::new();
-    let mut from = None;
-    for time in (0..until).step_by(100) {
-        rig.run_to(time);
-        let seq = 1000 + u32::try_from(time).unwrap();
-        let passed = !rig.packet(data(seq, 100)).is_empty();
-        match (passed, from) {
-            (false, None) => from = Some(time),
-            (true, Some(start)) => {
-                stalls.push((start, time));
-                from = None;
-            }
-            _ => {}
-        }
-    }
-    stalls
+    let sent = rig.command(Command::Toggle(Switch::Ron30k));
+    assert_eq!(seqs(&sent), [1000, 1100]);
 }
 
 #[test]
 fn infinite_30k_closes_the_window_for_15_and_then_14_seconds() {
     let mut rig = instance();
-    // Settings of Super 30K are not for this one.
-    configure(
-        &mut rig,
-        Config::Super30k {
-            stall: ms(2000),
-            auto_untick: Some(ms(3000)),
-        },
-    );
     rig.set(Switch::Infinite30k, true);
     let mut from = 0;
     for stall in [15_000, 14_000, 14_000, 14_000] {
@@ -616,53 +575,13 @@ fn infinite_30k_closes_the_window_for_15_and_then_14_seconds() {
     assert!(rig.set(Switch::Infinite30k, false).is_empty());
     assert_eq!(window(&mut rig, 5, 100), NORMAL);
 
-    // Super 30K has the last word.
+    // It starts again with the long stall.
     rig.set(Switch::Infinite30k, true);
-    rig.set(Switch::Super30k, true);
     let start = u64::try_from((rig.now - rig.t0).as_millis()).unwrap();
-    rig.run_to(start + 2001);
-    assert_eq!(window(&mut rig, 5, 0), PAUSE);
-    rig.set(Switch::Super30k, false);
+    rig.run_to(start + 15_000);
     assert_eq!(window(&mut rig, 5, 0), CLOSED);
-}
-
-#[test]
-fn default_times_and_the_keepalive() {
-    for (switch, blocks) in [
-        (Switch::Timed30k, vec![(0, 13_000)]),
-        (Switch::Deploy30k, vec![(0, 11_000), (14_000, 21_000)]),
-    ] {
-        let mut rig = instance();
-        rig.set(switch, true);
-        assert!(rig.passes(data(1, 73)));
-        assert_eq!(stalls(&mut rig, 30_000), blocks);
-        assert!(!rig.is_on(switch));
-        assert_eq!(rig.held(), 0);
-    }
-}
-
-#[test]
-fn fourth_deploy_blocks_twice_and_stops() {
-    let mut rig = instance();
-    configure(
-        &mut rig,
-        Config::Deploy30k {
-            first: ms(3000),
-            release: ms(400),
-            second: ms(1000),
-        },
-    );
-    rig.set(Switch::Deploy30k, true);
-    let ends_at = |rig: &Rig| {
-        let snapshot = rig.engine.snapshot();
-        let mut modules = snapshot.modules.iter();
-        let module = modules.find(|m| m.module == ModuleId::Deploy30k).unwrap();
-        module.ends_at
-    };
-    assert_eq!(ends_at(&rig), Some(rig.t0 + ms(4400)));
-    assert_eq!(stalls(&mut rig, 9000), [(0, 3000), (3400, 4400)]);
-    assert!(!rig.is_on(Switch::Deploy30k));
-    assert_eq!(ends_at(&rig), None);
+    rig.run_to(start + 15_001);
+    assert_eq!(window(&mut rig, 5, 0), PAUSE);
 }
 
 /// The window an outbound segment leaves with. Checks that nothing else changed.
@@ -692,104 +611,36 @@ const PAUSE: [u8; 2] = [0, 1];
 const NORMAL: [u8; 2] = [0x12, 0x34];
 
 #[test]
-fn super_30k_closes_the_window_and_pauses_for_three_packets() {
+fn infinite_30k_leaves_packets_alone_once_it_is_off() {
     let mut rig = instance();
-    configure(
-        &mut rig,
-        Config::Super30k {
-            stall: ms(3000),
-            auto_untick: None,
-        },
-    );
-    rig.set(Switch::Super30k, true);
-    let mut from = 0;
-    for stall in [3000, 2000, 2000] {
-        for time in (from..=from + stall).step_by(100) {
-            rig.run_to(time);
-            assert_eq!(window(&mut rig, 5, 0), CLOSED, "at {time}");
-            // Nothing is held.
-            assert!(rig.passes(data(1000, 100)));
-        }
-        // It only moves on when a packet goes out, and counts packets, not time.
-        rig.run_to(from + stall + 500);
-        for length in [0, 100, 0] {
-            assert_eq!(window(&mut rig, 5, length), PAUSE);
-        }
-        from += stall + 500;
-    }
-    assert_eq!(window(&mut rig, 5, 0), CLOSED);
-    assert_eq!(rig.held(), 0);
-
-    // A stall is never shorter than 1 s.
-    configure(
-        &mut rig,
-        Config::Super30k {
-            stall: ms(0),
-            auto_untick: None,
-        },
-    );
-    rig.set(Switch::Super30k, false);
-    rig.set(Switch::Super30k, true);
-    let start = u64::try_from((rig.now - rig.t0).as_millis()).unwrap();
-    rig.run_to(start + 1000);
-    assert_eq!(window(&mut rig, 5, 0), CLOSED);
-    rig.run_to(start + 1001);
-    assert_eq!(window(&mut rig, 5, 0), PAUSE);
-}
-
-#[test]
-fn super_30k_leaves_packets_alone_once_it_is_off() {
-    let mut rig = instance();
-    rig.set(Switch::Super30k, true);
+    rig.set(Switch::Infinite30k, true);
     assert_eq!(window(&mut rig, 5, 100), CLOSED);
-    assert!(rig.set(Switch::Super30k, false).is_empty());
+    assert!(rig.set(Switch::Infinite30k, false).is_empty());
     assert_eq!(window(&mut rig, 105, 100), NORMAL);
 
-    configure(
-        &mut rig,
-        Config::Super30k {
-            stall: ms(15_000),
-            auto_untick: Some(ms(4000)),
-        },
-    );
-    rig.set(Switch::Super30k, true);
-    rig.run_to(3999);
+    rig.set(Switch::Infinite30k, true);
     assert_eq!(window(&mut rig, 205, 100), CLOSED);
-    rig.run_to(4000);
-    assert!(!rig.is_on(Switch::Super30k));
-    assert!(rig.saw(|event| matches!(
-        event,
-        Event::SwitchChanged {
-            switch: Switch::Super30k,
-            on: false,
-            reason: Reason::TimedOut
-        }
-    )));
-    assert_eq!(window(&mut rig, 305, 100), NORMAL);
-
-    rig.set(Switch::Super30k, true);
-    assert_eq!(window(&mut rig, 405, 100), CLOSED);
     rig.engine.shutdown(rig.now);
     assert!(!rig.engine.wants_capture());
-    assert_eq!(window(&mut rig, 505, 100), NORMAL);
+    assert_eq!(window(&mut rig, 305, 100), NORMAL);
 }
 
 #[test]
-fn super_30k_works_with_every_other_30k_module() {
+fn infinite_30k_works_with_every_other_30k_module() {
     for other in HOLDERS
         .into_iter()
         .chain([Switch::Slow30k, Switch::LoadHold])
     {
         let mut rig = instance();
-        rig.set(Switch::Super30k, true);
+        rig.set(Switch::Infinite30k, true);
         rig.set(other, true);
         assert_eq!(window(&mut rig, 5, 100), CLOSED);
         assert!(!rig.passes(data(1000, 100)), "{other:?}");
         // Neither takes the other along.
-        rig.set(Switch::Super30k, false);
+        rig.set(Switch::Infinite30k, false);
         assert_eq!(held_by(&rig, other.module()), 1);
         assert_eq!(window(&mut rig, 105, 100), NORMAL);
-        rig.set(Switch::Super30k, true);
+        rig.set(Switch::Infinite30k, true);
         rig.command(Command::Enable(other.module(), false));
         assert_eq!(window(&mut rig, 205, 100), CLOSED);
         assert_eq!(rig.held(), 0);
@@ -798,7 +649,7 @@ fn super_30k_works_with_every_other_30k_module() {
     // A size filter delays the changed packet. IPv6 works as well.
     let mut rig = instance();
     configure(&mut rig, size_filter(ProviderId::Tcp30k, 1, 5000, false));
-    rig.set(Switch::Super30k, true);
+    rig.set(Switch::Infinite30k, true);
     rig.set(Switch::SizeFilter30k, true);
     let raw = tcp6(30_000, segment(false, 5, 77, 100), false);
     assert!(rig.packet(raw).is_empty());
@@ -831,13 +682,7 @@ fn received(sent: &[OutPacket], from: u32) -> u32 {
 #[test]
 fn a_73_byte_keepalive_passes_a_block_and_the_data_stays_complete() {
     // The clock blocks follow DarkLimiter, the others BobLimt. Both do this.
-    for switch in [
-        Switch::Instance,
-        Switch::Ron30k,
-        Switch::AutoJoin,
-        Switch::Timed30k,
-        Switch::Deploy30k,
-    ] {
+    for switch in [Switch::Instance, Switch::Ron30k, Switch::AutoJoin] {
         for rate_limit in [false, true] {
             let mut rig = instance();
             rig.set(switch, true);
@@ -952,7 +797,7 @@ fn packets_report_what_was_done_with_them() {
 
     let mut rig = instance();
     rig.packet(data(900, 100));
-    rig.set(Switch::Super30k, true);
+    rig.set(Switch::Infinite30k, true);
     rig.packet(tcp(30_000, segment(false, 5, 1000, 0)));
     rig.set(Switch::Slow30k, true);
     rig.packet(data(1000, 100));
@@ -1062,13 +907,7 @@ fn load_hold_can_pass_keepalives() {
 }
 
 /// The modules that let everything go when they are turned off.
-const HOLDERS: [Switch; 5] = [
-    Switch::Instance,
-    Switch::Timed30k,
-    Switch::Deploy30k,
-    Switch::Ron30k,
-    Switch::AutoJoin,
-];
+const HOLDERS: [Switch; 3] = [Switch::Instance, Switch::Ron30k, Switch::AutoJoin];
 
 #[test]
 fn turning_off_one_30k_module_keeps_what_another_holds() {
@@ -1106,12 +945,12 @@ fn a_retransmission_joins_the_claims() {
     let mut rig = instance();
     rig.set(Switch::Instance, true);
     rig.packet(data(1000, 100));
-    rig.set(Switch::Timed30k, true);
+    rig.set(Switch::Ron30k, true);
     // Longer, so it replaces the first copy, and it now belongs to both.
     rig.packet(data(1000, 300));
     assert_eq!(rig.held(), 1);
     assert!(rig.set(Switch::Instance, false).is_empty());
-    assert_eq!(seqs(&rig.set(Switch::Timed30k, false)), [1000]);
+    assert_eq!(seqs(&rig.set(Switch::Ron30k, false)), [1000]);
 
     // A module turned off before the retransmission still counts for the data
     // it held.
@@ -1157,7 +996,7 @@ fn everything_at_once_loses_nothing() {
     for switch in [
         Switch::Slow30k,
         Switch::LoadHold,
-        Switch::Super30k,
+        Switch::Infinite30k,
         Switch::RateLimit,
         Switch::SizeFilter30k,
     ] {
@@ -1291,17 +1130,7 @@ fn extreme_settings_are_safe() {
             },
             Config::RateLimit { bytes_per_second },
             Config::Slow30k { delay: time },
-            Config::Timed30k { hold: time },
-            Config::Deploy30k {
-                first: time,
-                release: time,
-                second: time,
-            },
             Config::LoadHold { delay: time },
-            Config::Super30k {
-                stall: time,
-                auto_untick: Some(time),
-            },
             Config::AutoJoin {
                 start: None,
                 end: None,
@@ -1324,7 +1153,7 @@ fn extreme_settings_are_safe() {
         rig.set(Switch::RateLimit, true);
         rig.set(Switch::Slow30k, true);
         rig.set(Switch::SizeFilter30k, true);
-        rig.set(Switch::Super30k, true);
+        rig.set(Switch::Infinite30k, true);
         rig.set(Switch::LoadHold, true);
         rig.packet(data(1000, 100));
         rig.packet(tcp(30_000, segment(false, 5, 1000, 100)));
@@ -1334,7 +1163,7 @@ fn extreme_settings_are_safe() {
         for switch in HOLDERS {
             rig.set(switch, false);
         }
-        rig.set(Switch::Super30k, false);
+        rig.set(Switch::Infinite30k, false);
         for module in [
             ModuleId::Slow30k,
             ModuleId::LoadHold,

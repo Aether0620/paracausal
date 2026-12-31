@@ -501,6 +501,27 @@ mod tests {
     }
 
     #[test]
+    fn settings_with_removed_modules_are_not_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let file = include_str!("../../limiter-model/tests/preview5.json");
+        fs::write(&path, file).unwrap();
+        let (mut storage, loaded) = open(dir.path());
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        assert_eq!(loaded.settings.swaps.quick_open.delay_ms, 650);
+        // The first save keeps the old file as the previous version.
+        storage.save_settings(&loaded.settings);
+        storage.finish();
+        let kept = fs::read_to_string(dir.path().join("settings.json.bak")).unwrap();
+        assert_eq!(kept, file);
+        assert!(!fs::read_to_string(&path).unwrap().contains("drip_flush"));
+        assert_eq!(open(dir.path()).1.settings, loaded.settings);
+        let names = fs::read_dir(dir.path()).unwrap();
+        let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        assert!(!names.into_iter().any(|name| name.contains("corrupt")));
+    }
+
+    #[test]
     fn damaged_settings_are_reported_and_kept() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("settings.json"), "{ broken").unwrap();

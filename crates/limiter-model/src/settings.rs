@@ -11,16 +11,13 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::loose::settings;
 use crate::{BindAction, Binds, Chord, GameKey, KeyTarget, ModuleId, Port, ScreenRect};
 
-/// Loadouts 1 to this have a default click point, worked out from the size of
-/// the game. The others have to be captured.
-pub const DEFAULT_POINT_COUNT: usize = 12;
 /// Loadout slots per swap profile.
 pub const SLOT_COUNT: usize = 20;
 /// Numbered swap profiles, not counting Skip.
 pub const SWAP_PROFILE_COUNT: usize = 5;
 /// Version of the settings file. Raise it when a default changes, and replace
 /// the old one in `Settings::migrate`.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// The wishes of Wish Wall, in the order of [`WishWallSettings::wish`].
 pub const WISHES: [&str; 14] = [
     "Ethereal Key (once per account)",
@@ -161,6 +158,9 @@ settings! {
         release_before_error: bool = true; // chosen
         /// Block 3074 upload for a moment when 7500 is unticked while aiming.
         smooth_release: bool = false;
+        /// 75 Damage: the time from the inventory key that closes the inventory to
+        /// the untick of 7500. The shot comes 50 ms before it.
+        damage_75_untick_ms: u32 = 1500, in 700, 3000;
     }
 }
 
@@ -173,20 +173,6 @@ settings! {
         rate_limit_bps: u32 = 125_000, in 1_000, 10_000_000;
         /// How late 30k Slow makes incoming traffic.
         slow_delay_secs: f32 = 6.0, in 0.1, 60.0;
-        // These four are Dark's.
-        timed_block_secs: f32 = 13.0, in 0.1, 600.0;
-        deploy_first_secs: f32 = 11.0, in 0.1, 600.0;
-        deploy_release_secs: f32 = 3.0, in 0.1, 60.0;
-        deploy_second_secs: f32 = 7.0, in 0.1, 600.0;
-    }
-}
-
-settings! {
-    pub struct Super30kSettings {
-        /// The first stall. Later ones are 1 s shorter.
-        stall_secs: f32 = 15.0, in 1, 120;
-        /// 0 = off.
-        auto_untick_secs: f32 = 0.0, in 0, 600;
     }
 }
 
@@ -215,26 +201,6 @@ settings! {
         duration_secs: f32 = 3.0, in 0.1, 120.0;
         auto_every_load: bool = false;
         keepalives: bool = false;
-    }
-}
-
-settings! {
-    pub struct SwapTriggerSettings {
-        hold_3074_ul: bool = false;
-        hold_27k_ul: bool = false;
-        ul_hold_ms: u32 = 150, in 0, 10_000; // chosen
-        /// 7500 packet length, 0 = any.
-        match_size: u32 = 0, in 0, 65_535;
-        /// Shot Sync ignores swaps for this long after one that fired.
-        cooldown_ms: u32 = 1500, in 0, 60_000; // chosen
-        /// 0 = 2000 ms.
-        flush_delay_ms: u32 = 2000, in 0, 60_000;
-        /// Bytes around `match_size` that still match.
-        match_tolerance: u32 = 0, in 0, 2_000;
-        /// Shot Sync turns off if there is no shot within this time.
-        max_hold_secs: f32 = 30.0, in 1, 600; // chosen
-        /// Both turn off after this long.
-        time_limit_mins: u32 = 30, in 1, 600; // chosen
     }
 }
 
@@ -382,11 +348,9 @@ settings! {
         p27k: HoldSettings = HoldSettings::default();
         p7500: Settings7500 = Settings7500::default();
         p30k: Settings30k = Settings30k::default();
-        super_30k: Super30kSettings = Super30kSettings::default();
         ron_30k: Ron30kSettings = Ron30kSettings::default();
         auto_join: AutoJoinSettings = AutoJoinSettings::default();
         load_manipulation: LoadManipulationSettings = LoadManipulationSettings::default();
-        swap_triggers: SwapTriggerSettings = SwapTriggerSettings::default();
         dialogue_skip: DialogueSkipSettings = DialogueSkipSettings::default();
         size_filters: SizeFilters = SizeFilters::default();
         ground_skate: GroundSkateSettings = GroundSkateSettings::default();
@@ -496,9 +460,6 @@ settings! {
         release_delay_ms: u32 = 500, in 0, 10_000;
         /// "DL extra delay": how much longer downloads stay held after that.
         extra_delay_dl_ms: u32 = 0, in 0, 10_000;
-        /// Has no counterpart in BobLimt and is not shown. Kept so that code
-        /// and files that use it still work.
-        extra_delay_ul_ms: u32 = 0, in 0, 10_000;
     }
 }
 
@@ -508,30 +469,6 @@ impl SwapProfile {
         self.custom_order
             .retain(|slot| (1..=SLOT_COUNT as u8).contains(slot));
         self.custom_order.truncate(200);
-    }
-}
-
-settings! {
-    pub struct QuickSwapSlot {
-        /// The bind only works while this is on.
-        enabled: bool = false;
-        bind: Chord = Chord::default();
-    }
-}
-
-settings! {
-    /// Binds that each equip one loadout, using the click points of profile 1.
-    pub struct QuickSwapSettings => QuickSwapSettings::repair {
-        /// Wait for the inventory to open.
-        settle_ms: u32 = 500, in 0, 10_000;
-        /// Always [`SLOT_COUNT`] long.
-        slots: Vec<QuickSwapSlot> = vec![QuickSwapSlot::default(); SLOT_COUNT];
-    }
-}
-
-impl QuickSwapSettings {
-    fn repair(&mut self) {
-        self.slots.resize_with(SLOT_COUNT, QuickSwapSlot::default);
     }
 }
 
@@ -601,7 +538,6 @@ settings! {
         /// Destiny's key for opening loadouts from the inventory. Always one
         /// key.
         loadout_key: Chord = Chord::new(["Left"]);
-        quick_swap: QuickSwapSettings = QuickSwapSettings::default();
         quick_open: QuickOpenSettings = QuickOpenSettings::default();
         /// For all profiles. `None` until they were recognised once.
         found_slots: Option<FoundSlots> = None;
@@ -743,7 +679,9 @@ settings! {
         // Positions are chosen.
         badges: WidgetSettings = widget(true, 0.5, 0.02);
         activity_timer: WidgetSettings = widget(true, 0.01, 0.02);
+        /// `enabled` also turns the timer itself on, even while the overlay is hidden.
         run_timer: WidgetSettings = widget(false, 0.01, 0.08);
+        /// The same, and its binds.
         first_input_timer: WidgetSettings = widget(false, 0.01, 0.14);
         net_monitor: WidgetSettings = widget(false, 0.99, 0.15);
         key_display: WidgetSettings = widget(false, 0.99, 0.8);
@@ -824,8 +762,6 @@ impl<'de> Deserialize<'de> for BadgeIcons {
 
 settings! {
     pub struct GeneralSettings {
-        first_input_timer: bool = false;
-        run_timer: bool = false;
         /// Hotkeys also work while Destiny is not in front.
         background_binds: bool = false;
         accent: Rgb = Rgb(0x0A, 0xAF, 0x97);
@@ -847,6 +783,8 @@ settings! {
         completed_runs_only: bool = false;
         /// Keep a log of what was turned on and off.
         traffic_log: bool = true; // chosen
+        /// Only the icons of the pages, without their names.
+        sidebar_collapsed: bool = false; // chosen
     }
 }
 
@@ -865,24 +803,23 @@ settings! {
 }
 
 impl Settings {
-    /// Values that are still an old default become the new one.
+    /// Changes the values of a file from an older version. It is saved as one of
+    /// this version. If a default changes, replace the old one here.
     fn migrate(file: &mut serde_json::Map<String, serde_json::Value>) {
-        let version = file.get("version").and_then(serde_json::Value::as_u64);
-        if version.unwrap_or(1) >= 2 {
-            return;
-        }
-        file.remove("version");
-        let old = [
-            ("timed_block_secs", 10.0),
-            ("deploy_first_secs", 10.0),
-            ("deploy_release_secs", 1.0),
-            ("deploy_second_secs", 10.0),
-        ];
-        let p30k = file.get_mut("modules").and_then(|m| m.get_mut("p30k"));
-        if let Some(serde_json::Value::Object(p30k)) = p30k {
-            for (name, default) in old {
-                if p30k.get(name).and_then(serde_json::Value::as_f64) == Some(default) {
-                    p30k.remove(name);
+        let version = file.remove("version").and_then(|v| v.as_u64());
+        if version.is_none_or(|version| version < 3) {
+            // These timers had a second switch in `general`, and both had to be on.
+            for timer in ["run_timer", "first_input_timer"] {
+                let general = file.get("general").and_then(|g| g.get(timer));
+                if general.and_then(|on| on.as_bool()) == Some(true) {
+                    continue;
+                }
+                let widget = file.get_mut("overlay").and_then(|o| o.get_mut(timer));
+                if let Some(widget) = widget {
+                    if !widget.is_object() {
+                        *widget = serde_json::json!({});
+                    }
+                    widget["enabled"] = false.into();
                 }
             }
         }
@@ -961,10 +898,6 @@ impl Settings {
         match target {
             KeyTarget::Bind(action) => self.keybinds.active().binds.get(action),
             KeyTarget::Swap(id) => Some(&self.swaps.get(id).bind).filter(|c| !c.is_empty()),
-            KeyTarget::QuickSwap(i) => {
-                let slot = self.swaps.quick_swap.slots.get(usize::from(i))?;
-                Some(&slot.bind).filter(|c| !c.is_empty())
-            }
             KeyTarget::Game(key) => Some(self.game_key(key)).filter(|c| !c.is_empty()),
         }
     }
@@ -975,11 +908,6 @@ impl Settings {
         match target {
             KeyTarget::Bind(action) => self.keybinds.active_mut().binds.set(action, chord),
             KeyTarget::Swap(id) => self.swaps.get_mut(id).bind = chord,
-            KeyTarget::QuickSwap(i) => {
-                if let Some(slot) = self.swaps.quick_swap.slots.get_mut(usize::from(i)) {
-                    slot.bind = chord;
-                }
-            }
             KeyTarget::Game(key) => match chord.keys().len() {
                 0 => self.reset_game_key(key),
                 1 => *self.game_key_mut(key) = chord,
@@ -989,7 +917,7 @@ impl Settings {
     }
 
     /// Every hotkey the app should register now. Timer binds are left out
-    /// while the first input timer is off, and so are disabled QuickSwap binds.
+    /// while the first input timer is off.
     pub fn hotkeys(&self) -> Vec<(KeyTarget, Chord)> {
         let timer_binds = [
             BindAction::ArmTimer,
@@ -1001,16 +929,12 @@ impl Settings {
             .active()
             .binds
             .iter()
-            .filter(|(a, _)| self.general.first_input_timer || !timer_binds.contains(a))
+            .filter(|(a, _)| self.overlay.first_input_timer.enabled || !timer_binds.contains(a))
             .map(|(a, c)| (KeyTarget::Bind(a), c.clone()));
         let swaps = SwapProfileId::ALL.into_iter().filter_map(|id| {
             let target = KeyTarget::Swap(id);
             self.chord(target).map(|c| (target, c.clone()))
         });
-        let quick = (0..)
-            .zip(&self.swaps.quick_swap.slots)
-            .filter(|(_, slot)| slot.enabled && !slot.bind.is_empty())
-            .map(|(i, slot)| (KeyTarget::QuickSwap(i), slot.bind.clone()));
-        binds.chain(swaps).chain(quick).collect()
+        binds.chain(swaps).collect()
     }
 }

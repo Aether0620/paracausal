@@ -9,14 +9,9 @@ use crate::types::{after, Action, Input};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Wait(Duration),
-    /// Down and up at once, unless the user holds it.
-    Tap(Input),
     Press(Input),
     Release(Input),
-    MoveBy {
-        dx: i32,
-        dy: i32,
-    },
+    MoveBy { dx: i32, dy: i32 },
 }
 
 #[derive(Debug, Default)]
@@ -44,10 +39,6 @@ impl Script {
             match self.ops.pop_front() {
                 None => return true,
                 Some(Op::Wait(time)) => self.until = Some(after(now, time)),
-                Some(Op::Tap(input)) => {
-                    core.press_if_up(input);
-                    core.release(input);
-                }
                 Some(Op::Press(input)) => core.press_if_up(input),
                 Some(Op::Release(input)) => core.release(input),
                 Some(Op::MoveBy { dx: 0, dy: 0 }) => {}
