@@ -108,7 +108,8 @@ fn a_run_from_duality_keeps_every_time() {
         [(0, 30), (650, 680), (2580, 2610), (4040, 4070)]
     );
     assert_eq!(held(&world, RMB)[0], (1130, 2580));
-    assert_eq!(world.set_times(BLOCK_7500, true), [0, 3680]);
+    // Each 35 ms before the click on Lorentz Driver.
+    assert_eq!(world.set_times(BLOCK_7500, true), [440, 3830]);
     assert_eq!(world.set_times(BLOCK_7500, false), shots.map(|t| t + 50));
     assert_eq!(world.set_times(BLOCK_3074_UL, true), shots);
     assert_eq!(world.set_times(BLOCK_3074_UL, false), [2880]);
@@ -127,9 +128,9 @@ fn a_run_from_duality_keeps_every_time() {
 #[test]
 fn a_run_from_lorentz_driver_equips_duality_first() {
     let (_, world) = run(Guns::new(true), 1500);
-    // Ticked at the start, off for the swap to Duality, and on again.
-    assert_eq!(world.set_times(BLOCK_7500, true), [0, 1100]);
-    assert_eq!(world.set_times(BLOCK_7500, false), [30]);
+    // Not before Duality is equipped and the mouse is on Lorentz Driver.
+    assert_eq!(world.set_times(BLOCK_7500, true), [1250]);
+    assert!(world.set_times(BLOCK_7500, false).is_empty());
     assert_eq!(guns(&world).clicks, [475, 1285]);
 }
 
@@ -160,9 +161,11 @@ fn another_exotic_gun_in_the_slot_is_swapped_for_duality_first() {
     let status = m.status();
     assert_eq!(status.state, RunState::Running, "{}", status.text);
     assert!(status.text.contains("shot 3"), "{}", status.text);
-    // Duality was equipped, which the slot showed, before 7500 was held again.
-    assert_eq!(world.set_times(BLOCK_7500, false)[0], 930);
+    // Duality was equipped, which the slot showed, before 7500 was held.
     let first_shot = world.set_times(BLOCK_3074_UL, true)[0];
+    let first_tick = world.set_times(BLOCK_7500, true)[0];
+    assert_eq!(first_tick, guns(&world).clicks[1] - 35);
+    assert_eq!(world.set_times(BLOCK_7500, false)[0], first_shot + 50);
     assert!((3500..4500).contains(&first_shot), "{first_shot}");
     // One click for Duality, then as always.
     assert_eq!(held(&world, F1)[0], (0, 30));
@@ -451,8 +454,8 @@ fn what_is_held_is_kept_for_sending() {
     assert_eq!(
         order,
         [
-            (0, KEEP_7500, true),
-            (0, BLOCK_7500, true),
+            (440, KEEP_7500, true),
+            (440, BLOCK_7500, true),
             (2130, KEEP_3074, true),
             (2130, BLOCK_3074_UL, true),
             (2180, BLOCK_7500, false),
@@ -579,7 +582,7 @@ fn a_click_that_does_nothing_is_repeated_once() {
     // It starts again after 3 s, and Duality is equipped by the third click.
     let tries = |a: &Action| matches!(a, Action::Status(text) if text.contains("try 2 of 5"));
     assert_eq!(world.times(tries), [3500]);
-    assert_eq!(world.set_times(BLOCK_7500, true), [0, 4570]);
+    assert_eq!(world.set_times(BLOCK_7500, true), [4720]);
     assert_eq!(guns(&world).clicks.len(), 4);
     assert_eq!(m.status().state, RunState::Running);
 }
@@ -591,10 +594,10 @@ fn a_shot_without_a_swap_is_noticed() {
     scene.deaf_clicks = 1;
     let (m, world) = run(scene, 6000);
     // The slot is believed after 1 s, and it starts again from Duality.
-    // 7500 is ticked once the mouse has rested on the slot.
+    // 7500 is ticked once the mouse has rested on the slot and on Lorentz Driver.
     let tries = |a: &Action| matches!(a, Action::Status(text) if text.contains("try 2 of 5"));
     assert_eq!(world.times(tries), [3610]);
-    assert_eq!(world.set_times(BLOCK_7500, true)[1], 3610 + 250);
+    assert_eq!(world.set_times(BLOCK_7500, true)[1], 3610 + 250 + 10 + 150);
     assert_eq!(guns(&world).clicks[1], 3610 + 250 + 10 + 150 + 35);
     assert_eq!(m.status().state, RunState::Running);
 }
@@ -843,6 +846,161 @@ fn stopping_with_an_answer_on_its_way_cleans_up() {
                     ends_clean(m, world, reason);
                 }
             }
+        }
+    }
+}
+
+/// Every time 7500 was held: how long after the tick the click on Lorentz Driver, the
+/// shot and the untick came. Nothing may be looked at in between.
+fn holds(world: &World, name: &str) -> Vec<[Option<u64>; 3]> {
+    let mut all: Vec<[Option<u64>; 3]> = Vec::new();
+    let mut since = None;
+    for (time, action) in &world.log {
+        if let Action::SetModule { module, on } = action {
+            if *module == BLOCK_7500 && *on {
+                since = Some(*time);
+                all.push([None; 3]);
+            }
+        }
+        let (Some(tick), Some(hold)) = (since, all.last_mut()) else {
+            continue;
+        };
+        let after = Some(time - tick);
+        match action {
+            Action::RequestImage { .. }
+            | Action::SearchImage { .. }
+            | Action::RequestSample { .. } => panic!("looked at {time} with 7500 held, {name}"),
+            Action::Press(LMB) => {
+                assert_eq!(hold[0], None, "two clicks, {name}");
+                hold[0] = after;
+            }
+            Action::PressIfUp(LMB) => hold[1] = after,
+            Action::SetModule { module, .. } if *module == BLOCK_7500 && since != Some(*time) => {
+                hold[2] = after;
+                since = None;
+            }
+            _ => {}
+        }
+    }
+    all
+}
+
+/// 35 ms to the click, 1690 ms to the shot and 50 ms more.
+const WHOLE: [Option<u64>; 3] = [Some(35), Some(1690), Some(1740)];
+
+#[test]
+fn nothing_is_looked_at_while_7500_is_held() {
+    for (start, scene) in STARTS.into_iter().enumerate() {
+        for latency in [0, 25, 60] {
+            for lost in [vec![], vec![0], vec![1], vec![2, 3]] {
+                let mut scene = scene();
+                scene.lost_clicks.clone_from(&lost);
+                let (mut m, mut world) = ready(scene);
+                world.latency = latency;
+                world.start(&mut m);
+                world.run_to(&mut m, 30_000);
+                let name = format!("start {start}, {latency} ms, lost {lost:?}");
+                let mut holds = holds(&world, &name);
+                // The last one may not be over.
+                holds.pop();
+                assert!(holds.len() > 3, "{name}");
+                assert!(holds.iter().all(|h| *h == WHOLE), "{name}: {holds:?}");
+                clicks_are_in_order(&world, &name);
+            }
+        }
+    }
+}
+
+/// Another gun takes the place where Duality was, so the slot has to show that
+/// Duality is equipped.
+#[test]
+fn the_slot_is_looked_at_before_the_tick() {
+    let (_, world) = run(Guns::third(), 6000);
+    let tick = world.set_times(BLOCK_7500, true)[0];
+    let looks = world.times(|a| {
+        let area = ImageArea::EnergySlot;
+        matches!(a, Action::RequestImage { area: of, .. } if *of == area)
+    });
+    let equipped = guns(&world).clicks[0];
+    assert!(looks.iter().any(|at| (equipped..tick).contains(at)));
+    assert_eq!(holds(&world, "third")[0], WHOLE);
+}
+
+#[test]
+fn it_does_not_hold_7500_while_the_user_holds_the_left_button() {
+    // Before the click was due.
+    let (_, world) = hold_left(Guns::new(false), 300, 1400, 4000);
+    assert_eq!(world.set_times(BLOCK_7500, true), [1400]);
+    assert_eq!(holds(&world, "before"), [WHOLE]);
+
+    // Between the tick at 440 ms and the click.
+    for down in [440, 441, 474] {
+        let (m, world) = hold_left(Guns::new(false), down, 1000, 4000);
+        assert_eq!(world.set_times(BLOCK_7500, true), [440, 1000], "{down}");
+        assert_eq!(world.set_times(BLOCK_7500, false), [down, 2740], "{down}");
+        assert_eq!(guns(&world).clicks[0], 1035, "{down}");
+        assert_eq!(holds(&world, "between")[1], WHOLE);
+        assert!(tries(&world).is_empty(), "{:?}", m.status());
+    }
+
+    // For good: every try fails without it.
+    let (mut m, mut world) = run(Guns::new(false), 450);
+    world.guns.as_mut().unwrap().user_holds = true;
+    world.input(&mut m, LMB, true, ORIGIN);
+    assert!(!world.is_on(BLOCK_7500));
+    world.run_to(&mut m, 2474);
+    assert!(tries(&world).is_empty());
+    world.run_to(&mut m, 2475);
+    assert_eq!(tries(&world).len(), 1);
+    world.run_to(&mut m, 30_000);
+    assert_eq!(world.set_times(BLOCK_7500, true), [440]);
+    ends_clean(m, world, EndReason::TimedOut);
+}
+
+#[test]
+fn a_7500_that_the_user_ticked_is_free_for_the_checks() {
+    // Before the start, and while the mouse rests on the slot or on Lorentz Driver.
+    for (time, free) in [(0, Some(0)), (100, None), (350, None)] {
+        let (mut m, mut world) = ready(Guns::new(false));
+        if time > 0 {
+            world.start(&mut m);
+            world.run_to(&mut m, time);
+        }
+        world.user_sets(&mut m, BLOCK_7500, true);
+        world.expected.insert(BLOCK_7500, false);
+        world.start(&mut m);
+        world.run_to(&mut m, 2500);
+        let off = world.set_times(BLOCK_7500, false);
+        // Ticked in the middle of a check, it is the user's own until the shot.
+        assert_eq!(off.first().copied(), free.or(Some(2180)), "{time}");
+        assert_eq!(off.last(), Some(&2180), "{time}");
+        assert_eq!(guns(&world).clicks, [475]);
+        world.cancel(&mut m);
+        ends_clean(m, world, EndReason::Cancelled);
+    }
+    // Another gun is in the slot: the swap to Duality needs it free.
+    let (mut m, mut world) = run(Guns::new(true), 10);
+    world.user_sets(&mut m, BLOCK_7500, true);
+    world.expected.insert(BLOCK_7500, false);
+    world.run_to(&mut m, 3000);
+    assert_eq!(world.set_times(BLOCK_7500, false), [30, 2990]);
+    assert_eq!(holds(&world, "ticked by the user"), [WHOLE]);
+}
+
+#[test]
+fn stopping_between_the_tick_and_the_click_lets_go() {
+    for time in 435..=480 {
+        for lose_focus in [false, true] {
+            let (mut m, mut world) = run(Guns::new(false), time);
+            assert_eq!(world.is_on(BLOCK_7500), time >= 440);
+            let reason = if lose_focus {
+                world.send(&mut m, Event::Focus(false));
+                EndReason::FocusLost
+            } else {
+                world.cancel(&mut m);
+                EndReason::Cancelled
+            };
+            ends_clean(m, world, reason);
         }
     }
 }

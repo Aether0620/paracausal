@@ -1,11 +1,12 @@
 Limiter build status
 Last updated: 2027-01-01
 
-All 34 items of the next version are built and reviewed. The user has tried
-preview 3, which had items 1 to 26. What they confirmed is listed below. Items 27
-to 34 come from that preview and have not been tried in the game.
-No block has been confirmed in the game. Of the macros, only the sequence of
-75 Damage has.
+Items 1 to 34 of the next version are built and reviewed. The user has tried
+preview 4, which had all of them. What they confirmed is listed below. Items 35 to
+37 come from that preview and are for preview 5. They are built and reviewed, but
+none of the three has been tried in the game.
+No block has been confirmed in the game on its own. Of the macros, only 75 Damage
+has.
 
 Confirmed by the user in preview 1
   keybinds work
@@ -31,6 +32,17 @@ Confirmed by the user in preview 3
   75 Damage: its sequence works in the game (item 10). See items 32 and 34.
 Not confirmed: Find my loadouts (it failed, item 30), the timing of swaps,
 GroundSkate, Wish Wall, Smooth release and the timed 30K modules.
+
+Confirmed by the user in preview 4
+  Test detection finds all 20 slots, in 4 columns and 5 rows, at 1920 x 1080
+  (item 30)
+  the details of a run in a window of their own (items 28 and 29)
+  75 Damage works. They said only that. As far as they tried it, that includes
+  starting from Duality and recognising the guns without own pictures (items 32
+  and 34). Whether the shot gets the health boost is still to be checked, see
+  item 36.
+  overlay texts take the chosen colour (item 27), but see item 37.
+Not confirmed: swaps. The loadout page closed before they were done (item 35).
 
 NEXT VERSION
 This is the only to-do list. Every item is "to do" until it is verified.
@@ -115,7 +127,7 @@ Requested after preview 2. Items 19 to 26 are all built and reviewed.
     (the default) waits until the game has sent the loadout, "Confirmed" until
     the server has confirmed it, "Timer" only for the click delay. QuickSwap
     keeps its fixed pace. The result with all its numbers stays on the Swaps
-    page.
+    page. Item 35 adds a shortest time between clicks.
     Note: Dark itself does not wait for each loadout. It clicks at a set pace,
     counts what the game sends, and checks only the ending loadout.
 22. [confirmed by the user] Home: move the status items into a small, compact
@@ -147,22 +159,23 @@ Requested after preview 2. Items 19 to 26 are all built and reviewed.
     background colours of the app. Built and reviewed: one pair for the overlay,
     and one for each widget if wanted.
 
-Requested after preview 3. Items 27 to 34 are all built and reviewed,
-but not tried in the game.
-27. [to do] Overlay: texts take the colour chosen for the overlay or a widget,
-    not only the icons. Built and reviewed: the colour is used as it is, with a
-    thin outline if it is close to the background. Less important texts are a
-    dimmer shade. Warnings stay red. Without a chosen colour, texts stay white.
-28. [to do] Home > Bungie: the details of a run in a window that can be moved
-    anywhere, also to another monitor. Built and reviewed: a window of its own
-    that can be resized and stays open on other pages. Its place is remembered
-    until Limiter is closed.
-29. [to do] Home > Bungie: clearer details of a run. Built and reviewed: a table
-    of the players, and the weapons of the opened one side by side, with the
-    kills under each name. Precision, abilities and time played are in one small
-    line.
-30. [to do] Find my loadouts fails although the loadout page opens. Likely cause:
-    the search expected 2 columns, and the user's page has 4 columns and 5 rows.
+Requested after preview 3. Items 27 to 34 are all built and reviewed.
+27. [confirmed by the user] Overlay: texts take the colour chosen for the overlay
+    or a widget, not only the icons. Built and reviewed: the colour is used as it
+    is. Less important texts are a dimmer shade. Warnings stay red. Without a
+    chosen colour, texts stay white. Preview 4 drew a thin outline around texts
+    whose colour is close to the background. Item 37 removed it.
+28. [confirmed by the user] Home > Bungie: the details of a run in a window
+    that can be moved anywhere, also to another monitor. Built and reviewed: a
+    window of its own that can be resized and stays open on other pages. Its
+    place is remembered until Limiter is closed.
+29. [confirmed by the user] Home > Bungie: clearer details of a run. Built and
+    reviewed: a table of the players, and the weapons of the opened one side by
+    side, with the kills under each name. Precision, abilities and time played
+    are in one small line.
+30. [confirmed by the user] Find my loadouts fails although the loadout page
+    opens. Likely cause: the search expected 2 columns, and the user's page has
+    4 columns and 5 rows.
     Built and reviewed: the search finds the number of columns and rows itself,
     and no longer moves the mouse. It is now called Test detection.
 31. [to do] Swaps: check that the loadout page is open, and press the key again
@@ -187,7 +200,8 @@ but not tried in the game.
     failed try. After a failed step it starts again from Duality, and after 5
     failures in a row it stops and says at which step. A failed swap to Lorentz
     Driver still costs one shot: it can only be confirmed once the inventory
-    opens after the shot.
+    opens after the shot. In preview 4 it worked when started from Duality.
+    Starting with another gun and trying again are not confirmed.
 33. [to do] Swaps: the loadouts are found automatically during a swap, without a
     search or a capture. Built and reviewed: also for QuickSwap and Dialogue
     Skip. Swaps > Advanced has a test of the detection, and points captured by
@@ -197,7 +211,32 @@ but not tried in the game.
     from the user. Built and reviewed: Limiter gets Bungie's own pictures of both
     guns and their ornaments once, without a key, and 75 Damage looks for all of
     them. A download that was cut off is refused instead of used. A picture that
-    the user took is optional and is tried first.
+    the user took is optional and is tried first. In preview 4 the guns were
+    recognised without own pictures, as far as the user tried it.
+
+Requested after preview 4
+35. [to do] Swaps: the loadout page opens and is closed again before the swaps are
+    done. Built and reviewed. Likely cause, from the user's clip, not proven:
+    Limiter moved the mouse and clicked in the same instant. The game then took
+    the first click at the old mouse position, outside the loadout panel, which
+    closes the page.
+    Now the mouse rests on a slot before the click: 80 ms on the first, 35 ms on
+    later ones. It stays there for 20 ms after a click. This overlaps waits that
+    were there anyway.
+    Clicks on different slots are so at least 55 ms apart, even with a shorter
+    click delay, such as 25 ms. A run that ends after a set time fits fewer swaps
+    then. With "Sent", nothing is lost if the game needs 55 ms or more to send.
+36. [to do] 75 Damage: 7500 is ticked only once Duality is equipped and checked
+    and the mouse is on Lorentz Driver, just before the click, so that the time
+    with 7500 ticked is as short as possible. Built and reviewed: 7500 is ticked
+    35 ms before the click, after every check, so nothing on the screen is looked
+    at while it is held. From the tick to the shot it is now about 1.7 s, unless
+    the user holds the left button (see Known limits). Before, it was about 1.8 to
+    2.1 s, and longer when the screen checks were slow. While the
+    user holds the left button before that click, 7500 stays unticked. If the
+    user had ticked 7500 themselves, it is unticked at the start.
+37. [to do] Overlay: no border around texts whose colour is close to the
+    background. Built and reviewed, not seen on the screen yet.
 
 Dropped by the user
     Damage UL Slow
@@ -221,7 +260,7 @@ checked once by hand (as administrator, Destiny closed, all blocks off)
 2. IMPLEMENTED, NEEDS IN-GAME CHECK
 The code exists and its logic is tested where that is possible without the
 game. No block on real traffic, sent input, sound, AHK script or file dialog has
-been confirmed live.
+been confirmed live, except what 75 Damage uses.
 
 3074
   3074 DL block
@@ -361,8 +400,8 @@ note on Weasel
 Check in game
 
 finding the loadouts (items 20, 30, 33)
-  whether Swaps > Advanced > Test detection finds all slots, with the right
-  number of columns and rows.
+  whether Swaps > Advanced > Test detection finds all slots at sizes other than
+  1920 x 1080.
   what it makes of slots that are unused or still locked.
   whether the loadout key opens the page reliably, and within about 1.2 s on the
   user's PC. If not, the key is pressed again: whether a press while the page is
@@ -372,6 +411,10 @@ finding the loadouts (items 20, 30, 33)
   whether the inventory is recognised at the user's resolution. If not, it stays
   open after a failed swap.
   HDR, ultrawide and 16:10 screens.
+clicks of a swap (item 35)
+  whether the loadout page stays open and the swaps land.
+  whether 80 ms on the first slot and 35 ms on later ones are enough, especially
+  at low frame rates.
 pace of swaps (item 21)
   whether each loadout sends at least 2,000 bytes on 30K, and one that is
   already equipped sends nothing. Limiter counts sent loadouts that way.
@@ -380,17 +423,21 @@ pace of swaps (item 21)
   please pass on the result on the Swaps page: clicks, sent, confirmed, missed.
   whether the first click comes at the right time. A swap starts to click once it
   has seen the loadout slots on the screen.
-75 Damage (items 32 and 34)
-  whether Bungie's pictures match what the game shows, for the plain guns and
-  the two ornaments of each, also with the season watermark on the icon.
+75 Damage (items 32, 34 and 36)
+  whether Bungie's pictures match every look of the guns: plain, the two
+  ornaments of each, and with the season watermark on the icon. The user's own
+  guns were recognised, but which looks they have is not known.
+  whether it starts with another gun than Duality equipped.
   whether the guns are recognised at resolutions other than 1080p, and on HDR,
   ultrawide and 16:10 screens.
   whether 1 s is enough for Lorentz Driver to show in the slot after the shot.
   Longer than that counts as a failed swap.
   how the game reacts if the left button is held while 75 Damage aims.
-75 Damage, GroundSkate, Wish Wall, 7500 Smooth release
-  everything: the times, whether Destiny takes the sent keys and mouse
-  movement, and whether the guns are found on the screen.
+  whether the health boost now works on every shot, and whether 35 ms between
+  ticking 7500 and the click on Lorentz Driver is enough (item 36).
+GroundSkate, Wish Wall, 7500 Smooth release
+  everything: the times, and whether Destiny takes the sent keys and mouse
+  movement.
 hide in menus
   whether Destiny shows Windows' mouse pointer in every menu and nowhere else.
 Wish Wall and the user's mouse
@@ -429,7 +476,8 @@ window with the details of a run (items 28, 29)
   moving it to another monitor, also one with another scaling, resizing it at
   its edges, and whether keybinds can be set while it is open.
 overlay sizes and colours (items 25 to 27)
-  how they look over the game, on the user's screen.
+  how the sizes look over the game, on the user's screen, and the texts without
+  the border (item 37).
 Quick Open
   cannot tell opening the inventory from closing it.
 acknowledgements of replayed TCP packets
@@ -452,6 +500,16 @@ slow loadout page
   if the page takes more than 1.5 s to open, a swap can still fail on a slow PC:
   the game may take a press while the page is opening as "close". Nothing is
   clicked then.
+"Swaps 19 / 20" in the result of a swap
+  this can be too high. It was shown although only 1 loadout was sent. The watch
+  point counts changes of its colour, and it counted the turning character after
+  the page had closed. Trust "sent" and "confirmed" in the result. The counting
+  has not been changed.
+bumping the mouse during a swap
+  just before a click, it can still make that click land beside the slot.
+left button during 75 Damage
+  holding it while 75 Damage aims delays the shot by up to 2 s, with 7500 still
+  ticked. If it is still held then, that is a failed try.
 late send in a swap
   if the game sends the loadout of a missed click late, it can be counted for the
   next click.

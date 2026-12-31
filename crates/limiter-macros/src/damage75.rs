@@ -1,11 +1,14 @@
 //! 75 Damage: swaps between Duality and Lorentz Driver with 7500 held, and
 //! shoots just before 7500 lets go.
 //!
-//! One round: open the inventory, tick 7500, click Lorentz Driver, close the
-//! inventory, aim for a second, shoot, untick 7500. The game only hears of the
-//! swap after the shot, so whether Lorentz Driver was really equipped shows when
-//! the inventory opens again. A round only counts if it was. After any step that did
-//! not work, the ports are released and everything starts again from Duality.
+//! One round: open the inventory, see that Duality is equipped, find Lorentz Driver
+//! and rest the mouse on it, tick 7500, click, close the inventory, aim for a second,
+//! shoot, untick 7500. The shorter 7500 is held, the more reliably the shot counts, so
+//! every look at the screen comes before the tick, and so does the wait for the user to
+//! let go of the left button before the click. The game only hears of the swap after the
+//! shot, so whether Lorentz Driver was really equipped shows when the inventory opens
+//! again. A round only counts if it was. After any step that did not work, the ports are
+//! released and everything starts again from Duality.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,6 +64,8 @@ const ON_GUN: Duration = ms(150);
 /// click again.
 const AFTER_CLICK: Duration = ms(600);
 const CLICK_AGAIN: Duration = ms(1000);
+/// Before the button goes down on a gun, and from the tick of 7500 to the click on
+/// Lorentz Driver: the click must not get out before 7500 is held.
 const BEFORE_CLICK: Duration = ms(35);
 const CLICK: Duration = ms(25);
 /// The menu takes this long to close.
@@ -112,7 +117,7 @@ enum Click {
     Duality,
     /// The same again, because the first did nothing.
     DualityAgain,
-    /// On Lorentz Driver, with 7500 ticked.
+    /// On Lorentz Driver. 7500 is ticked just before it.
     Lorentz,
 }
 
@@ -139,15 +144,16 @@ enum Step {
     Guns {
         since: Instant,
     },
-    /// The mouse is about to press.
+    /// The mouse is about to press. With 7500 ticked if it is for Lorentz Driver.
     Aimed {
         at: Area,
         until: Instant,
         click: Click,
     },
-    /// The user holds the left button, so a click would do nothing.
+    /// The user holds the left button, so a click would do nothing. 7500 is not ticked.
     Waiting {
         at: Area,
+        /// When the click was due.
         since: Instant,
         click: Click,
     },
@@ -344,7 +350,8 @@ impl Damage75 {
             self.shots = 0;
             self.failures = 0;
             self.forget();
-            self.tick();
+            // The user may have ticked it. The checks come first.
+            self.untick();
         }
     }
 
@@ -476,20 +483,8 @@ impl Damage75 {
 
     fn hovered(&mut self, at: Area, then: Then, now: Instant) {
         match then {
-            Then::Find => {
-                if self
-                    .equipped
-                    .is_some_and(|(gun, _)| gun == Some(Gun::Duality))
-                {
-                    self.tick();
-                }
-                self.look_for(Step::Guns { since: now }, now);
-            }
-            Then::Click(click) => {
-                self.core.push(Action::MoveMouse(at.center()));
-                let until = after(now, BEFORE_CLICK);
-                self.step = Step::Aimed { at, until, click };
-            }
+            Then::Find => self.look_for(Step::Guns { since: now }, now),
+            Then::Click(click) => self.aim(at, click, now),
             Then::Check => {
                 let since = self.clicked_at.unwrap_or(now);
                 self.look_for(Step::Leaving { at, since }, now);
@@ -522,34 +517,42 @@ impl Damage75 {
         self.doubt = None;
         self.expected = false;
         self.equipped = Some((gun, at));
-        if gun != Some(Gun::Duality) {
-            self.untick();
-        }
+        // Also if the user has ticked it.
+        self.untick();
         self.hover(at, ON_SLOT, Then::Find, now);
     }
 
     /// Duality has left its place, and Lorentz Driver is there now.
     fn duality_equipped(&mut self, at: Area, now: Instant) {
         self.look = None;
-        self.tick();
         self.hover(at, ON_GUN, Then::Click(Click::Lorentz), now);
     }
 
-    /// Presses the button, once the user does not hold it.
-    fn click(&mut self, at: Area, click: Click, now: Instant) {
+    /// Gets ready to press the button, once the user does not hold it. This is the
+    /// only place that ticks 7500.
+    fn aim(&mut self, at: Area, click: Click, now: Instant) {
         self.core.push(Action::MoveMouse(at.center()));
+        let until = after(now, BEFORE_CLICK);
         if self.left_down {
-            self.next = Some(after(now, HOVER));
-            self.step = Step::Waiting {
-                at,
-                since: now,
-                click,
-            };
-        } else {
-            self.core.press(LEFT);
-            let until = after(now, CLICK);
-            self.step = Step::Clicked { at, until, click };
+            self.wait(at, click, until, now);
+            return;
         }
+        if click == Click::Lorentz {
+            self.tick();
+        }
+        self.step = Step::Aimed { at, until, click };
+    }
+
+    /// Waits for the user to let go of the left button, without 7500. The click was
+    /// due at `due`.
+    fn wait(&mut self, at: Area, click: Click, due: Instant, now: Instant) {
+        self.untick();
+        self.next = Some(after(now, HOVER));
+        self.step = Step::Waiting {
+            at,
+            since: due,
+            click,
+        };
     }
 
     // ---- Looking ----
@@ -809,14 +812,17 @@ impl Damage75 {
                     self.look_for(Step::Slot { since: now }, now);
                 }
                 Step::Hover { at, until, then } if now >= until => self.hovered(at, then, now),
+                Step::Aimed { at, until, click } if self.left_down => {
+                    self.wait(at, click, until, now);
+                }
                 Step::Aimed { at, until, click } if now >= until => {
-                    self.click(at, click, now);
+                    self.core.push(Action::MoveMouse(at.center()));
+                    self.core.press(LEFT);
+                    let until = after(now, CLICK);
+                    self.step = Step::Clicked { at, until, click };
                 }
-                Step::Waiting { at, click, .. } if !self.left_down => {
-                    // The game needs a moment to notice.
-                    let until = after(now, BEFORE_CLICK);
-                    self.step = Step::Aimed { at, until, click };
-                }
+                // The game needs a moment to notice.
+                Step::Waiting { at, click, .. } if !self.left_down => self.aim(at, click, now),
                 Step::Clicked { at, until, click } if now >= until => {
                     self.core.release(LEFT);
                     self.clicked(at, click, now);

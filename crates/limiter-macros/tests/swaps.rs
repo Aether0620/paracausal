@@ -7,7 +7,9 @@ const LEFT: Input = LEFT_KEY;
 
 /// 70 ms for the inventory key, 100 ms wait, 70 ms for the loadout key and 150 ms
 /// wait with the default timing. It looks every 15 ms, counted from 70 ms.
-const FIRST_CLICK: u64 = 400;
+const PAGE_SEEN: u64 = 400;
+/// The pointer goes to the first slot then, and rests there for 80 ms.
+const FIRST_CLICK: u64 = PAGE_SEEN + 80;
 
 fn counted(count: u32) -> SwapProfile {
     SwapProfile {
@@ -50,11 +52,11 @@ fn timed_run_from_menu_to_release() {
     assert_eq!(clicks[1], FIRST_CLICK + 60);
     let slots = world.clicked();
     assert_eq!(slots[..5], [2, 3, 4, 2, 3]);
-    // 2000 ms at one click per 60 ms, then the ending clicks.
-    assert_eq!(slots.len(), 34 + 8);
-    assert_eq!(slots[34..], [1; 8]);
-    let ending: Vec<u64> = clicks[34..].windows(2).map(|w| w[1] - w[0]).collect();
-    assert_eq!(clicks[34], FIRST_CLICK + 2000 + 200);
+    // 1920 ms at one click per 60 ms, then the ending clicks.
+    assert_eq!(slots.len(), 32 + 8);
+    assert_eq!(slots[32..], [1; 8]);
+    let ending: Vec<u64> = clicks[32..].windows(2).map(|w| w[1] - w[0]).collect();
+    assert_eq!(clicks[32], PAGE_SEEN + 2000 + 200);
     assert_eq!(ending, [50, 50, 10, 10, 10, 10, 10]);
 
     // Inventory key opens at the start and closes at the end.
@@ -124,7 +126,7 @@ fn counting_gives_up_after_the_safety_time() {
             assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
             let clicks = world.times(|a| matches!(a, Action::Click(_)));
             // 4 x 500 ms, then the ending clicks.
-            assert!(*clicks.last().unwrap() < FIRST_CLICK + 2000 + 400);
+            assert!(*clicks.last().unwrap() < PAGE_SEEN + 2000 + 400);
             assert_eq!(world.clicked().last(), Some(&1));
             world.assert_clean(&m);
         }
@@ -167,7 +169,7 @@ fn advanced_delay_waits_for_the_swap_to_register() {
 
 #[test]
 fn a_fade_counts_once_per_click() {
-    let (mut m, mut world) = run(counted(5), Screen::Silent, FIRST_CLICK + 70);
+    let (mut m, mut world) = run(counted(5), Screen::Silent, FIRST_CLICK + 20);
     let ids: Vec<u64> = world
         .log
         .iter()
@@ -209,6 +211,10 @@ fn confirmed(settings: SwapProfile, flash_after: Option<u32>, until: u64) -> (Sw
     (m, world)
 }
 
+fn first_move_to(world: &World, slot: u8) -> u64 {
+    world.times(|a| matches!(a, Action::MoveMouse(to) if slot_at(*to) == slot))[0]
+}
+
 fn both_confirms() -> SwapProfile {
     SwapProfile {
         hover_confirm: true,
@@ -229,12 +235,14 @@ fn hover_confirm_clicks_once_the_border_is_white() {
     assert_eq!(world.clicked(), [2, 3, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
     let moves = world.times(|a| matches!(a, Action::MoveMouse(_)));
     let clicks = world.times(|a| matches!(a, Action::Click(_)));
-    assert_eq!(moves[0], FIRST_CLICK);
-    // The first reading afterwards, 1 ms later.
-    assert_eq!(clicks[0], FIRST_CLICK + 1);
+    assert_eq!(moves[0], PAGE_SEEN);
+    // The border is white 1 ms later, but the pointer has to rest.
+    assert_eq!(clicks[0], FIRST_CLICK);
+    // 60 ms from click to click, then the look at the border and 35 ms.
+    assert_eq!(clicks[1], clicks[0] + 20 + 35);
     world.assert_clean(&m);
 
-    // No answer: it moves and clicks after 60 ms anyway.
+    // No answer: it moves after 60 ms anyway, and rests there.
     let (m, world) = confirmed(settings, None, 20_000);
     let clicks = world.times(|a| matches!(a, Action::Click(_)));
     assert_eq!(clicks[0], FIRST_CLICK + 60);
@@ -253,13 +261,18 @@ fn equip_confirm_clicks_again_until_the_flash() {
     let gaps = |flash_after| {
         let (m, world) = confirmed(settings.clone(), flash_after, 20_000);
         world.assert_clean(&m);
-        let moves = world.times(|a| matches!(a, Action::MoveMouse(_)));
         let clicks = world.times(|a| matches!(a, Action::Click(_)));
-        let first = clicks.iter().filter(|time| **time < moves[1]).count();
-        (first, moves[1] - moves[0])
+        let on_first = world
+            .clicked()
+            .iter()
+            .take_while(|slot| **slot == 2)
+            .count();
+        // The move to the next slot.
+        let left = first_move_to(&world, 3);
+        (on_first, left - clicks[0])
     };
-    // The third click, after 120 ms, is the one that flashes.
-    assert_eq!(gaps(Some(3)), (2, 120));
+    // The third click, after 120 ms, is the one that flashes. The pointer stays for 20 ms.
+    assert_eq!(gaps(Some(3)), (3, 140));
     // It gives up after 300 ms, with the slot flashing never or already.
     assert_eq!(gaps(Some(99)).1, 300);
     assert_eq!(gaps(None).1, 300);
@@ -322,8 +335,8 @@ fn quick_swap_equips_one_loadout_and_closes() {
         assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [seen + 500]);
         let clicks = world.times(|a| matches!(a, Action::Click(_)));
         let first = clicks[0];
-        // 70 ms for the key, 200 ms wait, and the next look.
-        assert!((770..790).contains(&(first - seen)), "{first}, {seen}");
+        // 70 ms for the key, 200 ms wait, the next look, and 80 ms on the slot.
+        assert!((850..870).contains(&(first - seen)), "{first}, {seen}");
         assert_eq!(clicks, [0, 30, 60, 90, 120].map(|time| first + time));
         assert_eq!(
             world.times(|a| *a == Action::Press(F1)),
@@ -1221,4 +1234,338 @@ fn a_long_wait_does_not_fail_an_open_page() {
     let (m, world) = with_menu(settled(5000, false), never, 20_000);
     gave_up(&m, &world, true, "never opens");
     assert_eq!(world.set_times(BLOCK_3074_UL, false), [4970]);
+}
+
+/// Settings for every way to click without 30K, each with the screen it needs and
+/// whether that shows the slots.
+fn click_paths() -> Vec<(&'static str, SwapProfile, Option<u32>)> {
+    let base = || SwapProfile {
+        close_inventory: true,
+        ..counted(5)
+    };
+    let hold = ms(20);
+    vec![
+        ("plain", base(), None),
+        (
+            "fast",
+            SwapProfile {
+                click_delay: ms(0),
+                ..base()
+            },
+            None,
+        ),
+        (
+            "held",
+            SwapProfile {
+                click_hold: hold,
+                ..base()
+            },
+            None,
+        ),
+        (
+            "reserved",
+            SwapProfile {
+                reserve_ending: true,
+                ..base()
+            },
+            None,
+        ),
+        (
+            "advanced",
+            SwapProfile {
+                advanced_delay: true,
+                ..base()
+            },
+            None,
+        ),
+        (
+            "hover",
+            SwapProfile {
+                hover_confirm: true,
+                ..base()
+            },
+            Some(1),
+        ),
+        (
+            "hover, no answer",
+            SwapProfile {
+                hover_confirm: true,
+                ..base()
+            },
+            None,
+        ),
+        (
+            "hover, reserved",
+            SwapProfile {
+                hover_confirm: true,
+                reserve_ending: true,
+                ..base()
+            },
+            Some(1),
+        ),
+        (
+            "equip",
+            SwapProfile {
+                equip_confirm: true,
+                ..base()
+            },
+            Some(2),
+        ),
+        (
+            "both, held",
+            SwapProfile {
+                click_hold: hold,
+                ..both_confirms()
+            },
+            Some(1),
+        ),
+        (
+            "one slot",
+            SwapProfile {
+                order: SwapOrder::Custom(vec![2]),
+                ending_loadout: Some(2),
+                ..profile()
+            },
+            None,
+        ),
+        ("QuickSwap", SwapProfile::quick_swap(7, None, ms(500)), None),
+    ]
+}
+
+/// Runs one of [`click_paths`] in a game that sees the pointer late.
+fn late(settings: &SwapProfile, flash: Option<u32>, lag: u64, until: u64) -> (SwapMacro, World) {
+    let change = |world: &mut World| {
+        world.screen = Screen::PerSwap;
+        world.flash_after = flash;
+        world.pointer_lag = lag;
+    };
+    with_menu(settings.clone(), change, until)
+}
+
+/// The user's game closed the page at the first click: it took the click where the
+/// pointer was a frame ago, in the middle of the screen.
+#[test]
+fn every_click_lands_where_the_pointer_rests() {
+    for lag in [0, 11, 33] {
+        for (name, settings, flash) in click_paths() {
+            let name = format!("{name}, {lag} ms");
+            let (m, world) = late(&settings, flash, lag, 20_000);
+            let status = m.status();
+            let done = RunState::Ended(EndReason::Completed);
+            assert_eq!(status.state, done, "{name}: {}", status.text);
+            let taken: Vec<u8> = world.taken.iter().map(|at| slot_at(*at)).collect();
+            assert!(!taken.is_empty(), "{name}");
+            assert_eq!(taken, world.clicked(), "{name}");
+            let rests = world.rests();
+            assert!(rests[0] >= 80, "{name}: {rests:?}");
+            assert!(rests.iter().all(|rest| *rest >= 35), "{name}: {rests:?}");
+            world.assert_clean(&m);
+        }
+    }
+}
+
+#[test]
+fn the_swap_in_dialogue_skip_rests_as_well() {
+    let mut world = World::new();
+    world.pointer_lag = 33;
+    let mut m = DialogueSkip::new(DialogueConfig::default(), profile());
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.packet(&mut m, Port::P30K, Direction::Down, 114);
+    world.run_to(&mut m, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    let rests = world.rests();
+    assert_eq!(rests[0], 80);
+    assert!(rests.iter().all(|rest| *rest >= 35), "{rests:?}");
+    let taken: Vec<u8> = world.taken.iter().map(|at| slot_at(*at)).collect();
+    assert_eq!(taken, world.clicked());
+}
+
+/// 20 ms on the last slot and 35 ms on the next one are part of the wait between two
+/// clicks, unless that is shorter.
+#[test]
+fn the_rest_overlaps_the_click_delay() {
+    for (delay, gap) in [(0, 55), (25, 55), (55, 55), (56, 56), (60, 60), (130, 130)] {
+        let settings = SwapProfile {
+            click_delay: ms(delay),
+            ..profile()
+        };
+        let (_, world) = with_menu(settings, |_| {}, 20_000);
+        let clicks = world.times(|a| matches!(a, Action::Click(_)));
+        assert_eq!(clicks[0], FIRST_CLICK);
+        assert!(
+            clicks[..5].windows(2).all(|w| w[1] - w[0] == gap),
+            "{delay}"
+        );
+        assert_eq!(first_move_to(&world, 3), clicks[0] + 20);
+    }
+}
+
+#[test]
+fn a_stop_or_a_limit_while_it_rests_clicks_nothing() {
+    // The first press would be at 480 ms, and the next at 540 ms.
+    for time in (PAGE_SEEN..FIRST_CLICK).chain(FIRST_CLICK + 1..540) {
+        for lose_focus in [false, true] {
+            let (mut m, mut world) = with_menu(all_ports(), |_| {}, time);
+            let clicks = world.clicked().len();
+            assert_eq!(clicks, usize::from(time > FIRST_CLICK));
+            if lose_focus {
+                world.send(&mut m, Event::Focus(false));
+            } else {
+                world.cancel(&mut m);
+            }
+            world.run_to(&mut m, 5000);
+            assert_eq!(world.clicked().len(), clicks, "{time}");
+            world.assert_clean(&m);
+        }
+    }
+    // The time runs out. One more loadout only comes as the ending.
+    for limit in 0..=140 {
+        for ending_loadout in [None, Some(1)] {
+            let settings = SwapProfile {
+                end_on: EndOn::Time {
+                    duration: ms(limit),
+                },
+                ending_loadout,
+                ..all_ports()
+            };
+            let (m, world) = with_menu(settings, |w| w.pointer_lag = 33, 20_000);
+            assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+            let regular: &[u8] = match limit {
+                0..=80 => &[],
+                81..=140 => &[2],
+                _ => unreachable!(),
+            };
+            let slots = world.clicked();
+            assert_eq!(slots[..regular.len()], *regular, "{limit} ms");
+            let ending = if ending_loadout.is_some() { 8 } else { 0 };
+            assert_eq!(slots[regular.len()..], vec![1; ending], "{limit} ms");
+            assert!(world.rests().iter().all(|rest| *rest >= 35));
+            world.assert_clean(&m);
+        }
+    }
+    // The last swap shows while the pointer is already on the next slot.
+    for hover_confirm in [false, true] {
+        for count in 1..=5 {
+            let settings = SwapProfile {
+                ending_loadout: None,
+                hover_confirm,
+                ..counted(count)
+            };
+            let (m, world) = late(&settings, Some(1), 11, 20_000);
+            assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+            assert_eq!(world.clicked().len(), usize::try_from(count).unwrap());
+        }
+    }
+}
+
+/// Polling only at the deadlines does the same as polling all the time, and no deadline
+/// stays due.
+#[test]
+fn the_deadlines_while_clicking_are_right() {
+    // Without the readings: they pause while the button is held, unless something polls.
+    let log = |world: &World| {
+        let input = |action: &Action| {
+            matches!(
+                action,
+                Action::MoveMouse(_)
+                    | Action::Click(_)
+                    | Action::Press(_)
+                    | Action::Release(_)
+                    | Action::SetModule { .. }
+            )
+        };
+        let all = world.log.iter().filter(|(_, action)| input(action));
+        all.map(|(time, action)| (*time, format!("{action:?}")))
+            .collect::<Vec<_>>()
+    };
+    for (name, settings, flash) in click_paths() {
+        let (_, seldom) = late(&settings, flash, 11, 4000);
+        let (mut m, mut often) = late(&settings, flash, 11, 0);
+        for time in 1..=4000 {
+            often.run_to(&mut m, time);
+            let actions = m.poll(often.now);
+            often.apply(&mut m, actions);
+            let due = m.next_deadline();
+            assert!(due.is_none_or(|due| due > often.now), "{name} at {time}");
+        }
+        assert_eq!(log(&often), log(&seldom), "{name}");
+    }
+}
+
+/// The user bumps the mouse between the ending clicks: it goes back.
+#[test]
+fn every_press_puts_the_pointer_on_the_slot_again() {
+    let (_, world) = with_menu(profile(), |_| {}, 20_000);
+    for pair in world.log.windows(2) {
+        if matches!(pair[1].1, Action::Click(_)) {
+            assert!(matches!(pair[0].1, Action::MoveMouse(_)), "{pair:?}");
+        }
+    }
+}
+
+/// Only the result: in a game that sees the pointer late, the page stays open.
+#[test]
+fn a_swap_works_when_the_game_sees_the_pointer_late() {
+    for lag in [11, 33] {
+        let (m, world) = with_menu(
+            counted(5),
+            |w| {
+                w.screen = Screen::PerSwap;
+                w.pointer_lag = lag;
+            },
+            20_000,
+        );
+        assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+        assert_eq!(m.progress(world.now).confirmed, 5);
+        world.assert_clean(&m);
+    }
+}
+
+/// The swap before the ending shows while hover confirm is busy with the slot after it.
+#[test]
+fn the_ending_replaces_the_slot_it_hovers_over() {
+    let settings = SwapProfile {
+        hover_confirm: true,
+        reserve_ending: true,
+        ..counted(2)
+    };
+    let change = |world: &mut World| {
+        world.screen = Screen::PerSwap;
+        world.latency = 75;
+    };
+    let (m, world) = with_menu(settings, change, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    // The ending can be clicked again before its late answer.
+    let slots = world.clicked();
+    assert_eq!(slots[..2], [2, 1]);
+    assert!(slots[2..].iter().all(|slot| *slot == 1), "{slots:?}");
+    assert!(world.rests().iter().all(|rest| *rest >= 35));
+}
+
+/// The swap before the last two shows while hover confirm is busy with the ending
+/// loadout. That one must not come right before the ending, which would change nothing
+/// then.
+#[test]
+fn hover_confirm_chooses_the_slot_again() {
+    for latency in [0, 25, 50, 75, 100] {
+        let settings = SwapProfile {
+            hover_confirm: true,
+            reserve_ending: true,
+            order: SwapOrder::Custom(vec![2, 1, 3, 4]),
+            ..counted(3)
+        };
+        let change = |world: &mut World| {
+            world.screen = Screen::PerSwap;
+            world.latency = latency;
+        };
+        let (m, world) = with_menu(settings, change, 20_000);
+        let text = m.status().text;
+        let done = RunState::Ended(EndReason::Completed);
+        assert_eq!(m.status().state, done, "{latency} ms: {text}");
+        // Nothing is skipped or done twice but the ending loadout.
+        assert_eq!(world.clicked()[..3], [2, 3, 1], "{latency} ms");
+        assert!(world.rests().iter().all(|rest| *rest >= 35));
+        world.assert_clean(&m);
+    }
 }

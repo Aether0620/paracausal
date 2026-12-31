@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Galley, Key, Painter, Pos2, Rect,
-    Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Key, Painter, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use limiter_model::{
     key_label, AppSnapshot, BadgePosition, Direction, Level, MacroStatus, ModuleId, ModuleState,
@@ -490,25 +490,8 @@ impl Drawing<'_> {
         let galley = self.painter.layout_no_wrap(text.to_owned(), font, color);
         let rect = anchor.anchor_size(pos * self.scale, galley.size());
         let width = rect.width() / self.scale;
-        self.galley(rect.min, galley, color);
+        self.shapes.push(Shape::galley(rect.min, galley, color));
         width
-    }
-
-    /// A text, with a thin outline if the user's colour needs one.
-    fn galley(&mut self, at: Pos2, galley: Arc<Galley>, color: Color32) {
-        if let Some(outline) = self.colors.outline {
-            for side in [
-                vec2(-0.8, 0.0),
-                vec2(0.8, 0.0),
-                vec2(0.0, -0.8),
-                vec2(0.0, 0.8),
-            ] {
-                let (at, galley) = (at + side * self.scale, galley.clone());
-                let shape = Shape::galley_with_override_text_color(at, galley, outline);
-                self.shapes.push(shape);
-            }
-        }
-        self.shapes.push(Shape::galley(at, galley, color));
     }
 
     fn width(&self, text: &str, font: FontId) -> f32 {
@@ -838,7 +821,7 @@ impl Drawing<'_> {
             }
             let at = pos2(24.0, rect.center().y) * self.scale;
             let at = Align2::LEFT_CENTER.anchor_size(at, text.size()).min;
-            self.galley(at, text, self.colors.text);
+            self.shapes.push(Shape::galley(at, text, self.colors.text));
         }
     }
 }

@@ -270,8 +270,13 @@ pub struct World {
     pub failed_searches: usize,
     /// Answers on their way, and when they arrive.
     coming: Vec<(u64, Event)>,
+    /// The game takes a click where the pointer was this many ms ago.
+    pub pointer_lag: u64,
+    /// Where the game took each click while the page was open.
+    pub taken: Vec<Point>,
     clicks_here: u32,
     mouse: Point,
+    moves: Vec<(u64, Point)>,
     equipped: Option<Point>,
     swaps: u32,
 }
@@ -295,8 +300,11 @@ impl World {
             latency: 0,
             failed_searches: 0,
             coming: Vec::new(),
+            pointer_lag: 0,
+            taken: Vec::new(),
             clicks_here: 0,
             mouse: ORIGIN,
+            moves: Vec::new(),
             equipped: None,
             swaps: 0,
         }
@@ -362,8 +370,11 @@ impl World {
                     self.modules.insert(module, on);
                 }
                 Action::MoveMouse(to) => {
+                    if self.mouse != to {
+                        self.clicks_here = 0;
+                    }
                     self.mouse = to;
-                    self.clicks_here = 0;
+                    self.moves.push((time, to));
                 }
                 Action::Click(_) => {
                     assert!(self.menu.page_is_open(time), "no page at {time} ms");
@@ -427,8 +438,21 @@ impl World {
 
     fn clicked_here(&mut self) {
         self.clicks_here += 1;
-        if self.equipped != Some(self.mouse) {
-            self.equipped = Some(self.mouse);
+        let time = self.elapsed();
+        let mut before = self.moves.iter().rev();
+        let seen = before.find(|(at, _)| at + self.pointer_lag <= time);
+        let place = seen.map_or(ORIGIN, |(_, place)| *place);
+        if self.guns.is_none() && self.menu.page_is_open(time) {
+            self.taken.push(place);
+            // The slots are in the left part of the window. A click beside them closes
+            // the page.
+            if !(WINDOW.x..WINDOW.x + 310).contains(&place.x) {
+                self.menu.page_since = None;
+                return;
+            }
+        }
+        if self.equipped != Some(place) {
+            self.equipped = Some(place);
             self.swaps += 1;
         }
     }
@@ -564,13 +588,39 @@ impl World {
 
     /// Slots clicked, in order.
     pub fn clicked(&self) -> Vec<u8> {
-        self.log
-            .iter()
-            .filter_map(|(_, action)| match action {
-                Action::MoveMouse(to) => Some(slot_at(*to)),
-                _ => None,
-            })
-            .collect()
+        let mut mouse = ORIGIN;
+        let mut all = Vec::new();
+        for (_, action) in &self.log {
+            match action {
+                Action::MoveMouse(to) => mouse = *to,
+                Action::Click(_) | Action::Press(LMB) => all.push(slot_at(mouse)),
+                _ => {}
+            }
+        }
+        all
+    }
+
+    /// How long the pointer rested on a slot before the first press there, for every
+    /// slot it was moved to and clicked. It must not leave one within 20 ms of a click.
+    pub fn rests(&self) -> Vec<u64> {
+        let (mut mouse, mut moved, mut up) = (ORIGIN, None, None);
+        let mut all = Vec::new();
+        for (time, action) in &self.log {
+            match action {
+                Action::MoveMouse(to) if *to != mouse => {
+                    let stayed = up.is_none_or(|up| time - up >= 20);
+                    assert!(stayed, "left right after a click at {time} ms");
+                    (mouse, moved) = (*to, Some(*time));
+                }
+                Action::Click(_) | Action::Press(LMB) => {
+                    all.extend(moved.take().map(|moved| time - moved));
+                    up = Some(*time);
+                }
+                Action::Release(LMB) => up = Some(*time),
+                _ => {}
+            }
+        }
+        all
     }
 }
 

@@ -93,8 +93,6 @@ pub struct WidgetColors {
     /// Always a red.
     pub warning: Color32,
     pub background: Color32,
-    /// Around texts whose chosen colour is close to the background.
-    pub outline: Option<Color32>,
 }
 
 impl WidgetColors {
@@ -105,12 +103,10 @@ impl WidgetColors {
         let Some(chosen) = chosen.map(color) else {
             return colors;
         };
-        let hard_to_read = contrast(chosen, on) < MIN_CONTRAST;
         Self {
             text: chosen,
             value: chosen,
             off: on.lerp_to_gamma(chosen, 0.55),
-            outline: hard_to_read.then(|| first_readable(&[BG, TEXT], chosen)),
             ..colors
         }
     }
@@ -142,7 +138,6 @@ impl WidgetColors {
                 on,
             ),
             background: on.gamma_multiply(opacity),
-            outline: None,
         }
     }
 }
@@ -310,7 +305,6 @@ mod tests {
             off: HINT,
             warning: WARNING,
             background: BG,
-            outline: None,
         };
         assert_eq!(colors, expected);
     }
@@ -347,21 +341,17 @@ mod tests {
     fn a_chosen_colour_is_used_for_texts_as_it_is() {
         let (dark, light) = (Rgb(0x0E, 0x0F, 0x11), Rgb(0xF4, 0xF4, 0xF0));
         let accent = Rgb(9, 9, 9);
-        for (chosen, on, outlined) in [
-            (Rgb(0xFF, 0x60, 0xC0), dark, false),
-            (Rgb(0xFF, 0xF0, 0x20), light, true),
-            (Rgb(0x20, 0x10, 0x30), dark, true),
-            (Rgb(0x20, 0x10, 0x30), light, false),
+        for (chosen, on) in [
+            (Rgb(0xFF, 0x60, 0xC0), dark),
+            (Rgb(0xFF, 0xF0, 0x20), light),
+            (Rgb(0x20, 0x10, 0x30), dark),
+            (Rgb(0x20, 0x10, 0x30), light),
         ] {
             let c = WidgetColors::new(Some(chosen), accent, on, 1.0);
             assert_eq!([c.highlight, c.text, c.value], [color(chosen); 3]);
             // Dimmer: closer to the background, but not the same.
             assert!(contrast(c.off, color(on)) < contrast(c.text, color(on)));
             assert_ne!(c.off, color(on));
-            assert_eq!(c.outline.is_some(), outlined, "{chosen} on {on}");
-            if let Some(outline) = c.outline {
-                assert!(contrast(outline, c.text) >= MIN_CONTRAST);
-            }
             let without = WidgetColors::new(None, accent, on, 1.0);
             assert_eq!(c.warning, without.warning, "still a red");
         }

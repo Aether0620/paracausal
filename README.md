@@ -7,7 +7,7 @@ Everything runs on your PC: no sign-in, no uploads, no automatic updates. The ap
 - Six small pictures of the guns that 75 Damage uses, once, without a key. See [Gun pictures](#gun-pictures).
 - Only if you enter your own Bungie API key: your activity, fireteam and recent runs (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
-> **Not yet tested in the game.** The automated tests pass, but no block has been confirmed with Destiny running, and of the macros only the sequence of 75 Damage. See [STATUS.txt](STATUS.txt).
+> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, only 75 Damage has: the user confirmed in preview 4 that it works. See [STATUS.txt](STATUS.txt).
 
 > **Your account is at risk.** Changing game traffic can get an account banned. Use it at your own risk.
 
@@ -48,13 +48,15 @@ If a swap says that it did not find them, go to **Swaps > Advanced** and click *
 - **Confirmed**: the server has confirmed the loadout. Slower.
 - **Timer**: only the click delay.
 
+Clicks on different slots are always at least 55 ms apart, even with a shorter click delay, because the mouse rests on a slot before it clicks.
+
 QuickSwap always uses fixed times. The result of the last swap stays at the top of the Swaps page.
 
 ## 75 Damage
 
 You can start it with any gun equipped, as long as Duality and Lorentz Driver are both in the energy slot or its inventory. It equips Duality first.
 
-- Before it clicks a gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. If you still hold it then, that counts as a failed try.
+- Before it clicks a gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. If you still hold it then, that counts as a failed try. Do not hold it while 75 Damage aims: that delays the shot with 7500 still ticked.
 - If a step fails, it releases the ports and starts again from Duality. After 5 failures in a row it stops and says which step failed last.
 - A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot.
 

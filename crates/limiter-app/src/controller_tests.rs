@@ -2213,6 +2213,26 @@ fn damage_75_lets_go_if_a_port_cannot_be_held() {
     assert!(errors.iter().any(|e| e.message == "send failed."));
 }
 
+/// The tick comes 35 ms before the click on Lorentz Driver.
+#[test]
+fn damage_75_does_not_click_lorentz_driver_if_7500_cannot_be_ticked() {
+    let mut test = ready();
+    test.tap(ModuleId::Damage75);
+    test.world.get().fail.push("send");
+    test.wait(Duration::from_secs(5));
+    assert!(!test.running(MacroId::Damage75));
+    let calls = test.calls();
+    let tick = format!("send {:?}", Command::Set(Switch::Api, true));
+    assert!(calls.contains(&tick), "{calls:?}");
+    assert!(
+        !calls.contains(&"press Mouse(Left)".to_owned()),
+        "{calls:?}"
+    );
+    assert!(!test.controller.is_on(ModuleId::Block7500));
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.world.get().inventory.open);
+}
+
 #[test]
 fn saved_pictures_of_the_guns_are_used_without_asking_again() {
     let start = |icons| {
@@ -2658,15 +2678,85 @@ fn macros_never_untick_7500_through_the_smooth_release() {
     watch(&mut test);
 
     let mut test = start();
-    test.fire(bind(ModuleId::Damage75));
+    damage_75_holds(&mut test);
+    // The helper lets go of everything, and 7500 is only ticked now.
     test.world.get().user_holds = vec!["MouseRight".into()];
     watch(&mut test);
+    // It was the shot that let go, not an early end.
+    assert!(test.running(MacroId::Damage75));
+    assert!(test.controller.is_on(ModuleId::Ul3074));
 
     let mut test = start();
     test.fire(bind(ModuleId::ShotSync));
     let swap = packet(false, 300, PacketOutcome::Passed);
     test.engine(ProviderId::Tcp7500, swap);
     watch(&mut test);
+}
+
+/// 75 Damage unticks what the user has ticked, at the start and once it knows the gun
+/// in the slot.
+#[test]
+fn damage_75_frees_a_ticked_7500_without_a_smooth_release() {
+    let mut settings = ready_settings();
+    settings.modules.p7500.smooth_release = true;
+    let ticked = || {
+        let mut test = Test::with(settings.clone(), true, prepare);
+        test.world.get().user_holds = vec!["F6".into(), "MouseRight".into()];
+        test.set(ModuleId::Block7500, true);
+        test.commands();
+        test
+    };
+    let start = |test: &mut Test, by_key| {
+        if by_key {
+            test.fire(bind(ModuleId::Damage75));
+        } else {
+            test.set(ModuleId::Damage75, true);
+        }
+        test.world.get().user_holds = vec!["MouseRight".into()];
+    };
+    for by_key in [true, false] {
+        // The user would release it smoothly here. A start ends that.
+        let mut test = ticked();
+        test.set(ModuleId::Block7500, false);
+        assert!(test.running(MacroId::SmoothRelease));
+        start(&mut test, by_key);
+        assert!(!test.running(MacroId::SmoothRelease));
+        assert!(!test.controller.is_on(ModuleId::Ul3074));
+        assert!(test.running(MacroId::Damage75));
+
+        for again in [false, true] {
+            let mut test = ticked();
+            start(&mut test, by_key);
+            let off = Command::Set(Switch::Api, false);
+            assert_eq!(test.commands(), [off], "by key: {by_key}");
+            if again {
+                test.set(ModuleId::Block7500, true);
+                for _ in 0..100 {
+                    if test.controller.is_on(ModuleId::Block7500) {
+                        test.wait(Duration::from_millis(5));
+                    }
+                }
+                // Long before the first shot.
+                let on = Command::Set(Switch::Api, true);
+                assert_eq!(test.commands(), [on, off], "by key: {by_key}");
+            }
+            for _ in 0..2000 {
+                test.wait(Duration::from_millis(5));
+                assert!(!test.running(MacroId::SmoothRelease));
+                assert!(test.running(MacroId::Damage75));
+            }
+            // On and off in turn, once for each round.
+            let sent = test.commands().into_iter();
+            let sent: Vec<bool> = sent
+                .filter_map(|command| match command {
+                    Command::Set(Switch::Api, on) => Some(on),
+                    _ => None,
+                })
+                .collect();
+            assert!((4..=8).contains(&sent.len()), "{sent:?}");
+            assert!(sent[0] && sent.windows(2).all(|two| two[0] != two[1]));
+        }
+    }
 }
 
 #[test]

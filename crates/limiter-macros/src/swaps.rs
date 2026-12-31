@@ -26,6 +26,16 @@ const MIN_STEP: Duration = Duration::from_millis(1);
 
 const LEFT_BUTTON: Input = Input::Mouse(MouseButton::Left);
 
+/// The game takes a click where it last saw the pointer, up to a frame ago. A click in
+/// the same moment as a move can land outside the loadout page, and that closes it. So
+/// the pointer rests on a slot this long before the press. Longer before the first
+/// press of a run, as the pointer comes from anywhere.
+const FIRST_REST: Duration = Duration::from_millis(80);
+const REST: Duration = Duration::from_millis(35);
+/// The pointer stays this long after the button came up, or the game could take that
+/// click at the next slot. One frame at 60 per second.
+const STAY: Duration = Duration::from_millis(20);
+
 /// Hover confirm: white border points that have to appear, and the time limit.
 const HOVER_POINTS: u32 = 4;
 const HOVER_LIMIT: Duration = Duration::from_millis(60);
@@ -234,7 +244,8 @@ pub struct SwapProfile {
     pub end_on: EndOn,
     /// What the next click waits for.
     pub pace: Pace,
-    /// Time between clicks. The shortest one, unless the pace is fixed.
+    /// Time between clicks. The shortest one, unless the pace is fixed. Clicks on
+    /// different slots are at least 55 ms apart.
     pub click_delay: Duration,
     /// How long the button is held down for each click.
     pub click_hold: Duration,
@@ -529,6 +540,13 @@ enum Answer {
     Missed,
 }
 
+/// Where the pointer was put, and from when on the button may go down there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Pointer {
+    point: Point,
+    ready: Instant,
+}
+
 /// Runs one [`SwapProfile`].
 #[derive(Debug)]
 pub struct SwapMacro {
@@ -544,6 +562,10 @@ pub struct SwapMacro {
     /// Why nothing was clicked.
     problem: Option<String>,
     pending: Pending,
+    /// `None` before the first slot of a run.
+    pointer: Option<Pointer>,
+    /// When the button last came up.
+    button_up: Option<Instant>,
     position: usize,
     clicks: u32,
     confirmed: u32,
@@ -602,6 +624,8 @@ impl SwapMacro {
             found: None,
             problem: None,
             pending: Pending::Nothing,
+            pointer: None,
+            button_up: None,
             position: 0,
             clicks: 0,
             confirmed: 0,
@@ -863,28 +887,70 @@ impl SwapMacro {
         }
     }
 
-    fn next_slot(&mut self) -> Option<u8> {
+    /// The slot to click next, going by what is known now, and the position in the
+    /// order after it.
+    fn next_slot(&self) -> (Option<u8>, usize) {
         let reserved = self.profile.reserved_ending();
         if self.on_ending {
-            return reserved;
+            return (reserved, self.position);
         }
         // The last regular swap must differ from the ending loadout, or
         // equipping the ending one would not be a new swap.
         let last_regular = self
             .target()
             .is_some_and(|target| self.confirmed.saturating_add(2) >= target);
+        let mut position = self.position;
         for _ in 0..self.order.len() {
-            let slot = self.order.get(self.position % self.order.len()).copied();
-            self.position = (self.position + 1) % self.order.len();
+            let slot = self.order.get(position % self.order.len()).copied();
+            position = (position + 1) % self.order.len();
             if !(last_regular && slot == reserved) {
-                return slot;
+                return (slot, position);
             }
         }
-        None
+        (None, position)
     }
 
-    /// Clicks a point the pointer is on.
+    fn is_on(&self, point: Point) -> bool {
+        self.pointer.is_some_and(|pointer| pointer.point == point)
+    }
+
+    /// Moves the pointer to a point. If it is there already, only in case the user has
+    /// bumped the mouse.
+    fn move_to(&mut self, point: Point, now: Instant) {
+        self.core.push(Action::MoveMouse(point));
+        if !self.is_on(point) {
+            let rest = if self.button_up.is_none() {
+                FIRST_REST
+            } else {
+                REST
+            };
+            self.pointer = Some(Pointer {
+                point,
+                ready: after(now, rest),
+            });
+        }
+    }
+
+    /// When the pointer may leave the last slot, or go to the first.
+    fn may_leave(&self, due: Instant) -> Instant {
+        match self.button_up {
+            Some(up) => after(up, STAY),
+            None => self.clicking_since.unwrap_or(due),
+        }
+    }
+
+    /// When there is something to do for a click that is due at `due`: the move, which
+    /// comes as early as possible, or else the press.
+    fn press_due(&self, point: Point, due: Instant) -> Instant {
+        match self.pointer {
+            Some(pointer) if pointer.point == point => due.max(pointer.ready),
+            _ => self.may_leave(due),
+        }
+    }
+
+    /// Clicks a point that the pointer has rested on.
     fn click(&mut self, point: Point, now: Instant) {
+        self.move_to(point, now);
         self.clicks = self.clicks.saturating_add(1);
         self.changed_since_click = false;
         // For a repeated click, a send since the first one counts.
@@ -907,8 +973,18 @@ impl SwapMacro {
         }
     }
 
+    /// Clicks the slot that [`Self::next_slot`] has chosen.
+    fn click_slot(&mut self, point: Point, now: Instant) {
+        self.position = self.next_slot().1;
+        if self.on_ending {
+            self.ending_clicks = self.ending_clicks.saturating_add(1);
+        }
+        self.click(point, now);
+    }
+
     fn clicked(&mut self, point: Point, now: Instant) {
         self.clicked_at = Some(now);
+        self.button_up = Some(now);
         let confirm = self.profile.equip_confirm
             && !self.paced()
             && matches!(self.step, Step::Clicking { .. });
@@ -930,6 +1006,16 @@ impl SwapMacro {
     /// changed.
     fn pending_step(&mut self, now: Instant) -> bool {
         let read_again = after(now, MIN_STEP);
+        if let Pending::Hover { point, until, .. } = self.pending {
+            if now >= self.hover_due(point, until) {
+                if self.is_on(point) {
+                    self.click_slot(point, now);
+                } else {
+                    self.move_to(point, now);
+                }
+                return true;
+            }
+        }
         match &mut self.pending {
             Pending::Nothing => false,
             Pending::Down { point, until } => {
@@ -942,19 +1028,12 @@ impl SwapMacro {
             }
             Pending::Hover {
                 point,
-                before,
                 sample,
                 sample_at,
-                until,
+                ..
             } => {
                 let point = *point;
-                if now >= *until {
-                    if before.is_none() {
-                        self.core.push(Action::MoveMouse(point));
-                    }
-                    self.click(point, now);
-                    true
-                } else if sample.is_none() && now >= *sample_at {
+                if sample.is_none() && now >= *sample_at {
                     *sample = Some(self.core.request_sample(SampleArea::SlotBorder(point)));
                     *sample_at = read_again;
                     true
@@ -975,6 +1054,7 @@ impl SwapMacro {
                     true
                 } else if now >= *click_at {
                     self.core.push(Action::Click(MouseButton::Left));
+                    self.button_up = Some(now);
                     *click_at = after(now, self.profile.click_delay.max(RECLICK));
                     true
                 } else if sample.is_none() && now >= *sample_at {
@@ -988,6 +1068,14 @@ impl SwapMacro {
         }
     }
 
+    /// When hover confirm is over: the move if there was none, or else the press.
+    fn hover_due(&self, point: Point, until: Instant) -> Instant {
+        match self.pointer {
+            Some(pointer) if pointer.point == point => until.max(pointer.ready),
+            _ => until,
+        }
+    }
+
     /// When `pending_step` has something to do.
     fn pending_deadline(&self) -> Option<Instant> {
         let read = |sample: Option<u64>, at: Instant| sample.is_none().then_some(at);
@@ -995,11 +1083,15 @@ impl SwapMacro {
             Pending::Nothing => None,
             Pending::Down { until, .. } => Some(until),
             Pending::Hover {
+                point,
                 sample,
                 sample_at,
                 until,
                 ..
-            } => read(sample, sample_at).into_iter().chain([until]).min(),
+            } => {
+                let due = self.hover_due(point, until);
+                read(sample, sample_at).into_iter().chain([due]).min()
+            }
             Pending::Equip {
                 sample,
                 sample_at,
@@ -1018,6 +1110,7 @@ impl SwapMacro {
             point,
             before,
             sample,
+            until,
             ..
         } = &mut self.pending
         else {
@@ -1031,10 +1124,11 @@ impl SwapMacro {
         match *before {
             None => {
                 *before = Some(white);
-                self.core.push(Action::MoveMouse(point));
+                self.move_to(point, now);
             }
+            // The press comes once the pointer has rested there.
             Some(before) if white >= before.saturating_add(HOVER_POINTS) => {
-                self.click(point, now);
+                *until = now.min(*until);
             }
             Some(_) => {}
         }
@@ -1073,6 +1167,8 @@ impl SwapMacro {
         };
         self.on_ending =
             self.profile.reserved_ending().is_some() && self.target().is_some_and(|n| n <= 1);
+        self.pointer = None;
+        self.button_up = None;
         self.clicking_since = Some(now);
         self.clicking_until = Some(after(now, limit));
         self.next_sample = self.watching().then_some(now);
@@ -1112,13 +1208,23 @@ impl SwapMacro {
         self.clicked_slot.is_some() && self.clicked_slot == self.profile.ending_loadout
     }
 
+    fn ending_point(&self) -> Option<Point> {
+        self.profile
+            .ending_loadout
+            .and_then(|slot| self.point(slot))
+    }
+
     /// When `ending_step` has something to do.
     fn ending_due(&self, first: Option<Instant>, next: Instant) -> Instant {
-        match (self.answer, first) {
-            (Answer::Sent { at, .. }, _) if self.clicked_ending() => after(at, APPLY_LIMIT),
+        let due = match (self.answer, first) {
+            (Answer::Sent { at, .. }, _) if self.clicked_ending() => {
+                return after(at, APPLY_LIMIT);
+            }
             (_, None) => self.paced_due().unwrap_or(next),
             (_, Some(first)) => next.min(after(first, ENDING_LIMIT)),
-        }
+        };
+        self.ending_point()
+            .map_or(due, |point| self.press_due(point, due))
     }
 
     /// One pass of the ending with the pace of 30K. Returns true if something
@@ -1144,14 +1250,15 @@ impl SwapMacro {
             self.end_ending(EndingResult::NotConfirmed, now);
         } else if first.is_some_and(|first| now >= after(first, ENDING_LIMIT)) {
             self.end_ending(EndingResult::NotSent, now);
+        } else if let Some(point) = self.ending_point().filter(|point| !self.is_on(*point)) {
+            self.move_to(point, now);
         } else {
             self.step = Step::Ending {
                 first: first.or(Some(now)),
                 next: after(now, ENDING_DELAY),
             };
             self.aimed_at = self.profile.ending_loadout;
-            if let Some(point) = self.aimed_at.and_then(|slot| self.point(slot)) {
-                self.core.push(Action::MoveMouse(point));
+            if let Some(point) = self.ending_point() {
                 self.click(point, now);
             }
         }
@@ -1232,6 +1339,24 @@ impl SwapMacro {
         self.step = Step::GiveUp { until };
     }
 
+    /// When the clicking step has something to do for the next slot. Hover confirm
+    /// first looks at the slot without the pointer, so it does not move early.
+    fn slot_due(&self, next: Instant) -> Instant {
+        let due = self.click_due(next);
+        let point = self.next_slot().0.and_then(|slot| self.point(slot));
+        match point {
+            Some(_) if self.profile.hover_confirm => due.max(self.may_leave(due)),
+            Some(point) => self.press_due(point, due),
+            None => due,
+        }
+    }
+
+    /// When `Step::EndingClicks` has something to do.
+    fn ending_click_due(&self, left: u32, next: Instant) -> Instant {
+        let point = self.ending_point().filter(|_| left > 0);
+        point.map_or(next, |point| self.press_due(point, next))
+    }
+
     /// One pass of the clicking step. Returns true if something changed.
     fn click_step(&mut self, next: Instant, now: Instant) -> bool {
         if self.next_sample.is_some_and(|at| now >= at) {
@@ -1268,21 +1393,29 @@ impl SwapMacro {
             self.end_clicking(now, next);
             return true;
         }
+        if matches!(self.pending, Pending::Hover { .. }) && self.next_slot().0 != self.aimed_at {
+            // Another swap has shown since, so it is not that slot's turn any more.
+            self.pending = Pending::Nothing;
+        }
         if self.pending != Pending::Nothing {
             return self.pending_step(now);
         }
-        if now < self.click_due(next) {
+        if now < self.slot_due(next) {
             return false;
         }
-        let slot = self.next_slot();
-        self.aimed_at = slot;
-        if self.on_ending {
-            self.ending_clicks = self.ending_clicks.saturating_add(1);
+        let slot = self.next_slot().0;
+        let point = slot.and_then(|slot| self.point(slot));
+        let hover_confirm = self.profile.hover_confirm;
+        if let Some(point) = point.filter(|point| !hover_confirm && !self.is_on(*point)) {
+            // The slot is chosen again for the press, so this can still change.
+            self.move_to(point, now);
+            return true;
         }
+        self.aimed_at = slot;
         self.step = Step::Clicking {
             next: after(now, self.click_delay()),
         };
-        if let Some(point) = slot.and_then(|slot| self.point(slot)) {
+        if let Some(point) = point {
             if self.profile.hover_confirm {
                 self.pending = Pending::Hover {
                     point,
@@ -1292,8 +1425,7 @@ impl SwapMacro {
                     until: after(now, HOVER_LIMIT),
                 };
             } else {
-                self.core.push(Action::MoveMouse(point));
-                self.click(point, now);
+                self.click_slot(point, now);
             }
         }
         self.show_progress(now);
@@ -1379,16 +1511,17 @@ impl SwapMacro {
             }
             Step::Ending { first, next } => self.ending_step(first, next, now),
             Step::EndingClicks { .. } if self.pending != Pending::Nothing => self.pending_step(now),
-            Step::EndingClicks { left, next } if now >= next => {
-                if left > 0 {
+            Step::EndingClicks { left, next } if now >= self.ending_click_due(left, next) => {
+                let point = self.ending_point().filter(|_| left > 0);
+                if let Some(point) = point.filter(|point| !self.is_on(*point)) {
+                    self.move_to(point, now);
+                } else if left > 0 {
                     let wait = self.ending_wait(left - 1);
                     self.step = Step::EndingClicks {
                         left: left - 1,
                         next: after(now, wait),
                     };
-                    let slot = self.profile.ending_loadout;
-                    if let Some(point) = slot.and_then(|slot| self.point(slot)) {
-                        self.core.push(Action::MoveMouse(point));
+                    if let Some(point) = point {
                         self.click(point, now);
                     }
                 } else if self.profile.close_inventory {
@@ -1569,14 +1702,20 @@ impl Macro for SwapMacro {
                 self.pending_deadline()
             }
             Step::Clicking { next } => [
-                Some(self.pending_deadline().unwrap_or(self.click_due(next))),
+                Some(
+                    self.pending_deadline()
+                        .unwrap_or_else(|| self.slot_due(next)),
+                ),
                 self.next_sample,
                 self.clicking_until,
             ]
             .into_iter()
             .flatten()
             .min(),
-            Step::EndingClicks { next, .. } => Some(self.pending_deadline().unwrap_or(next)),
+            Step::EndingClicks { left, next } => Some(
+                self.pending_deadline()
+                    .unwrap_or_else(|| self.ending_click_due(left, next)),
+            ),
             Step::Ending { first, next } => Some(
                 self.pending_deadline()
                     .unwrap_or_else(|| self.ending_due(first, next)),

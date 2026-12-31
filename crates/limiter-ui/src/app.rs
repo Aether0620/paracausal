@@ -969,36 +969,59 @@ mod tests {
     }
 
     #[test]
-    fn a_colour_close_to_the_background_is_kept_and_gets_an_outline() {
-        use limiter_model::Rgb;
+    fn texts_in_a_colour_close_to_the_background_are_drawn_once_without_a_border() {
+        use limiter_model::{Level, Notification, Rgb};
         let mut settings = Settings::default();
         settings.overlay.net_monitor.enabled = true;
+        settings.overlay.activity_timer.enabled = true;
+        settings.overlay.notifications.enabled = true;
+        // As the user has it.
+        let (chosen, background) = (Rgb(0x56, 0x57, 0x58), Rgb(0x08, 0x08, 0x08));
+        assert!(!crate::theme::stands_out(chosen, background));
+        settings.overlay.color = Some(chosen);
+        settings.overlay.background_color = background;
         let mut h = Harness::new(settings);
         {
             let mut snapshot = lock(&h.fake.snapshot);
             snapshot.game.running = true;
             snapshot.game.focused = true;
+            snapshot.notifications = vec![Notification {
+                text: "Careful".into(),
+                level: Level::Warning,
+            }];
         }
-        // The colour each copy of the text is really drawn in, in order.
-        let drawn = |h: &mut Harness| -> Vec<Color32> {
-            let output = overlay_output(h, vec2(1920.0, 1079.0), 1.0);
-            let shapes = output.shapes.iter().filter_map(|c| match &c.shape {
-                Shape::Text(t) if t.galley.job.text == "3074" => {
+        let output = overlay_output(&mut h, vec2(1920.0, 1079.0), 1.0);
+        // The colour that each text is really drawn in.
+        let drawn: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                Shape::Text(t) => {
                     let own = t.galley.job.sections[0].format.color;
-                    Some(t.override_text_color.unwrap_or(own))
+                    let drawn = t.override_text_color.unwrap_or(own);
+                    Some((t.galley.job.text.as_str(), t.pos, drawn))
                 }
                 _ => None,
-            });
-            shapes.collect()
-        };
-        assert_eq!(drawn(&mut h), [VALUE]);
-        let dark = Rgb(0x20, 0x10, 0x30);
-        h.app.settings.overlay.color = Some(dark);
-        // The text itself comes last, on top.
-        assert_eq!(drawn(&mut h), [TEXT, TEXT, TEXT, TEXT, color(dark)]);
-        let pink = Rgb(0xFF, 0x60, 0xC0);
-        h.app.settings.overlay.color = Some(pink);
-        assert_eq!(drawn(&mut h), [color(pink)]);
+            })
+            .collect();
+        let main = color(chosen);
+        let dim = WidgetColors::new(Some(chosen), chosen, background, 1.0).off;
+        for (text, wanted) in [
+            ("3074", main),
+            ("ACTIVITY", dim),
+            ("Careful", main),
+            ("!", WARNING),
+        ] {
+            let of_text = drawn.iter().filter(|(t, ..)| *t == text);
+            let colors: Vec<_> = of_text.map(|(.., color)| *color).collect();
+            assert_eq!(colors, [wanted], "{text}");
+        }
+        for (n, (text, at, color)) in drawn.iter().enumerate() {
+            assert!([main, dim, WARNING].contains(color), "{text}: {color:?}");
+            let copy =
+                |(t, other, _): &&(&str, Pos2, Color32)| t == text && other.distance(*at) < 5.0;
+            assert_eq!(drawn[n + 1..].iter().filter(copy).count(), 0, "{text}");
+        }
     }
 
     // ---- Title bar ----

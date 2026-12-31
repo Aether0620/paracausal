@@ -48,7 +48,10 @@
 //! ## 75 Damage
 //!
 //! It can start with any gun in the energy slot, and equips Duality first. A round
-//! counts once the slot shows Lorentz Driver after the shot. After a failed step it
+//! counts once the slot shows Lorentz Driver after the shot. 7500 is only ticked once
+//! Duality is equipped, Lorentz Driver was found and the mouse rests on it, 35 ms before
+//! the click, and not while it looks at the screen or waits for the left button before
+//! that click. A start unticks 7500 if the user had ticked it. After a failed step it
 //! releases the ports and starts again from Duality by itself, with a new
 //! [`Action::Status`] ("try 2 of 5"). After 5 failures in a row it ends with
 //! [`EndReason::TimedOut`] and says at which step, and for a gun that was not found
@@ -98,6 +101,9 @@
 //! | `Sent` (default) | when the game has sent the loadout, but not before `click_delay` |
 //! | `Applied` | when the server has acknowledged it |
 //! | `Fixed` | after `click_delay`, as before |
+//!
+//! Clicks on different slots are at least 55 ms apart, whatever the click delay: the
+//! pointer stays for 20 ms after a click and rests on the next slot for 35 ms.
 //!
 //! A click without a send after 180 ms was missed. After 3 in a row, clicks stay
 //! at least 130 ms apart for the rest of the run. The ending loadout is clicked

@@ -9,7 +9,10 @@ use common::*;
 use limiter_macros::*;
 
 /// With the default timing, see `swaps.rs`.
-const FIRST_CLICK: u64 = 400;
+const PAGE_SEEN: u64 = 400;
+const FIRST_CLICK: u64 = PAGE_SEEN + 80;
+/// 20 ms on the last slot after the click and 35 ms on the next one.
+const SHORTEST: u64 = 55;
 
 /// The game and its server: a click on a loadout that is not equipped sends
 /// 2400 bytes in two parts.
@@ -24,6 +27,8 @@ struct Link {
     /// Slots that never send.
     dead: Option<u8>,
     connected: bool,
+    /// See [`World::pointer_lag`].
+    lag: u64,
 }
 
 impl Link {
@@ -34,12 +39,18 @@ impl Link {
             deaf: BTreeSet::new(),
             dead: None,
             connected: true,
+            lag: 0,
         }
     }
 
     /// Runs a swap up to `until` ms after the start.
     fn play(&self, profile: SwapProfile, until: u64) -> (SwapMacro, World) {
-        let mut world = World::new();
+        self.play_in(World::new(), profile, until)
+    }
+
+    fn play_in(&self, world: World, profile: SwapProfile, until: u64) -> (SwapMacro, World) {
+        let mut world = world;
+        world.pointer_lag = self.lag;
         let mut m = SwapMacro::new(profile);
         world.send(&mut m, Event::Focus(true));
         let (mut sent, mut acknowledged) = (0, 0);
@@ -91,6 +102,10 @@ impl Link {
             }
         }
         world.run_to(&mut m, until);
+        // On every path the pointer rests before the press.
+        let rests = world.rests();
+        assert!(rests.iter().take(1).all(|rest| *rest >= 80), "{rests:?}");
+        assert!(rests.iter().all(|rest| *rest >= 35), "{rests:?}");
         (m, world)
     }
 }
@@ -149,8 +164,17 @@ fn the_next_click_comes_with_the_send() {
     );
     assert_eq!(world.clicked(), [2, 3, 4, 2, 3, 1]);
     assert_eq!(clicks(&world)[0], FIRST_CLICK);
-    // 30 ms and 1 ms for the second part.
-    assert_eq!(gaps(&world), [31; 5]);
+    // The send comes after 31 ms, before the pointer has rested on the next slot. It was
+    // on its way to slot 4 when the last one was sent, so it rests on slot 1 from then.
+    let fast = gaps(&world);
+    assert_eq!(fast, [SHORTEST, SHORTEST, SHORTEST, SHORTEST, 31 + 35]);
+    // A slower send costs nothing more.
+    let slow = Link {
+        delay: 80,
+        ..Link::new()
+    };
+    let (_, slow) = slow.play(five(Pace::Sent), 20_000);
+    assert_eq!(gaps(&slow)[..4], [81; 4]);
     let p = m.progress(world.now);
     assert_eq!((p.clicks, p.sent, p.acknowledged, p.missed), (6, 6, 6, 0));
     assert!(p.paced);
@@ -168,7 +192,7 @@ fn the_click_delay_is_the_shortest() {
         ..five(Pace::Sent)
     };
     let (_, world) = Link::new().play(settings.clone(), 20_000);
-    assert_eq!(gaps(&world), [60; 5]);
+    assert_eq!(gaps(&world), [60, 60, 60, 60, 31 + 35]);
     // Held buttons count from the release.
     let settings = SwapProfile {
         click_hold: ms(20),
@@ -183,7 +207,7 @@ fn the_click_delay_is_the_shortest() {
 #[test]
 fn can_wait_for_the_server() {
     let (m, world) = Link::new().play(five(Pace::Applied), 20_000);
-    assert_eq!(gaps(&world), [70; 5]);
+    assert_eq!(gaps(&world), [70, 70, 70, 70, 70 + 35]);
     ended(&m, EndReason::Completed, &["6 sent, 6 confirmed"]);
     // Without an answer it goes on after 500 ms, but nothing counts.
     let silent = Link {
@@ -200,7 +224,8 @@ fn can_wait_for_the_server() {
 fn the_fixed_timing_stays() {
     let (m, world) = Link::new().play(five(Pace::Fixed), 20_000);
     let all = gaps(&world);
-    assert_eq!(all[..4], [25; 4]);
+    // Longer than the 25 ms that were set.
+    assert_eq!(all[..4], [SHORTEST; 4]);
     // The usual ending clicks.
     assert_eq!(all[all.len() - 7..], [50, 50, 10, 10, 10, 10, 10]);
     let p = m.progress(world.now);
@@ -221,8 +246,9 @@ fn without_a_connection_it_uses_the_fixed_timing_and_says_so() {
         ..five(Pace::Sent)
     };
     let (m, world) = offline.play(settings.clone(), 20_000);
-    assert_eq!(gaps(&world)[..19], [25; 19]);
-    assert_eq!(clicks(&world).len(), 20 + 8);
+    // The time counts from when the page was seen.
+    assert_eq!(gaps(&world)[..7], [SHORTEST; 7]);
+    assert_eq!(clicks(&world).len(), 8 + 8);
     ended(
         &m,
         EndReason::Completed,
@@ -255,7 +281,7 @@ fn a_missed_click_is_given_up_after_180_ms() {
     };
     let (m, world) = link.play(five(Pace::Sent), 20_000);
     // Never three in a row, so it stays fast.
-    assert_eq!(gaps(&world), [31, 180, 31, 180, 31, 31, 31]);
+    assert_eq!(gaps(&world), [55, 180, 55, 180, 55, 55, 31 + 35]);
     ended(
         &m,
         EndReason::Completed,
@@ -270,7 +296,7 @@ fn three_misses_in_a_row_slow_it_down_for_good() {
         ..Link::new()
     };
     let (m, world) = link.play(five(Pace::Sent), 20_000);
-    assert_eq!(gaps(&world), [31, 180, 180, 180, 130, 130, 130, 130]);
+    assert_eq!(gaps(&world), [55, 180, 180, 180, 130, 130, 130, 130]);
     assert_eq!(m.progress(world.now).missed, 3);
 }
 
@@ -300,7 +326,7 @@ fn the_ending_is_clicked_until_it_is_sent() {
         ..Link::new()
     };
     let (m, world) = link.play(five(Pace::Sent), 20_000);
-    assert_eq!(gaps(&world)[4..], [31, 60, 60, 60, 60]);
+    assert_eq!(gaps(&world)[4..], [31 + 35, 60, 60, 60, 60]);
     ended(
         &m,
         EndReason::Completed,
@@ -315,7 +341,7 @@ fn the_ending_is_clicked_until_it_is_sent() {
         ..Link::new()
     };
     let (m, world) = slow.play(five(Pace::Sent), 20_000);
-    assert_eq!(gaps(&world)[4..], [71, 60]);
+    assert_eq!(gaps(&world)[4..], [71 + 35, 60]);
     ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
 }
 
@@ -434,7 +460,7 @@ fn a_time_limit_while_the_button_is_down_waits_for_the_release() {
                     // Only the release can happen now.
                     assert!(due > world.now, "{pace:?}, {limit} ms: due all the time");
                 }
-                let end = FIRST_CLICK + limit;
+                let end = PAGE_SEEN + limit;
                 let before = world.elapsed();
                 world.now = world.now.max(due);
                 let actions = m.poll(world.now);
@@ -463,7 +489,7 @@ fn screen_checks_that_30k_replaces_are_off() {
         ..five(Pace::Sent)
     };
     let (_, world) = Link::new().play(settings, 20_000);
-    assert_eq!(gaps(&world), [31; 5]);
+    assert_eq!(gaps(&world), [55, 55, 55, 55, 31 + 35]);
     let samples = world.times(|a| matches!(a, Action::RequestSample { .. }));
     // Only the look for the inventory.
     assert_eq!(samples, [70]);
@@ -542,6 +568,7 @@ fn random_links_settings_and_stops_always_clean_up() {
                 None
             },
             connected: rng.chance(80),
+            lag: rng.below(34),
         };
         let label = format!("seed {seed}: {pace:?}, {end_on:?}, {link:?}");
         if rng.chance(50) {
@@ -595,5 +622,118 @@ fn a_second_run_starts_fresh() {
         world.assert_clean(&m);
         // Still in use.
         upload(&mut world, &mut m, run * 2400, 0);
+    }
+}
+
+/// The game takes each click where the pointer was a frame ago.
+#[test]
+fn a_game_that_sees_the_pointer_late_takes_every_click() {
+    for lag in [0, 11, 33] {
+        for pace in [Pace::Sent, Pace::Applied, Pace::Fixed] {
+            for hold in [0, 20] {
+                for delay in [5, 30, 90] {
+                    let link = Link {
+                        lag,
+                        delay,
+                        ..Link::new()
+                    };
+                    let settings = SwapProfile {
+                        click_hold: ms(hold),
+                        ..five(pace)
+                    };
+                    let (m, world) = link.play(settings, 20_000);
+                    ended(&m, EndReason::Completed, &["5 / 5"]);
+                    let taken: Vec<u8> = world.taken.iter().map(|at| slot_at(*at)).collect();
+                    assert_eq!(taken, world.clicked(), "{lag} ms, {pace:?}, {delay} ms");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_send_before_the_first_press_is_not_the_macros() {
+    let mut world = World::new();
+    let mut m = SwapMacro::new(five(Pace::Sent));
+    world.send(&mut m, Event::Focus(true));
+    upload(&mut world, &mut m, 0, 0);
+    world.start(&mut m);
+    world.run_to(&mut m, FIRST_CLICK - 1);
+    assert_eq!(world.times(|a| matches!(a, Action::MoveMouse(_))), [400]);
+    upload(&mut world, &mut m, 2400, 0);
+    assert_eq!(m.progress(world.now).sent, 0);
+    world.run_to(&mut m, FIRST_CLICK + 179);
+    // Waiting for its own send, since the press and not since the move.
+    assert_eq!(clicks(&world), [FIRST_CLICK]);
+    world.run_to(&mut m, FIRST_CLICK + 180);
+    assert_eq!(clicks(&world), [FIRST_CLICK, FIRST_CLICK + 180]);
+    assert_eq!(m.progress(world.now).missed, 1);
+}
+
+/// The time is up while the pointer still rests on the first slot. The ending loadout
+/// is the first one clicked then, so it rests as long.
+#[test]
+fn an_ending_that_is_the_first_click_rests_longer() {
+    for limit in (0..80).step_by(3) {
+        let settings = SwapProfile {
+            end_on: EndOn::Time {
+                duration: ms(limit),
+            },
+            ..five(Pace::Sent)
+        };
+        let (m, world) = Link::new().play(settings, 20_000);
+        ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
+        assert_eq!(world.clicked(), [1], "{limit} ms");
+        assert!(world.rests()[0] >= 80, "{limit} ms: {:?}", world.rests());
+    }
+}
+
+/// The profile of the user whose page closed: 20 swaps counted on the screen at the
+/// pace of 30K, with the last one kept for the ending loadout.
+#[test]
+fn twenty_counted_swaps_and_a_reserved_ending() {
+    for lag in [0, 11, 33] {
+        for delay in [5, 30, 90] {
+            for latency in [0, 25, 60] {
+                let link = Link {
+                    lag,
+                    delay,
+                    ..Link::new()
+                };
+                let mut settings = SwapProfile {
+                    pace: Pace::Sent,
+                    end_on: EndOn::Swaps { count: 20 },
+                    watch_point: Some(Point { x: 1, y: 1 }),
+                    click_delay: ms(25),
+                    advanced_delay: true,
+                    reserve_ending: true,
+                    close_inventory: true,
+                    ..profile()
+                };
+                for (number, slot) in (1..).zip(&mut settings.slots) {
+                    slot.enabled = [13, 14, 17, 18].contains(&number);
+                }
+                let mut world = World::new();
+                world.screen = Screen::PerSwap;
+                world.latency = latency;
+                let (m, world) = link.play_in(world, settings, 30_000);
+                let name = format!("{lag} ms, send {delay} ms, screen {latency} ms");
+                ended(&m, EndReason::Completed, &["20 / 20", "confirmed"]);
+                let slots = world.clicked();
+                let regular = slots.iter().take_while(|slot| **slot != 1).count();
+                let (regular, ending) = slots.split_at(regular);
+                // Again after 60 ms if it is not sent by then.
+                let times = if delay < 60 { 1 } else { 2 };
+                assert_eq!(ending, vec![1; times], "{name}");
+                // One more if the screen shows the 19th swap only after the next click.
+                assert!((19..=20).contains(&regular.len()), "{name}: {slots:?}");
+                let order = [13, 14, 17, 18].iter().cycle();
+                assert!(regular.iter().eq(order.take(regular.len())), "{slots:?}");
+                let taken: Vec<u8> = world.taken.iter().map(|at| slot_at(*at)).collect();
+                assert_eq!(taken, slots, "{name}");
+                assert!(gaps(&world).iter().all(|gap| *gap >= SHORTEST), "{name}");
+                world.assert_clean(&m);
+            }
+        }
     }
 }
