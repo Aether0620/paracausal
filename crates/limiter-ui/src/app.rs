@@ -1452,6 +1452,7 @@ mod tests {
 
     #[test]
     fn without_a_key_home_only_shows_the_connection_and_a_hint() {
+        let began = Instant::now();
         let mut h = Harness::new(Settings::default());
         let shown = texts(&h.frame(vec![]));
         for wanted in ["INSTANCE", "not in one", "Activity and fireteam"] {
@@ -1467,9 +1468,10 @@ mod tests {
             snapshot.instance.server = Some("1.2.3.4:30000".into());
         }
         let shown = texts(&h.frame(vec![]));
-        for wanted in ["in an instance", "server 1.2.3.4:30000", "1:15"] {
+        for wanted in ["in an instance", "server 1.2.3.4:30000"] {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
+        assert!(shows_clock(&shown, 75, began), "{shown:?}");
         for gone in ["30K speed", "Run timer"] {
             assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
         }

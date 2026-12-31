@@ -1689,6 +1689,11 @@ impl Controller {
     }
 
     fn status(&mut self, id: MacroId, mut text: String, now: Instant) {
+        let status = self.macros.get(id).status();
+        if matches!(status.state, RunState::Ended(_)) && status.text != text {
+            // Progress from just before the end. The result comes next.
+            return;
+        }
         let time = if self.keep_swap_result(id, &text, now) {
             RESULT_TIME
         } else {

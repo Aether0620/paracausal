@@ -3025,22 +3025,48 @@ fn a_swap_knows_the_30k_connection_from_before_its_start() {
 
 #[test]
 fn dialogue_skip_knows_the_30k_connection_too() {
+    // The time limit falls into every part of a click, also while the button is
+    // down.
+    for at_most_ms in (4900..5100).step_by(10) {
+        let mut settings = paced_settings();
+        settings.swaps.skip = settings.swaps.profiles[0].clone();
+        settings.swaps.skip.at_most_ms = at_most_ms;
+        let mut test = Test::new(settings);
+        Uploads { sent: 700 }.report(&mut test);
+        test.fire(bind(ModuleId::DialogueSkip));
+        test.engine(ProviderId::Tcp30k, packet(true, 114, PacketOutcome::Passed));
+        // Nothing is sent, so all clicks count as missed.
+        test.wait(Duration::from_secs(9));
+        assert!(!test.running(MacroId::Dialogue));
+        let result = test.snapshot().swap_result.clone().unwrap();
+        assert_eq!((&result.name[..], result.good), ("Skip profile", false));
+        assert!(result.text.contains(" missed"), "{result:?}");
+        assert!(!result.text.contains("No 30K connection"), "{result:?}");
+    }
+}
+
+#[test]
+fn only_the_result_of_a_swap_becomes_a_notification() {
+    // Nothing comes after the last send, so its last progress and its result
+    // come at once.
     let mut settings = paced_settings();
-    settings.swaps.skip = settings.swaps.profiles[0].clone();
-    // Not while the button is down: the macro is then due all the time until it
-    // is up, and this clock only moves on when nothing is due.
-    settings.swaps.skip.at_most_ms = 4900;
+    let profile = &mut settings.swaps.profiles[0];
+    profile.port_3074 = false;
+    profile.ending_loadout = 0;
+    profile.close_inventory = false;
+    // The game sends it after the click, and later than the click delay.
+    profile.click_confirm_ms = 1;
+    profile.click_delay_ms = 1;
     let mut test = Test::new(settings);
-    Uploads { sent: 700 }.report(&mut test);
-    test.fire(bind(ModuleId::DialogueSkip));
-    test.engine(ProviderId::Tcp30k, packet(true, 114, PacketOutcome::Passed));
-    // Nothing is sent, so all clicks count as missed.
-    test.wait(Duration::from_secs(9));
-    assert!(!test.running(MacroId::Dialogue));
-    let result = test.snapshot().swap_result.clone().unwrap();
-    assert_eq!((&result.name[..], result.good), ("Skip profile", false));
-    assert!(result.text.contains(" missed"), "{result:?}");
-    assert!(!result.text.contains("No 30K connection"), "{result:?}");
+    let mut uploads = Uploads { sent: 0 };
+    uploads.report(&mut test);
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    uploads.play(&mut test);
+    let snapshot = test.snapshot();
+    let result = snapshot.swap_result.clone().unwrap();
+    assert!(result.good, "{result:?}");
+    let notes: Vec<_> = snapshot.notifications.iter().map(|n| &n.text).collect();
+    assert_eq!(notes, [&result.text]);
 }
 
 #[test]

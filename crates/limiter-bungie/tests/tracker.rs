@@ -962,6 +962,29 @@ fn a_failed_report_says_why_and_can_be_tried_again() {
 }
 
 /// The requests since the last call: the host and whether it is for a report.
+#[test]
+fn a_failure_is_forgotten_with_its_run() {
+    let mut test = Test::new();
+    test.rule("PostGameCarnageReport/", error(404, 1653, 0));
+    test.wait(Duration::from_secs(1));
+    test.open(3);
+    assert!(matches!(test.run(3).report, RunReport::Failed(_)));
+    // It stays while the run is in the list.
+    test.tracker.command(Command::OpenRun(None));
+    test.tracker.command(Command::Refresh);
+    test.wait(Duration::from_secs(10));
+    assert!(matches!(test.run(3).report, RunReport::Failed(_)));
+    // Gone from the list, and back.
+    test.rule("Character/12/", ok(json!({ "activities": [] })));
+    test.tracker.command(Command::Refresh);
+    test.wait(Duration::from_secs(10));
+    assert!(test.state().runs.iter().all(|run| run.id != 3));
+    test.unrule();
+    test.tracker.command(Command::Refresh);
+    test.wait(Duration::from_secs(10));
+    assert_eq!(test.run(3).report, RunReport::NotAsked);
+}
+
 fn hosts(test: &Test) -> Vec<(Host, bool)> {
     let asked = std::mem::take(&mut test.bungie.0.lock().unwrap().asked);
     let of = |r: &Request| (r.host, r.path.contains("CarnageReport"));

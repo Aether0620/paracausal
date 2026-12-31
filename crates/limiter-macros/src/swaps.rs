@@ -1621,6 +1621,10 @@ impl Macro for SwapMacro {
     fn next_deadline(&self) -> Option<Instant> {
         match self.step {
             Step::Idle => None,
+            // Nothing else is done before the release, not even at the time limit.
+            Step::Clicking { .. } if matches!(self.pending, Pending::Down { .. }) => {
+                self.pending_deadline()
+            }
             Step::Clicking { next } => [
                 Some(self.pending_deadline().unwrap_or(self.click_due(next))),
                 self.next_sample,

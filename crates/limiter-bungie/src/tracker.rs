@@ -652,6 +652,9 @@ impl Tracker {
             found.sort_by_key(|run| std::cmp::Reverse((run.started, run.id)));
         }
         self.runs = found;
+        let runs = &self.runs;
+        self.failed
+            .retain(|id, _| runs.iter().any(|run| run.id == *id));
         self.state.history = HistoryState::Ready;
     }
 

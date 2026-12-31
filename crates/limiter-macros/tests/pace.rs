@@ -407,6 +407,54 @@ fn the_time_limit_ends_a_run_without_sends() {
 }
 
 #[test]
+fn a_time_limit_while_the_button_is_down_waits_for_the_release() {
+    let mut in_a_hold = 0;
+    for limit in 1..=200 {
+        for (pace, watch_point) in [
+            (Pace::Fixed, None),
+            (Pace::Fixed, Some(Point { x: 1, y: 1 })),
+            (Pace::Sent, None),
+        ] {
+            let settings = SwapProfile {
+                click_hold: ms(20),
+                watch_point,
+                end_on: EndOn::Sent {
+                    count: 100,
+                    at_most: ms(limit),
+                },
+                ..five(pace)
+            };
+            let mut world = World::new();
+            let mut m = SwapMacro::new(settings);
+            upload(&mut world, &mut m, 0, 0);
+            world.start(&mut m);
+            let mut polls = 0;
+            while let Some(due) = m.next_deadline() {
+                if world.held.contains(&LMB) {
+                    // Only the release can happen now.
+                    assert!(due > world.now, "{pace:?}, {limit} ms: due all the time");
+                }
+                let end = FIRST_CLICK + limit;
+                let before = world.elapsed();
+                world.now = world.now.max(due);
+                let actions = m.poll(world.now);
+                in_a_hold += u32::from(
+                    before < end
+                        && world.elapsed() > end
+                        && actions.contains(&Action::Release(LMB)),
+                );
+                world.apply(&mut m, actions);
+                polls += 1;
+                assert!(polls < 5000, "{pace:?}, {limit} ms: never ends");
+            }
+            ended(&m, EndReason::TimedOut, &[]);
+            world.assert_clean(&m);
+        }
+    }
+    assert!(in_a_hold > 50, "{in_a_hold}: hardly tested");
+}
+
+#[test]
 fn screen_checks_that_30k_replaces_are_off() {
     let settings = SwapProfile {
         advanced_delay: true,
