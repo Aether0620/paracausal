@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use limiter_model::{
     BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunReport, Secret,
+    RUNS_SHOWN,
 };
 use serde_json::Value;
 
@@ -13,8 +14,8 @@ use crate::Command;
 
 /// How often to look at the current activity while Destiny runs.
 const LIVE_GAP: Duration = Duration::from_secs(5);
-/// Runs shown, and asked for per character.
-const RUNS: usize = 5;
+/// Runs asked for per character, so that there are some completed ones.
+const RUNS: usize = 50;
 /// A run that just ended can be missing in the history. Asks once more.
 const LATE_RUN: Duration = Duration::from_secs(30);
 /// Shortest time between two refreshes by the user.
@@ -105,8 +106,12 @@ pub struct Tracker {
     /// `None` for activities that could not be looked up.
     names: HashMap<u32, Option<String>>,
     reports: HashMap<i64, Report>,
-    /// Without a report for now. Asked for again with the next history.
-    missing: HashSet<i64>,
+    /// Why there is no report.
+    failed: HashMap<i64, &'static str>,
+    /// The run the user looks at.
+    open: Option<i64>,
+    /// Its report still has to be asked for.
+    wants_report: bool,
     runs: Vec<PastRun>,
     state: BungieState,
 }
@@ -132,7 +137,9 @@ impl Tracker {
             late_at: None,
             names: HashMap::new(),
             reports: HashMap::new(),
-            missing: HashSet::new(),
+            failed: HashMap::new(),
+            open: None,
+            wants_report: false,
             runs: Vec::new(),
             state: BungieState::default(),
         }
@@ -176,7 +183,29 @@ impl Tracker {
                 self.live_at = None;
             }
             Command::Refresh => self.wants_refresh = true,
+            Command::OpenRun(run) => self.open_run(run),
         }
+    }
+
+    fn open_run(&mut self, run: Option<i64>) {
+        self.open = run.filter(|id| self.runs.iter().any(|run| run.id == *id));
+        // One without the detailed counts may have them by now.
+        let have = |id| self.reports.get(id).is_some_and(|r| r.complete);
+        self.wants_report = self.open.as_ref().is_some_and(|id| !have(id));
+        if let Some(id) = self.open.filter(|_| self.wants_report) {
+            if self.stopped {
+                self.failed.insert(id, self.state.status.help());
+                self.wants_report = false;
+            } else {
+                self.failed.remove(&id);
+                self.asked = true;
+                // The user need not wait for our own pause after an error.
+                if !self.limited {
+                    self.blocked_until = None;
+                }
+            }
+        }
+        self.show();
     }
 
     /// Asks at most one question. Returns when to call this again, or `None` if
@@ -266,7 +295,6 @@ impl Tracker {
 
     fn start_history(&mut self, expects_new: bool) {
         if let Account::Known { characters, .. } = &self.account {
-            self.missing.clear();
             if self.state.history != HistoryState::Ready {
                 self.state.history = HistoryState::Loading;
             }
@@ -290,6 +318,10 @@ impl Tracker {
         if self.playing && self.live_at.is_none_or(|at| now.instant >= at) {
             return Some(Job::Live(member));
         }
+        // The user is looking at it, so it comes first.
+        if let Some(id) = self.open.filter(|_| self.wants_report) {
+            return Some(Job::Report(member, id));
+        }
         let current = self.current.map(|(hash, _)| hash);
         let unnamed = |hash: &u32| *hash != 0 && !self.names.contains_key(hash);
         if let Some(hash) = current.filter(unnamed) {
@@ -301,9 +333,6 @@ impl Tracker {
         for run in &self.runs {
             if unnamed(&run.activity) {
                 return Some(Job::Name(run.activity));
-            }
-            if !self.reports.contains_key(&run.id) && !self.missing.contains(&run.id) {
-                return Some(Job::Report(member, run.id));
             }
         }
         None
@@ -337,7 +366,12 @@ impl Tracker {
             | Failure::Offline),
         ) = result
         {
-            return self.fail(failure, now);
+            self.fail(failure, now);
+            if let Job::Report(_, id) = job {
+                // It is asked for again after the wait, while it is open.
+                self.failed.insert(id, self.state.status.help());
+            }
+            return;
         }
         match job {
             Job::Search => match result.map(|found| api::members(&found)) {
@@ -361,17 +395,29 @@ impl Tracker {
             }
             Job::History(..) => self.read_history(result.ok(), now),
             Job::Report(member, id) => {
-                let report = result.ok().and_then(|r| api::players(&r, member.id));
+                self.wants_report = false;
+                let report = result
+                    .and_then(|report| api::players(&report, member.id).ok_or(Failure::NotFound));
                 match report {
-                    Some(report) => {
+                    Ok(report) => {
+                        self.failed.remove(&id);
                         if self.reports.len() >= MAX_REPORTS {
                             let shown: HashSet<i64> = self.runs.iter().map(|r| r.id).collect();
                             self.reports.retain(|id, _| shown.contains(id));
                         }
                         self.reports.insert(id, report);
                     }
-                    None => {
-                        self.missing.insert(id);
+                    Err(failure) => {
+                        let why = match failure {
+                            Failure::NotFound => "Bungie has no report for this run yet.",
+                            Failure::Private => "The report is private.",
+                            Failure::Moved => {
+                                "Bungie has moved its reports to another address. Limiter only \
+                                 connects to www.bungie.net."
+                            }
+                            _ => "Bungie answered with an error.",
+                        };
+                        self.failed.insert(id, why);
                     }
                 }
             }
@@ -408,7 +454,7 @@ impl Tracker {
             Failure::RateLimited => (BungieStatus::RateLimited, Some(self.backoff(30))),
             Failure::Maintenance => (BungieStatus::Maintenance, Some(self.backoff(60))),
             Failure::Offline => (BungieStatus::Offline, Some(self.backoff(10))),
-            Failure::Unexpected => (BungieStatus::Failed, Some(self.backoff(10))),
+            Failure::Moved | Failure::Unexpected => (BungieStatus::Failed, Some(self.backoff(10))),
         };
         self.state.status = status;
         self.limited |= failure == Failure::RateLimited;
@@ -500,7 +546,14 @@ impl Tracker {
             }
             same
         });
-        found.truncate(RUNS);
+        // The last ones, the last completed ones, and the one being looked at.
+        let (mut all, mut completed) = (0, 0);
+        found.retain(|run| {
+            let done = run.outcome.completed == Some(true);
+            all += 1;
+            completed += usize::from(done);
+            all <= RUNS_SHOWN || (done && completed <= RUNS_SHOWN) || self.open == Some(run.id)
+        });
         let newest = |runs: &[PastRun]| runs.first().map(|run| run.id);
         if expects_new && newest(&found) == newest(&self.runs) {
             self.late_at = Some(now.instant + LATE_RUN);
@@ -539,12 +592,19 @@ impl Tracker {
                 result: own
                     .and_then(|o| o.result.clone())
                     .or_else(|| history.result.clone()),
+                // The history first: opening a run must not hide it.
+                completed: history.completed.or(own.and_then(|o| o.completed)),
                 kills: own.and_then(|o| o.kills).or(history.kills),
                 deaths: own.and_then(|o| o.deaths).or(history.deaths),
                 report: match report {
-                    Some(report) => RunReport::Players(report.players.clone().into()),
-                    None if self.missing.contains(&run.id) => RunReport::Unavailable,
-                    None => RunReport::Loading,
+                    Some(report) => RunReport::Ready(report.details.clone().into()),
+                    None => match self.failed.get(&run.id) {
+                        Some(why) => RunReport::Failed(why),
+                        None if self.wants_report && self.open == Some(run.id) => {
+                            RunReport::Loading
+                        }
+                        None => RunReport::NotAsked,
+                    },
                 },
             }
         };

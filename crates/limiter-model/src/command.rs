@@ -94,6 +94,9 @@ pub enum UiCommand {
     SetBungieKey(Option<Secret>),
     /// Look everything up at Bungie again.
     RefreshBungie,
+    /// Show the details of this run, asking for them if needed. Again for one
+    /// that failed: try once more. `None` when they are closed.
+    OpenRun(Option<i64>),
 }
 
 /// A one-off result from the app. The UI owns the settings, so it applies

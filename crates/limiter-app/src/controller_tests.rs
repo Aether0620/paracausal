@@ -1024,27 +1024,23 @@ fn the_instance_display_follows_the_30k_connection() {
     let remote = ([1, 2, 3, 4], 30_000).into();
     test.engine(id, EngineEvent::Reconnected { remote });
     test.wait(Duration::from_secs(5));
-    greet(&mut test, 5);
-    assert_eq!(test.snapshot().instance.since, Some(start), "our own reset");
+    let reset = greet(&mut test, 5);
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.instance.since, Some(start), "our own reset");
+    // The run timer starts again with each connection.
+    assert_eq!(snapshot.run_timer.running_since, Some(reset));
 
     test.wait(Duration::from_secs(20));
     let next = greet(&mut test, 6);
     let snapshot = test.snapshot();
     assert_eq!(snapshot.instance.since, Some(next));
-    // The run timer started again with each connection.
-    let runs: Vec<_> = snapshot
-        .recent_runs
-        .iter()
-        .map(|r| r.time.as_secs())
-        .collect();
-    assert_eq!(runs, [20, 15]);
+    assert_eq!(snapshot.run_timer.running_since, Some(next));
     test.wait(Duration::from_secs(7));
     test.ui(UiCommand::Timer {
         timer: TimerId::Run,
         action: TimerAction::Finish,
     });
-    let run = test.snapshot().recent_runs[0];
-    assert_eq!((run.time, run.finished), (Duration::from_secs(7), true));
+    assert_eq!(test.snapshot().run_best, Some(Duration::from_secs(7)));
 
     // Silence ends it, and so does closing the game.
     test.wait(Duration::from_secs(60));
@@ -1064,6 +1060,7 @@ fn bungie_is_left_alone_without_a_key() {
     settings.general.bungie_name = "Me#0042".into();
     test.ui(UiCommand::SettingsChanged(Box::new(settings)));
     test.ui(UiCommand::RefreshBungie);
+    test.ui(UiCommand::OpenRun(Some(5)));
     test.world.get().game = GameState::default();
     test.wait(LOOK_CLOSED);
     assert_eq!(test.world.get().bungie, []);
@@ -1077,6 +1074,11 @@ fn bungie_is_left_alone_without_a_key() {
     let sent = std::mem::take(&mut test.world.get().bungie);
     let expected = [account(Some(&key), "Me#0042"), Playing(false), Refresh];
     assert_eq!(sent, expected);
+    for run in [Some(5), None] {
+        test.ui(UiCommand::OpenRun(run));
+        let sent = std::mem::take(&mut test.world.get().bungie);
+        assert_eq!(sent, [limiter_bungie::Command::OpenRun(run)]);
+    }
     let state = BungieState {
         fireteam: Some(vec!["Friend".into()]),
         ..BungieState::default()

@@ -3,20 +3,31 @@
 use std::sync::atomic::Ordering;
 
 use eframe::egui::Ui;
-use limiter_model::{BadgePosition, OverlaySettings, WidgetId};
+use limiter_model::{BadgePosition, OverlaySettings, Rgb, WidgetId, WIDGET_SCALE};
 
-use super::Cx;
+use super::{color_row, own_color_row, Cx};
 use crate::overlay::{overlay_viewport, why_hidden};
-use crate::theme::{HINT, KNOB_OFF};
+use crate::theme::{stands_out, HINT, KNOB_OFF};
 use crate::widgets::section;
 
 /// Slider edges of standard rows: the track runs from x=256 to x=638.
 const EDGES: (f32, f32) = (176.0, 76.0);
+const SIZES: std::ops::RangeInclusive<f32> = WIDGET_SCALE.0..=WIDGET_SCALE.1;
+
+/// `hint`, or a warning if the highlights cannot be seen on the background.
+fn color_hint(highlight: Rgb, background: Rgb, hint: &'static str) -> &'static str {
+    if stands_out(highlight, background) {
+        hint
+    } else {
+        "hard to see on this background"
+    }
+}
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
     let hidden = why_hidden(cx.settings, cx.snapshot);
     let general = &cx.settings.general;
+    let app_accent = general.accent;
     let o = &mut cx.settings.overlay;
 
     section(ui, accent, "Widgets", |card| {
@@ -84,25 +95,39 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             .toggle(&mut o.active_time);
         let shown = percent(o.badges.scale);
         card.row("Size", "")
-            .slider(&mut o.badges.scale, 0.5..=2.0, EDGES, &shown);
+            .slider(&mut o.badges.scale, SIZES, EDGES, &shown);
     });
 
     section(ui, accent, "Widget look", |card| {
         let chosen = &mut cx.state.look_widget;
-        card.row("Widget", "to resize or fade").picker(
+        card.row("Widget", "to change").picker(
             chosen.label(),
             chosen,
             WidgetId::ALL.into_iter().map(|w| (w.label(), w)),
         );
+        let (highlight, background) = (o.color.unwrap_or(app_accent), o.background_color);
         let widget = o.widget_mut(*chosen);
         let shown = percent(widget.scale);
         card.row("Widget size", "")
-            .slider(&mut widget.scale, 0.5..=2.0, EDGES, &shown);
+            .slider(&mut widget.scale, SIZES, EDGES, &shown);
         let shown = percent(widget.opacity);
         card.row("Widget opacity", "")
             .slider(&mut widget.opacity, 0.1..=1.0, EDGES, &shown);
+        let hint = color_hint(
+            widget.color.unwrap_or(highlight),
+            widget.background_color.unwrap_or(background),
+            "only this widget",
+        );
+        own_color_row(card, "Widget colour", hint, &mut widget.color, highlight);
+        own_color_row(
+            card,
+            "Widget background",
+            "only this widget",
+            &mut widget.background_color,
+            background,
+        );
         let default = OverlaySettings::default().widget(*chosen).clone();
-        let mut row = card.row("Default look", "position, size and opacity");
+        let mut row = card.row("Default look", "position, size, opacity and colours");
         if row.button("Reset").clicked() {
             let enabled = widget.enabled;
             *widget = default;
@@ -111,6 +136,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     });
 
     section(ui, accent, "Look", |card| {
+        let shown = o.color.unwrap_or(app_accent);
+        let hint = color_hint(shown, o.background_color, "icons, times and what is on");
+        own_color_row(card, "Overlay colour", hint, &mut o.color, app_accent);
+        color_row(
+            card,
+            "Overlay background",
+            "behind every widget",
+            &mut o.background_color,
+            OverlaySettings::default().background_color,
+        );
         let shown = percent(o.background_opacity);
         card.row("Background opacity", "").slider(
             &mut o.background_opacity,
@@ -120,7 +155,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         );
         card.row("App icon", "top-left corner")
             .toggle(&mut o.app_icon);
-        card.note("The accent colour is in General > Appearance.");
+        card.note(
+            "Sizes follow the resolution of the game. Until you choose an overlay colour, it is \
+             the accent colour from General > Appearance. Texts turn light or dark by \
+             themselves.",
+        );
     });
 
     section(ui, accent, "Visibility", |card| {

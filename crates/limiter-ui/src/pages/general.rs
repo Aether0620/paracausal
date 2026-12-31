@@ -2,12 +2,12 @@
 
 use eframe::egui::Ui;
 use limiter_model::{
-    FileTarget, GeneralSettings, ImageFit, ModuleId, Rgb, Secret, TimerAction, TimerId, UiCommand,
+    FileTarget, GeneralSettings, ImageFit, ModuleId, Secret, TimerAction, TimerId, UiCommand,
 };
 
-use super::{file_buttons, instance::KEY_PAGE, Cx, Page};
+use super::{color_row, file_buttons, instance::KEY_PAGE, Cx, Page};
 use crate::overlay::lock;
-use crate::widgets::{color_popup, file_name, section, Card};
+use crate::widgets::{file_name, section};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
@@ -58,7 +58,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
 
     section(ui, accent, "Appearance", |card| {
         let default = GeneralSettings::default();
-        let hint = "buttons, switches and the overlay";
+        let hint = "also on the overlay, unless set there";
         color_row(card, "Accent colour", hint, &mut g.accent, default.accent);
         let hint = if g.background.is_some() {
             "hidden by the image"
@@ -194,22 +194,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             }
         }
     });
-}
-
-/// A colour with a hex field, a picker and a way back to the default.
-fn color_row(card: &mut Card<'_>, label: &str, hint: &str, color: &mut Rgb, default: Rgb) {
-    let mut row = card.row(label, hint);
-    if row.button_if("Reset", *color != default).clicked() {
-        *color = default;
-    }
-    let pick = row.button("Pick");
-    color_popup(&pick, color);
-    let hex = color.to_string();
-    if let Some(text) = row.text_field(84.0, &hex, &hex) {
-        if let Some(new) = Rgb::parse(&text) {
-            *color = new;
-        }
-    }
 }
 
 fn image_state(path: Option<&str>, ui: &Ui, shared: &crate::overlay::Shared) -> String {

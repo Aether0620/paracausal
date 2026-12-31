@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::{BungieState, GameKey, InstanceState, ModuleId, Port, RunTime, SwapProfileId};
+use crate::{BungieState, GameKey, InstanceState, ModuleId, Port, SwapProfileId};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ModuleState {
@@ -275,8 +275,6 @@ pub struct AppSnapshot {
     pub activity_timer: TimerState,
     pub run_timer: TimerState,
     pub run_best: Option<Duration>,
-    /// Newest first. Since the app started.
-    pub recent_runs: Vec<RunTime>,
     pub instance: InstanceState,
     /// Whether there is a Bungie API key. The key itself is never in here.
     pub bungie_key: bool,

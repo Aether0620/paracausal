@@ -1,13 +1,11 @@
-//! Status, live rates and a button for every module.
+//! Problems, live rates and a button for every module.
 
 use std::time::{Duration, Instant};
 
 use eframe::egui::{vec2, Align2, Rect, Ui};
-use limiter_model::{
-    Chord, DriverState, KeyTarget, ModuleGroup, ModuleId, ModuleKind, Port, UiCommand,
-};
+use limiter_model::{Chord, KeyTarget, ModuleGroup, ModuleId, ModuleKind, Port};
 
-use super::{instance, swap_profile_name, Cx};
+use super::{instance, Cx};
 use crate::icons::{direction_arrows, Icon};
 use crate::theme::*;
 use crate::widgets::{bytes, click_area, clock, section, text, text_elided, Card};
@@ -16,43 +14,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let snapshot = cx.snapshot;
     let accent = cx.accent;
 
-    section(ui, accent, "Status", |card| {
-        let (label, dot, hint) = match &snapshot.driver {
-            DriverState::Running => ("running", accent.main, "captures the game's traffic"),
-            DriverState::Stopped => ("stopped", DOT_OFF, "nothing is captured"),
-            DriverState::Failed(reason) => ("failed", WARNING, reason.as_str()),
-        };
-        let mut row = card.row("Packet driver", "");
-        row.status(label, dot);
-        row.long_hint(hint, HINT);
-
-        let mut row = card.row("Administrator", "");
-        if snapshot.admin {
-            row.status("yes", accent.main);
-        } else {
-            row.status("no", WARNING);
-            let hint = "nothing can be captured, start Limiter as administrator";
-            row.long_hint(hint, WARNING);
-        }
-
-        let mut row = card.row("Destiny 2", "");
-        match (snapshot.game.running, snapshot.game.focused) {
-            (true, true) => row.status("in front", accent.main),
-            (true, false) => row.status("in background", KNOB_OFF),
-            (false, _) => row.status("not running", DOT_OFF),
-        }
-
-        if let Some(swap) = snapshot.swap {
-            let mut row = card.row("Swapping", &swap_profile_name(swap.profile));
-            if row.button("Stop").clicked() {
-                cx.commands.push(UiCommand::StopSwap);
+    // The title bar has the status itself.
+    let problems = crate::status::problems(snapshot);
+    if !problems.is_empty() {
+        section(ui, accent, "Problem", |card| {
+            for problem in &problems {
+                card.warning(problem);
             }
-            let done = swap
-                .total
-                .map_or_else(|| swap.done.to_string(), |t| format!("{} / {t}", swap.done));
-            row.status(&done, accent.main);
-        }
-    });
+        });
+    }
 
     section(ui, accent, "Live traffic", |card| rates(card, cx));
     instance::show(ui, cx);

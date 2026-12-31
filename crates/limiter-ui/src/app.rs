@@ -189,7 +189,7 @@ impl UiApp {
         self.sync_settings(ctx);
     }
 
-    fn title_bar(&mut self, ui: &Ui, window: Rect) {
+    fn title_bar(&mut self, ui: &Ui, window: Rect, snapshot: &AppSnapshot) {
         let bar = window.with_max_y(window.top() + TITLE_HEIGHT);
         let drag = ui.interact(
             bar,
@@ -229,6 +229,11 @@ impl UiApp {
             ui_font(13.0),
             self.accent.readable(HINT),
         );
+
+        let right = window.left() + 618.0;
+        if crate::status::show(ui, snapshot, self.accent, right, y) {
+            self.shared.backend.send(UiCommand::StopSwap);
+        }
 
         for (icon, x, tip) in [
             (Icon::Play, 642.0, "Scripts"),
@@ -394,7 +399,7 @@ impl eframe::App for UiApp {
         let old_page = self.state.page;
 
         self.accent.backdrop = self.background(ui, window);
-        self.title_bar(ui, window);
+        self.title_bar(ui, window, &snapshot);
         self.sidebar(ui, window);
 
         let page = self.state.page;
@@ -629,7 +634,7 @@ mod tests {
 
         let output = Harness::new(Settings::default()).frame(vec![]);
         assert_eq!(fills(&output)[0].fill, BG);
-        assert_eq!(text_colors(&output, "STATUS"), [HINT]);
+        assert_eq!(text_colors(&output, "LIVE TRAFFIC"), [HINT]);
     }
 
     #[test]
@@ -694,23 +699,7 @@ mod tests {
 
     /// Draws the overlay window. Returns its texts with their positions.
     fn draw_overlay(h: &mut Harness) -> Vec<(String, Rect)> {
-        let output = h.frame(vec![]);
-        let draw = output.viewport_output[&overlay_viewport()]
-            .viewport_ui_cb
-            .clone()
-            .expect("the overlay is open");
-        let input = RawInput {
-            viewport_id: overlay_viewport(),
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1079.0))),
-            viewports: [ViewportId::ROOT, overlay_viewport()]
-                .map(|id| (id, ViewportInfo::default()))
-                .into_iter()
-                .collect(),
-            time: Some(h.time),
-            ..Default::default()
-        };
-        let mut output = h.ctx.run_ui(input, |ui| draw(ui));
-        output.textures_delta.clear();
+        let output = overlay_output(h, vec2(1920.0, 1079.0), 1.0);
         let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
         shapes
             .filter_map(|shape| match shape {
@@ -718,6 +707,493 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The overlay on a screen with this size in pixels.
+    fn overlay_output(h: &mut Harness, pixels: egui::Vec2, pixels_per_point: f32) -> FullOutput {
+        let output = h.frame(vec![]);
+        let draw = output.viewport_output[&overlay_viewport()]
+            .viewport_ui_cb
+            .clone()
+            .expect("the overlay is open");
+        let input = RawInput {
+            viewport_id: overlay_viewport(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, pixels / pixels_per_point)),
+            viewports: [ViewportId::ROOT, overlay_viewport()]
+                .map(|id| {
+                    let info = ViewportInfo {
+                        native_pixels_per_point: Some(pixels_per_point),
+                        ..Default::default()
+                    };
+                    (id, info)
+                })
+                .into_iter()
+                .collect(),
+            time: Some(h.time),
+            ..Default::default()
+        };
+        let mut output = h.ctx.run_ui(input, |ui| draw(ui));
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn overlay_texts_grow_with_the_resolution_and_not_with_windows_scaling() {
+        let mut settings = Settings::default();
+        settings.overlay.net_monitor.enabled = true;
+        let mut h = Harness::new(settings);
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            snapshot.game.focused = true;
+        }
+        // Height of a text in pixels.
+        let mut height = |pixels: egui::Vec2, scaling: f32, chosen: f32| {
+            h.app.settings.overlay.net_monitor.scale = chosen;
+            // egui takes over a new scaling with the next frame.
+            overlay_output(&mut h, pixels, scaling);
+            let output = overlay_output(&mut h, pixels, scaling);
+            assert_eq!(output.pixels_per_point, scaling);
+            find(&output, "3074").height() * scaling
+        };
+        let screens = [
+            (vec2(1920.0, 1079.0), 1.0),
+            (vec2(2560.0, 1439.0), 1440.0 / 1080.0),
+            (vec2(3840.0, 2159.0), 2.0),
+        ];
+        let normal = height(screens[0].0, 1.0, 1.0);
+        for (pixels, factor) in screens {
+            for scaling in [1.0, 1.5, 2.0] {
+                for chosen in [0.75_f32, 1.0, 1.75] {
+                    let expected = normal * (factor * chosen).max(0.9);
+                    let real = height(pixels, scaling, chosen);
+                    let error = (real / expected - 1.0).abs();
+                    // Letters are placed on whole pixels.
+                    assert!(
+                        error < 0.12,
+                        "{pixels} {scaling} {chosen}: {real}, not {expected}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn many_badges_shrink_to_fit_the_screen() {
+        let mut settings = Settings::default();
+        settings.overlay.badges.scale = 1.75;
+        let mut h = Harness::new(settings);
+        let width = |h: &mut Harness, count: usize| {
+            {
+                let mut snapshot = lock(&h.fake.snapshot);
+                snapshot.game.running = true;
+                snapshot.game.focused = true;
+                snapshot.modules.clear();
+                for id in ModuleId::ALL.iter().take(count) {
+                    let state = ModuleState {
+                        active_since: Some(Instant::now()),
+                        ..Default::default()
+                    };
+                    snapshot.modules.insert(*id, state);
+                }
+            }
+            let drawn = draw_overlay(h);
+            let left = drawn.iter().map(|(_, r)| r.left()).fold(9e9, f32::min);
+            let right = drawn.iter().map(|(_, r)| r.right()).fold(0.0, f32::max);
+            (left, right, drawn[0].1.height())
+        };
+        let (_, _, large) = width(&mut h, 1);
+        let (left, right, small) = width(&mut h, 9);
+        assert!(small <= large);
+        assert!(left >= 0.0 && right <= 1920.0, "{left} to {right}");
+    }
+
+    #[test]
+    fn overlay_colours_are_its_own_and_a_widget_can_have_others() {
+        use limiter_model::Rgb;
+        let mut h = Harness::new(Settings::default());
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            snapshot.game.focused = true;
+            snapshot.rates.insert(
+                limiter_model::Port::P3074,
+                limiter_model::PortRate {
+                    download: 1500.0,
+                    upload: 0.0,
+                },
+            );
+            let state = ModuleState {
+                active_since: Some(Instant::now()),
+                ..Default::default()
+            };
+            snapshot.modules.insert(ModuleId::GamePause, state);
+        }
+        h.app.settings.overlay.net_monitor.enabled = true;
+        let screen = vec2(1920.0, 1079.0);
+        let has = |output: &FullOutput, wanted: Rgb| {
+            let opacity = Settings::default().overlay.background_opacity;
+            let wanted = color(wanted).gamma_multiply(opacity);
+            fills(output).iter().any(|rect| rect.fill == wanted)
+        };
+        let output = overlay_output(&mut h, screen, 1.0);
+        assert!(has(&output, Rgb(0x0E, 0x0F, 0x11)), "as before");
+        assert_eq!(text_colors(&output, "3074"), [VALUE]);
+
+        let (light, blue) = (Rgb(0xF4, 0xF4, 0xF0), Rgb(0x10, 0x20, 0x60));
+        h.app.settings.overlay.background_color = light;
+        h.app.settings.overlay.badges.background_color = Some(blue);
+        let output = overlay_output(&mut h, screen, 1.0);
+        assert!(has(&output, light) && has(&output, blue));
+        assert!(!has(&output, Rgb(0x0E, 0x0F, 0x11)));
+        assert_eq!(text_colors(&output, "3074"), [BG], "dark on light");
+        assert_eq!(text_colors(&output, "Pause"), [TEXT], "light on dark");
+        // The window itself keeps its own colours.
+        assert_eq!(h.app.accent.main, color(Settings::default().general.accent));
+    }
+
+    // ---- Title bar ----
+
+    /// What was asked of the main window.
+    fn window_commands(output: &FullOutput) -> &[ViewportCommand] {
+        &output.viewport_output[&ViewportId::ROOT].commands
+    }
+
+    #[test]
+    fn chips_show_the_status_on_every_page() {
+        use limiter_model::DriverState;
+        let mut h = Harness::new(Settings::default());
+        for page in Page::ALL {
+            h.app.open_page(page);
+            h.frame(vec![]);
+            let output = h.frame(vec![]);
+            let title = find_in(&output, page.title(), 48.0);
+            let chips: Vec<_> = ["Driver off", "No admin", "Destiny off"]
+                .map(|label| find_in(&output, label, 48.0))
+                .into();
+            assert!(title.right() + 100.0 < chips[0].left(), "{page:?}");
+            assert!(chips[0].right() < chips[1].left() && chips[1].right() < chips[2].left());
+            assert!(chips[2].right() < 625.0, "free of the buttons");
+        }
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.admin = true;
+            snapshot.driver = DriverState::Running;
+            snapshot.game.running = true;
+        }
+        h.app.open_page(Page::Home);
+        let output = h.frame(vec![]);
+        for label in ["Driver", "Admin", "Destiny"] {
+            find_in(&output, label, 48.0);
+        }
+        let shown = texts(&output);
+        assert!(!shown.iter().any(|t| t == "PROBLEM" || t == "STATUS"));
+    }
+
+    #[test]
+    fn a_problem_is_a_red_chip_with_the_full_text_and_a_card_on_home() {
+        use limiter_model::DriverState;
+        let mut h = Harness::new(Settings::default());
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.admin = true;
+            snapshot.driver = DriverState::Failed("the file is blocked".into());
+        }
+        let output = h.frame(vec![]);
+        assert!(texts(&output).iter().any(|t| t == "PROBLEM"));
+        assert_eq!(text_colors(&output, "the file is blocked"), [WARNING]);
+        assert_eq!(text_colors(&output, "Driver failed"), [WARNING]);
+
+        // Elsewhere the text is on the chip.
+        h.app.open_page(Page::Log);
+        let chip = find(&h.frame(vec![]), "Driver failed").center();
+        h.frame(vec![Event::PointerMoved(chip)]);
+        for _ in 0..15 {
+            h.frame(vec![]);
+        }
+        let shown = texts(&h.frame(vec![]));
+        assert!(shown.iter().any(|t| t.contains("the file is blocked")));
+
+        lock(&h.fake.snapshot).driver = DriverState::Running;
+        h.app.open_page(Page::Home);
+        h.frame(vec![]);
+        assert!(!texts(&h.frame(vec![])).iter().any(|t| t == "PROBLEM"));
+    }
+
+    #[test]
+    fn a_running_swap_can_be_stopped_from_the_title_bar() {
+        use limiter_model::SwapStatus;
+        let mut h = Harness::new(Settings::default());
+        lock(&h.fake.snapshot).swap = Some(SwapStatus {
+            profile: SwapProfileId::Numbered(0),
+            done: 12,
+            total: Some(25),
+        });
+        let chip = find_in(&h.frame(vec![]), "Swap 12/25", 48.0);
+        let title = find_in(&h.frame(vec![]), Page::Home.title(), 48.0);
+        assert!(title.right() + 12.0 < chip.left());
+        h.click(chip.center().x, 24.0);
+        assert_eq!(h.sent(), [], "only the cross stops it");
+        h.click(chip.right() + 11.0, 24.0);
+        assert_eq!(h.sent(), [UiCommand::StopSwap]);
+        lock(&h.fake.snapshot).swap = None;
+        assert!(!texts(&h.frame(vec![])).iter().any(|t| t.contains("Swap 1")));
+    }
+
+    #[test]
+    fn the_window_can_be_dragged_by_the_chips_and_its_buttons_work() {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut h = Harness::new(Settings::default());
+        let chip = find(&h.frame(vec![]), "No admin").center();
+        for from in [chip, pos2(300.0, 24.0)] {
+            h.frame(vec![Event::PointerMoved(from)]);
+            h.frame(vec![button(from, true)]);
+            let to = from + vec2(30.0, 5.0);
+            let output = h.frame(vec![Event::PointerMoved(to)]);
+            assert!(window_commands(&output).contains(&ViewportCommand::StartDrag));
+            h.frame(vec![button(to, false)]);
+        }
+        for (x, command) in [
+            (702.0, ViewportCommand::Minimized(true)),
+            (732.0, ViewportCommand::Close),
+        ] {
+            let at = pos2(x, 24.0);
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frame(vec![button(at, true)]);
+            let output = h.frame(vec![button(at, false)]);
+            assert!(window_commands(&output).contains(&command));
+        }
+    }
+
+    // ---- Runs ----
+
+    fn bungie_run(id: i64, name: &str, completed: Option<bool>) -> limiter_model::BungieRun {
+        limiter_model::BungieRun {
+            id,
+            name: Some(name.into()),
+            started: None,
+            duration: Some(Duration::from_secs(605)),
+            result: Some("Defeat".into()),
+            completed,
+            kills: Some(7),
+            deaths: Some(5),
+            report: limiter_model::RunReport::NotAsked,
+        }
+    }
+
+    /// Home with these runs.
+    fn with_runs(runs: Vec<limiter_model::BungieRun>) -> Harness {
+        let h = Harness::new(Settings::default());
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.admin = true;
+            snapshot.bungie_key = true;
+            snapshot.bungie = Arc::new(limiter_model::BungieState {
+                status: limiter_model::BungieStatus::Ready,
+                history: limiter_model::HistoryState::Ready,
+                runs,
+                ..Default::default()
+            });
+        }
+        h
+    }
+
+    fn set_report(h: &Harness, report: limiter_model::RunReport) {
+        let mut snapshot = lock(&h.fake.snapshot);
+        let mut state = (*snapshot.bungie).clone();
+        state.runs[0].report = report;
+        snapshot.bungie = Arc::new(state);
+    }
+
+    #[test]
+    fn only_completed_runs_can_be_shown() {
+        // Six that were not, or where nothing is known, and then one that was.
+        let mut runs: Vec<_> = (0..6)
+            .map(|id| bungie_run(id, "Lost", (id > 2).then_some(false)))
+            .collect();
+        runs.push(bungie_run(9, "Won", Some(true)));
+        let mut h = with_runs(runs);
+        let count = |h: &mut Harness, name: &str| {
+            let shown = texts(&h.frame(vec![]));
+            shown.iter().filter(|t| *t == name).count()
+        };
+        assert_eq!((count(&mut h, "Lost"), count(&mut h, "Won")), (5, 0));
+        let switch = find(&h.frame(vec![]), "Completed").center();
+        h.click(switch.x, switch.y);
+        assert!(h.app.settings.general.completed_runs_only);
+        assert!(matches!(&h.sent()[..], [UiCommand::SettingsChanged(_)]));
+        assert_eq!((count(&mut h, "Lost"), count(&mut h, "Won")), (0, 1));
+        set_report(&h, limiter_model::RunReport::NotAsked);
+        lock(&h.fake.snapshot).bungie = Arc::new(limiter_model::BungieState {
+            history: limiter_model::HistoryState::Ready,
+            runs: vec![bungie_run(1, "Lost", None)],
+            ..Default::default()
+        });
+        assert_eq!(count(&mut h, "No completed run among the last ones."), 1);
+    }
+
+    #[test]
+    fn a_run_opens_in_a_panel_that_shows_every_state() {
+        use limiter_model::{RunDetails, RunPlayer, RunReport};
+        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
+        let row = find(&h.frame(vec![]), "Control").center();
+        h.sent();
+        h.click(row.x, row.y);
+        assert_eq!(h.sent(), [UiCommand::OpenRun(Some(5))]);
+        let has = |h: &mut Harness, wanted: &str| {
+            h.frame(vec![]);
+            let shown = texts(&h.frame(vec![]));
+            shown.iter().any(|t| t.contains(wanted))
+        };
+        // The header is there at once.
+        assert!(has(&mut h, "lasted 10:05"));
+        assert!(has(&mut h, "The players are being looked up."));
+        set_report(&h, RunReport::Loading);
+        assert!(has(&mut h, "The players are being looked up."));
+        let status = |status| {
+            let mut snapshot = lock(&h.fake.snapshot);
+            let mut state = (*snapshot.bungie).clone();
+            state.status = status;
+            snapshot.bungie = Arc::new(state);
+        };
+        status(limiter_model::BungieStatus::RateLimited);
+        assert!(has(&mut h, "Not looked up yet: "));
+
+        set_report(&h, RunReport::Failed("Bungie has no report."));
+        assert!(has(&mut h, "Bungie has no report."));
+        assert!(!has(&mut h, "looked up"));
+        let retry = find(&h.frame(vec![]), "Try again").center();
+        h.click(retry.x, retry.y);
+        assert_eq!(h.sent(), [UiCommand::OpenRun(Some(5))]);
+
+        let me = RunPlayer {
+            name: "Me".into(),
+            class: "Titan".into(),
+            completed: Some(true),
+            time_played: Some(Duration::from_secs(601)),
+            kills: Some(20),
+            deaths: Some(8),
+            assists: Some(3),
+            grenade_kills: Some(0),
+            ..Default::default()
+        };
+        let left = RunPlayer {
+            name: "Gone".into(),
+            completed: Some(false),
+            ..Default::default()
+        };
+        set_report(
+            &h,
+            RunReport::Ready(Arc::new(RunDetails {
+                from_start: Some(false),
+                players: vec![me, left],
+            })),
+        );
+        h.frame(vec![]);
+        let shown = texts(&h.frame(vec![]));
+        let more = shown.iter().find(|t| t.starts_with("lasted")).unwrap();
+        assert!(more.contains("2 players") && more.contains("from a checkpoint"));
+        for wanted in ["Titan", "20", "8", "3", "2.50", "10:01", "left early"] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+        let count = |shown: &[String], wanted: &str| shown.iter().filter(|t| *t == wanted).count();
+        // Three kinds of kills of the first player, everything of the second,
+        // and the sums, which are not known either.
+        assert_eq!(count(&shown, "-"), 3 + 5 + 4, "{shown:?}");
+        assert_eq!(count(&shown, "0"), 1, "only the grenades: {shown:?}");
+
+        // More about the other player instead.
+        let other = find(&h.frame(vec![]), "Gone").center();
+        h.click(other.x, other.y);
+        h.frame(vec![]);
+        let shown = texts(&h.frame(vec![]));
+        assert_eq!((count(&shown, "-"), count(&shown, "0")), (4 + 5 + 4, 0));
+        assert!(!shown.iter().any(|t| t.contains("use of")), "{shown:?}");
+    }
+
+    #[test]
+    fn the_run_panel_can_be_moved_and_closed() {
+        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
+        let open = |h: &mut Harness| {
+            h.app.state.open_run = Some(5);
+            for _ in 0..4 {
+                h.frame(vec![]);
+            }
+            h.sent();
+        };
+        let place = |h: &mut Harness| {
+            let output = h.frame(vec![]);
+            let text = output.shapes.iter().find_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text.starts_with("lasted") => Some(t.pos),
+                _ => None,
+            });
+            text.expect("the panel is open")
+        };
+        open(&mut h);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let before = place(&mut h);
+        let drag = |h: &mut Harness, from: Pos2, by: egui::Vec2| {
+            h.frame(vec![Event::PointerMoved(from)]);
+            h.frame(vec![button(from, true)]);
+            h.frame(vec![Event::PointerMoved(from + by * 0.5)]);
+            h.frame(vec![Event::PointerMoved(from + by)]);
+            h.frame(vec![button(from + by, false)]);
+            h.frame(vec![Event::PointerGone]);
+        };
+        drag(&mut h, pos2(400.0, 125.0), vec2(20.0, 200.0));
+        let after = place(&mut h);
+        assert!((after - before - vec2(20.0, 200.0)).length() < 2.0);
+        // Never over the title bar or out of the window.
+        drag(&mut h, pos2(420.0, 325.0), vec2(300.0, -900.0));
+        let after = place(&mut h);
+        assert!(after.y > 90.0 && after.x < 400.0, "{after}");
+        assert_eq!(h.sent(), [], "moving is not a click");
+
+        let escape = Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![escape]);
+        assert_eq!(h.app.state.open_run, None);
+        assert_eq!(h.sent(), [UiCommand::OpenRun(None)]);
+
+        // The cross, on the right of the title.
+        open(&mut h);
+        let title = place(&mut h);
+        h.click(title.x, title.y);
+        assert_eq!(h.app.state.open_run, Some(5));
+        let output = h.frame(vec![]);
+        let border = fills(&output)
+            .into_iter()
+            .find(|rect| rect.stroke.color == DROP_BORDER)
+            .expect("the border of the panel");
+        let cross = border.rect.right_top() + vec2(-22.0, 22.0);
+        h.click(cross.x, cross.y);
+        assert_eq!(h.app.state.open_run, None);
+        assert_eq!(h.sent(), [UiCommand::OpenRun(None)]);
+
+        // Another page, or a run that is no longer in the list.
+        open(&mut h);
+        h.app.open_page(Page::Log);
+        h.frame(vec![]);
+        assert_eq!(h.sent(), [UiCommand::OpenRun(None)]);
+        h.app.open_page(Page::Home);
+        h.app.state.open_run = Some(77);
+        h.frame(vec![]);
+        assert_eq!(h.app.state.open_run, None);
     }
 
     #[test]
@@ -775,20 +1251,13 @@ mod tests {
             let mut snapshot = lock(&h.fake.snapshot);
             snapshot.instance.since = Instant::now().checked_sub(Duration::from_secs(75));
             snapshot.instance.server = Some("1.2.3.4:30000".into());
-            let run = |secs, finished| limiter_model::RunTime {
-                time: Duration::from_secs(secs),
-                finished,
-            };
-            snapshot.recent_runs = vec![run(130, true), run(61, false)];
         }
         let shown = texts(&h.frame(vec![]));
-        for wanted in [
-            "in an instance",
-            "server 1.2.3.4:30000",
-            "1:15",
-            "2:10  1:01*",
-        ] {
+        for wanted in ["in an instance", "server 1.2.3.4:30000", "1:15"] {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+        for gone in ["30K speed", "Run timer"] {
+            assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
         }
     }
 
@@ -796,8 +1265,8 @@ mod tests {
     fn with_a_key_home_shows_what_bungie_says() {
         let began = Instant::now();
         use limiter_model::{
-            BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunPlayer,
-            RunReport,
+            BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunDetails,
+            RunPlayer, RunReport,
         };
         use std::time::SystemTime;
         let ago = |secs| SystemTime::now().checked_sub(Duration::from_secs(secs));
@@ -807,6 +1276,7 @@ mod tests {
             class: "Titan".into(),
             kills: Some(20),
             deaths: Some(2),
+            ..Default::default()
         };
         let state = BungieState {
             status: BungieStatus::Ready,
@@ -823,9 +1293,13 @@ mod tests {
                 started: ago(7200),
                 duration: Some(Duration::from_secs(605)),
                 result: Some("Victory".into()),
+                completed: Some(true),
                 kills: Some(7),
                 deaths: Some(5),
-                report: RunReport::Players(Arc::new(vec![player])),
+                report: RunReport::Ready(Arc::new(RunDetails {
+                    from_start: None,
+                    players: vec![player],
+                })),
             }],
         };
         {
@@ -860,9 +1334,11 @@ mod tests {
         assert!(shows_clock(&shown, 600, began), "{shown:?}");
         let names = shown.iter().filter(|t| *t == "Last Wish");
         assert_eq!(names.count(), 1, "only once: {shown:?}");
-        assert!(!shown.iter().any(|t| t == "20 / 2"));
+        assert!(!shown.iter().any(|t| t == "Friend"));
         h.app.state.open_run = Some(5);
-        assert!(texts(&h.frame(vec![])).iter().any(|t| t == "20 / 2"));
+        h.frame(vec![]);
+        assert!(texts(&h.frame(vec![])).iter().any(|t| t == "Friend"));
+        h.app.state.open_run = None;
 
         // Without the fireteam the activity stays. On errors the local clock is
         // used and the reason shown.
@@ -888,6 +1364,15 @@ mod tests {
         let found: Vec<_> = texts.collect();
         assert_eq!(found.len(), 1, "{wanted}");
         found[0]
+    }
+
+    /// The same, above this height.
+    fn find_in(output: &FullOutput, wanted: &str, bottom: f32) -> Rect {
+        let mut above = output.clone();
+        above
+            .shapes
+            .retain(|c| c.shape.visual_bounding_rect().bottom() < bottom);
+        find(&above, wanted)
     }
 
     /// The General page of an app with another background colour.

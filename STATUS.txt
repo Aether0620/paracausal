@@ -1,8 +1,8 @@
 Limiter build status
 Last updated: 2026-12-31
 
-Items 1 to 18 of the next version are written. Items 19 to 26 are new requests
-and not started. The user has tried two previews. No block or macro has been
+Items 1 to 19 and 22 to 26 of the next version are written. Items 20 and 21 are
+not started. The user has not tried 19 and 22 to 26 yet. The user has tried two previews. No block or macro has been
 confirmed in the game.
 
 Confirmed by the user in preview 1
@@ -44,14 +44,14 @@ Reported by the user
 New
  6. [to do] Home, under Live traffic: instance display. Design approved.
     Local part, always works, no key or internet: in an instance or not, time
-    in it, server address, 30K speed, recent run times of the run timer. Goes
-    by the 30K connection: a new connection is a new instance, except a
+    in it, server address. (The 30K speed and run times were removed again, see
+    item 19.) Goes by the 30K connection: a new connection is a new instance, except a
     reconnect as far as it can be told. The address is only shown, never
     logged or saved.
     Bungie part, only with the user's own API key and Bungie name: current
     activity, its start time and the fireteam (GetProfile, components 204 and
-    1000), recent runs (activity history) and their results and players
-    (PGCR). Lookups over HTTPS to Bungie only: no uploads, no sign-in, no
+    1000), recent runs (activity history) and their results. The players of a
+    run (PGCR) are only looked up when the user opens it, see item 24. Lookups over HTTPS to Bungie only: no uploads, no sign-in, no
     request without a key. Live data about every 5 s while Destiny runs,
     history when an activity ends or on refresh. The key is stored encrypted
     for the Windows user and never in settings, backups, logs or errors.
@@ -83,23 +83,31 @@ After the preview
 
 Requested after preview 2
 19. [to do] Home > Instance: remove the 30K speed and run timer rows. Only from
-    Home: the port speeds and timers on the overlay stay. Not started.
+    Home: the port speeds and timers on the overlay stay. Written.
 20. [to do] Swaps: detect the loadout positions automatically and save them, as
     DarkLimiter does, so that the user does not have to set coordinates for
     each loadout. Not started.
 21. [to do] Swaps: go to the next swap when the loadout has actually applied, as
     DarkLimiter does, instead of after a fixed time. Not started.
+    Note: Dark itself does not wait for each loadout. It clicks at a set pace,
+    counts what the game sends, and only repeats the ending loadout. Waiting
+    for each loadout will be an option in Limiter.
 22. [to do] Home: move the status items into a small, compact version on the
-    title bar. Not started.
+    title bar. Written: Driver, Admin and Destiny, and a running swap with a
+    button to stop it. A problem is red, with the full text on hover and in a
+    card on Home.
 23. [to do] Home > Bungie: a switch between completed runs and all runs.
-    Not started.
+    Written. Shows all at first. Looks through the last 50 runs of each character.
 24. [to do] Home > Bungie: clicking a run opens a floating window with the run's
-    details, similar to https://raidhub.io/. Not started.
+    details, similar to https://raidhub.io/. Written: a panel inside Limiter's
+    window that can be moved, without pictures and weapons. What Bungie does not
+    say is a dash.
 25. [to do] Overlay: elements scale in size, with a lower and an upper limit, so
-    that they are never barely visible or too large. Not started.
+    that they are never barely visible or too large. Written: the size follows
+    the height of the game, times the user's 75 to 175 %.
 26. [to do] Overlay: the user can choose the colour and the background colour of
     overlay elements, separately from the accent and background colours of the
-    app. Not started.
+    app. Written: one pair for the overlay, and one for each widget if wanted.
 
 Dropped by the user
     Damage UL Slow
@@ -290,6 +298,11 @@ Bungie lookups, with a real key
   whether the fireteam comes without sign-in, names of activities other than the
   Shooting Range, what a private profile hides, how old the data is, how soon a run is in the history, and
   the names of the statistics, which Bungie does not document.
+details of a run (item 24)
+  whether www.bungie.net itself answers with the report. If it sends Limiter to
+  another address, Limiter does not follow, and the panel says so.
+overlay sizes and colours (items 25, 26)
+  how they look over the game, on the user's screen.
 Quick Open
   cannot tell opening the inventory from closing it.
 acknowledgements of replayed TCP packets
@@ -309,8 +322,8 @@ Game Pause and Task Manager
 packet worker crash
   trying again restarts all four port groups and turns other blocks off.
 size filters after a driver failure
-  a filter can still read on in the settings. The error bar and the Home page
-  show the failure.
+  a filter can still read on in the settings. The error bar, the title bar
+  and the Home page show the failure.
 hotkeys and macros on the same key
   holding a hotkey while a macro taps the same key can fire it again.
 AHK scripts that use Reload

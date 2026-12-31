@@ -1,14 +1,14 @@
 //! Requests and answers. Checked against version 2.21.9 of Bungie's
 //! specification, <https://bungie-net.github.io/multi/index.html>. The keys in
 //! the lists of statistics (`completed`, `standing` and so on) are not part of
-//! it.
+//! it. They are known from published answers, so each of them can be missing.
 //!
 //! Answers are read leniently: a missing field is never an error.
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use limiter_model::{RunPlayer, Secret};
+use limiter_model::{RunDetails, RunPlayer, Secret};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +122,8 @@ pub enum Failure {
     RateLimited,
     Maintenance,
     Offline,
+    /// The answer is at another address, which is never followed.
+    Moved,
     Unexpected,
 }
 
@@ -134,6 +136,7 @@ pub fn unwrap(answer: Result<Response, Unreachable>) -> (Result<Value, Failure>,
     let Ok(mut answer) = serde_json::from_slice::<Value>(&body) else {
         // Not from the API itself, such as a page about maintenance.
         let failure = match status {
+            300..=399 => Failure::Moved,
             429 => Failure::RateLimited,
             502..=504 => Failure::Maintenance,
             _ => Failure::Unexpected,
@@ -284,6 +287,9 @@ pub fn activity_name(definition: &Value) -> String {
 pub struct Outcome {
     pub duration: Option<Duration>,
     pub result: Option<String>,
+    /// Stayed until the activity was completed. Also known for a match between
+    /// players, where the result is something else.
+    pub completed: Option<bool>,
     pub kills: Option<u32>,
     pub deaths: Option<u32>,
 }
@@ -306,6 +312,8 @@ impl Outcome {
         if rank(&other.result) > rank(&self.result) {
             self.result = other.result;
         }
+        // Completed once is enough. `None` is less than `false`.
+        self.completed = self.completed.max(other.completed);
         self.duration = self.duration.max(other.duration);
         self.kills = sum(self.kills, other.kills);
         self.deaths = sum(self.deaths, other.deaths);
@@ -328,13 +336,18 @@ fn outcome(values: &Value) -> Outcome {
     let count = |name: &str| value(name).map(|n| n.max(0.0) as u32);
     // Only matches between players have a standing: victory or defeat.
     let standing = text(&values["standing"]["basic"]["displayValue"]);
+    // The first says whether the player stayed until the end, the second whether
+    // that was a success. See issue 894 of Bungie-net/api.
+    let completed = value("completed")
+        .map(|stayed| stayed == 1.0 && value("completionReason").unwrap_or(0.0) == 0.0);
     let result = standing.map(str::to_owned).or_else(|| {
-        let done = value("completed")? == 1.0 && value("completionReason").unwrap_or(0.0) == 0.0;
-        Some(if done { COMPLETED } else { NOT_COMPLETED }.to_owned())
+        let result = if completed? { COMPLETED } else { NOT_COMPLETED };
+        Some(result.to_owned())
     });
     Outcome {
         duration: count("activityDurationSeconds").map(|s| Duration::from_secs(s.into())),
         result,
+        completed,
         kills: count("kills"),
         deaths: count("deaths"),
     }
@@ -365,11 +378,79 @@ pub fn past_runs(history: &Value) -> Vec<PastRun> {
     runs.iter().filter_map(read).collect()
 }
 
-/// The players of a run and how it went for the user.
+/// The report of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    pub players: Vec<RunPlayer>,
+    pub details: RunDetails,
+    /// How it went for the user.
     pub own: Outcome,
+    /// Bungie can add the detailed counts some time after the run.
+    pub complete: bool,
+}
+
+/// Seconds from 1970 to 2022-02-22 17:00 UTC, the release of The Witch Queen.
+/// Only later reports say whether a run was started from the beginning.
+const WITCH_QUEEN: Duration = Duration::from_secs(1_645_549_200);
+/// `DestinyActivityModeType.AllPvP`
+const PVP: i64 = 5;
+
+fn from_start(report: &Value) -> Option<bool> {
+    let started = time(&report["period"])?;
+    let modes = list(&report["activityDetails"]["modes"]);
+    let known = started >= SystemTime::UNIX_EPOCH + WITCH_QUEEN
+        && !modes.iter().any(|mode| int(mode) == Some(PVP));
+    report["activityWasStartedFromBeginning"]
+        .as_bool()
+        .filter(|_| known)
+}
+
+/// What one entry says about its player. Kills and deaths are in `outcome`.
+fn run_player(entry: &Value, outcome: &Outcome) -> RunPlayer {
+    let read = |values: &Value, name: &str| values[name]["basic"]["value"].as_f64();
+    let count = |values, name: &str| read(values, name).map(|n| n.max(0.0) as u32);
+    let (values, more) = (&entry["values"], &entry["extended"]["values"]);
+    let player = &entry["player"];
+    let card = &player["destinyUserInfo"];
+    let name = [&card["bungieGlobalDisplayName"], &card["displayName"]];
+    let name = name.into_iter().find_map(text);
+    let played = count(values, "timePlayedSeconds");
+    RunPlayer {
+        name: name.unwrap_or("Unknown player").to_owned(),
+        class: text(&player["characterClass"]).unwrap_or("").to_owned(),
+        completed: outcome.completed,
+        time_played: played.map(|s| Duration::from_secs(s.into())),
+        kills: outcome.kills,
+        deaths: outcome.deaths,
+        assists: count(values, "assists"),
+        precision_kills: count(more, "precisionKills"),
+        grenade_kills: count(more, "weaponKillsGrenade"),
+        melee_kills: count(more, "weaponKillsMelee"),
+        super_kills: count(more, "weaponKillsSuper"),
+    }
+}
+
+/// Adds another entry of the same player.
+fn add_entry(player: &mut RunPlayer, other: RunPlayer) {
+    let add = |a: &mut Option<u32>, b| *a = sum(*a, b);
+    add(&mut player.kills, other.kills);
+    add(&mut player.deaths, other.deaths);
+    add(&mut player.assists, other.assists);
+    add(&mut player.precision_kills, other.precision_kills);
+    add(&mut player.grenade_kills, other.grenade_kills);
+    add(&mut player.melee_kills, other.melee_kills);
+    add(&mut player.super_kills, other.super_kills);
+    player.time_played = match (player.time_played, other.time_played) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (a, b) => a.or(b),
+    };
+    player.completed = player.completed.max(other.completed);
+    let same = other.class.is_empty() || player.class.split(", ").any(|c| c == other.class);
+    if !same {
+        if !player.class.is_empty() {
+            player.class.push_str(", ");
+        }
+        player.class.push_str(&other.class);
+    }
 }
 
 /// `None` if there are no players in it.
@@ -379,36 +460,41 @@ pub fn players(report: &Value, user: i64) -> Option<Report> {
     // A player who came back or changed the character is in it again.
     let mut known: HashMap<i64, usize> = HashMap::new();
     for entry in list(&report["entries"]) {
-        let player = &entry["player"];
-        let card = &player["destinyUserInfo"];
-        let id = int(&card["membershipId"]);
+        let id = int(&entry["player"]["destinyUserInfo"]["membershipId"]);
         let outcome = outcome(&entry["values"]);
-        let (kills, deaths) = (outcome.kills, outcome.deaths);
+        let player = run_player(entry, &outcome);
         if id == Some(user) {
             own.add(outcome);
         }
         if let Some(index) = id.and_then(|id| known.get(&id)) {
-            let player = &mut players[*index];
-            player.kills = sum(player.kills, kills);
-            player.deaths = sum(player.deaths, deaths);
+            add_entry(&mut players[*index], player);
             continue;
         }
-        let name = [&card["bungieGlobalDisplayName"], &card["displayName"]];
-        let name = name.into_iter().find_map(text);
         if let Some(id) = id {
             known.insert(id, players.len());
         }
-        players.push(RunPlayer {
-            name: name.unwrap_or("Unknown player").to_owned(),
-            class: text(&player["characterClass"]).unwrap_or("").to_owned(),
-            kills,
-            deaths,
-        });
+        players.push(player);
+    }
+    // The run is not longer than it was, however the parts are counted.
+    if let Some(duration) = own.duration {
+        for player in &mut players {
+            player.time_played = player.time_played.map(|time| time.min(duration));
+        }
     }
     if let Some(index) = known.get(&user).copied() {
         // The user comes first.
         let player = players.remove(index);
         players.insert(0, player);
     }
-    (!players.is_empty()).then_some(Report { players, own })
+    let complete = players.iter().any(|p| p.precision_kills.is_some());
+    let from_start = from_start(report);
+    let details = RunDetails {
+        from_start,
+        players,
+    };
+    (!details.players.is_empty()).then_some(Report {
+        details,
+        own,
+        complete,
+    })
 }

@@ -655,6 +655,11 @@ impl Controller {
                     self.tell_bungie(limiter_bungie::Command::Refresh);
                 }
             }
+            UiCommand::OpenRun(run) => {
+                if self.bungie_key.is_some() {
+                    self.tell_bungie(limiter_bungie::Command::OpenRun(run));
+                }
+            }
         }
         self.dirty = true;
     }
@@ -780,15 +785,13 @@ impl Controller {
             }
             (TimerId::FirstInput, TimerAction::Reset) => self.cancel(MacroId::FirstInput, now),
             (TimerId::Run, TimerAction::Finish) => {
-                if let Some(run) = self.macros.run.finish(now) {
-                    self.instance.add_run(run.time, true);
+                if self.macros.run.finish(now).is_some() {
                     self.save_bests();
                     let actions = self.macros.run.poll(now);
                     self.act(MacroId::Run, actions);
                 }
             }
             (TimerId::Run, TimerAction::Reset) => {
-                self.note_unfinished_run(now);
                 self.cancel(MacroId::Run, now);
                 self.start(MacroId::Run, now);
             }
@@ -799,16 +802,6 @@ impl Controller {
             // The timers do not have these, and the UI does not offer them.
             (TimerId::Run | TimerId::Activity, TimerAction::Arm | TimerAction::TogglePause)
             | (TimerId::FirstInput | TimerId::Activity, TimerAction::Finish) => {}
-        }
-    }
-
-    /// A run that ends without the user saying so.
-    fn note_unfinished_run(&mut self, now: Instant) {
-        if self.macros.running(MacroId::Run) {
-            let time = self.macros.run.elapsed(now);
-            if time >= Duration::from_secs(1) {
-                self.instance.add_run(time, false);
-            }
         }
     }
 
@@ -1158,9 +1151,6 @@ impl Controller {
             }
             EngineEvent::NewInstance { remote } => {
                 self.instance.connected(remote, now);
-                if self.settings.general.run_timer {
-                    self.note_unfinished_run(now);
-                }
                 // The nearest thing to the start of a load that can be seen.
                 // First, so that Dialogue Skip knows if the load is held.
                 let skipping = self.macros.running(MacroId::Dialogue);
@@ -1896,7 +1886,6 @@ impl Controller {
             activity_timer: self.macros.activity_state(now),
             run_timer: self.macros.run_state(now),
             run_best: self.macros.best(),
-            recent_runs: self.instance.runs(),
             instance: self.instance.state(),
             bungie_key: self.bungie_key.is_some(),
             bungie: self.bungie.clone(),

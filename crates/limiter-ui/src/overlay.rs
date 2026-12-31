@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 use limiter_model::{
     key_label, AppSnapshot, BadgePosition, Direction, Level, MacroStatus, ModuleId, ModuleState,
-    Notification, Port, ScreenRect, Settings, TimerState, WidgetId, WidgetSettings,
+    Notification, Port, ScreenRect, Settings, TimerState, WidgetId, WidgetSettings, WIDGET_SCALE,
 };
 
 use crate::backend::Backend;
@@ -22,7 +22,7 @@ use crate::crosshair;
 use crate::icons::{direction_arrows, Icon};
 use crate::images::Images;
 use crate::theme::{
-    mono, mono_bold, semibold, ui_font, Accent, BG, DIVIDER, HINT, TEXT, VALUE, WARNING,
+    mono, mono_bold, semibold, ui_font, Accent, WidgetColors, BG, DIVIDER, HINT, TEXT, VALUE,
 };
 use crate::widgets::{accent_button_at, bytes, clock, clock_tenths};
 
@@ -182,6 +182,22 @@ fn show_crosshair(ui: &Ui, shared: &Shared) {
     }
 }
 
+/// Smallest size of a widget, in pixels for each of its points. The smallest
+/// text has 10 points.
+const MIN_SIZE: f32 = 0.9;
+
+/// How much larger than designed to draw a widget: the user's size on top of one
+/// that follows from the height of the game. `height` is in points.
+fn widget_scale(chosen: f32, height: f32, pixels_per_point: f32) -> f32 {
+    // The overlay is one pixel shorter than the game.
+    let pixels = height * pixels_per_point + 1.0;
+    // Designed for 1080p.
+    let automatic = (pixels / 1080.0).clamp(0.8, 2.5);
+    let chosen = chosen.clamp(WIDGET_SCALE.0, WIDGET_SCALE.1);
+    // Windows' own scaling must not count on top of that.
+    (automatic * chosen).max(MIN_SIZE) / pixels_per_point
+}
+
 fn show_overlay(ui: &mut Ui, shared: &Shared) {
     let snapshot = shared.backend.snapshot();
     let settings = shared.settings();
@@ -191,17 +207,20 @@ fn show_overlay(ui: &mut Ui, shared: &Shared) {
         return;
     }
     let screen = ui.max_rect();
+    let pixels_per_point = ui.ctx().pixels_per_point();
     let accent = Accent::new(settings.general.accent);
+    let highlight = o.color.unwrap_or(settings.general.accent);
     if editing {
         ui.painter()
             .rect_filled(screen, 0.0, Color32::from_black_alpha(90));
     }
     if o.app_icon {
+        let app_icon = widget_scale(1.0, screen.height(), pixels_per_point);
         Icon::Logo.paint(
             ui.painter(),
-            screen.min + vec2(16.0, 16.0),
-            1.6,
-            accent.main,
+            screen.min + Vec2::splat(16.0) * app_icon,
+            1.6 * app_icon,
+            crate::theme::color(highlight),
         );
     }
 
@@ -222,17 +241,31 @@ fn show_overlay(ui: &mut Ui, shared: &Shared) {
         if id == WidgetId::Badges && o.badge_position == BadgePosition::Default {
             (look.x, look.y) = (0.5, 0.02);
         }
-        let mut drawing = Drawing {
-            painter: ui.painter(),
-            shapes: Vec::new(),
-            size: Vec2::ZERO,
-            scale: look.scale,
-            background: BG.gamma_multiply(o.background_opacity),
-            accent,
-            now,
-            next_tick: None,
+        let colors = WidgetColors::new(
+            look.color.unwrap_or(highlight),
+            look.background_color.unwrap_or(o.background_color),
+            o.background_opacity,
+        );
+        let draw = |scale| {
+            let mut drawing = Drawing {
+                painter: ui.painter(),
+                shapes: Vec::new(),
+                size: Vec2::ZERO,
+                scale,
+                colors,
+                now,
+                next_tick: None,
+            };
+            drawing.widget(id, &settings, snapshot, &mut lock(&shared.images));
+            drawing
         };
-        drawing.widget(id, &settings, snapshot, &mut lock(&shared.images));
+        let scale = widget_scale(look.scale, screen.height(), pixels_per_point);
+        let mut drawing = draw(scale);
+        if drawing.size.x > screen.width() {
+            // Such as many badges. Smaller, but never too small to read.
+            let fitting = scale * screen.width() / drawing.size.x;
+            drawing = draw(fitting.max(MIN_SIZE / pixels_per_point));
+        }
         let Drawing {
             shapes,
             size,
@@ -321,7 +354,7 @@ fn edit_widget(
     }
     if response.hovered() {
         let wheel = ui.input(|i| i.smooth_scroll_delta().y);
-        look.scale = (look.scale * (1.0 + wheel * 0.002)).clamp(0.5, 2.0);
+        look.scale = (look.scale * (1.0 + wheel * 0.002)).clamp(WIDGET_SCALE.0, WIDGET_SCALE.1);
     }
     let active = response.hovered() || response.dragged();
     let color = if active { accent.main } else { HINT };
@@ -413,8 +446,7 @@ struct Drawing<'a> {
     shapes: Vec<Shape>,
     size: Vec2,
     scale: f32,
-    background: Color32,
-    accent: Accent,
+    colors: WidgetColors,
     now: Instant,
     /// When the shown content changes by itself.
     next_tick: Option<Duration>,
@@ -480,7 +512,7 @@ impl Drawing<'_> {
     }
 
     fn panel(&mut self, rect: Rect) {
-        self.rect(rect, 8.0, self.background);
+        self.rect(rect, 8.0, self.colors.background);
         self.grow(rect);
     }
 
@@ -516,7 +548,11 @@ impl Drawing<'_> {
         for (id, state) in &shown {
             let info = id.info();
             let on = state.is_active();
-            let color = if on { self.accent.main } else { HINT };
+            let color = if on {
+                self.colors.highlight
+            } else {
+                self.colors.off
+            };
             let pill = self.shapes.len();
             self.shapes.push(Shape::Noop);
             let left = x;
@@ -546,7 +582,11 @@ impl Drawing<'_> {
                     Align2::LEFT_CENTER,
                     info.badge,
                     semibold(13.0),
-                    if on { TEXT } else { HINT },
+                    if on {
+                        self.colors.text
+                    } else {
+                        self.colors.off
+                    },
                 );
             }
             if o.direction_arrows && info.direction != Direction::None {
@@ -569,7 +609,7 @@ impl Drawing<'_> {
                     Align2::LEFT_CENTER,
                     &label,
                     mono(12.0),
-                    self.accent.main,
+                    self.colors.highlight,
                 );
                 self.tick(elapsed, false);
             }
@@ -578,7 +618,7 @@ impl Drawing<'_> {
             self.shapes[pill] = Shape::rect_filled(
                 rect * self.scale,
                 height / 2.0 * self.scale,
-                self.background,
+                self.colors.background,
             );
             x += 6.0;
             self.grow(rect);
@@ -588,11 +628,11 @@ impl Drawing<'_> {
     fn timer(&mut self, label: &str, timer: TimerState, best: Option<Duration>, tenths: bool) {
         let elapsed = timer.elapsed(self.now);
         let (value, color) = if timer.armed {
-            ("armed".to_owned(), self.accent.main)
+            ("armed".to_owned(), self.colors.highlight)
         } else if tenths {
-            (clock_tenths(elapsed), TEXT)
+            (clock_tenths(elapsed), self.colors.text)
         } else {
-            (clock(elapsed), TEXT)
+            (clock(elapsed), self.colors.text)
         };
         if timer.running_since.is_some() {
             self.tick(elapsed, tenths);
@@ -611,7 +651,7 @@ impl Drawing<'_> {
             Align2::LEFT_CENTER,
             label,
             ui_font(10.0),
-            HINT,
+            self.colors.off,
         );
         let x = 12.0 + label_width + 10.0;
         let value_width = self.text(
@@ -627,7 +667,7 @@ impl Drawing<'_> {
                 Align2::LEFT_CENTER,
                 best,
                 mono(11.0),
-                HINT,
+                self.colors.off,
             );
         }
     }
@@ -644,20 +684,28 @@ impl Drawing<'_> {
                 Align2::LEFT_CENTER,
                 port.label(),
                 semibold(12.0),
-                VALUE,
+                self.colors.value,
             );
             for (icon, value, right) in [
                 (Icon::ArrowDown, rate.download, 128.0),
                 (Icon::ArrowUp, rate.upload, 204.0),
             ] {
-                let color = if value > 0.0 { self.accent.main } else { HINT };
+                let color = if value > 0.0 {
+                    self.colors.highlight
+                } else {
+                    self.colors.off
+                };
                 self.icon(icon, pos2(right - 67.0, y), 0.8, color);
                 self.text(
                     pos2(right, y),
                     Align2::RIGHT_CENTER,
                     &format!("{}/s", bytes(f64::from(value))),
                     mono(11.0),
-                    if value > 0.0 { TEXT } else { HINT },
+                    if value > 0.0 {
+                        self.colors.text
+                    } else {
+                        self.colors.off
+                    },
                 );
             }
         }
@@ -673,7 +721,7 @@ impl Drawing<'_> {
             self.shapes.push(Shape::rect_stroke(
                 rect * self.scale,
                 8.0 * self.scale,
-                Stroke::new(self.scale, self.accent.main.gamma_multiply(0.6)),
+                Stroke::new(self.scale, self.colors.highlight.gamma_multiply(0.6)),
                 StrokeKind::Inside,
             ));
             self.text(
@@ -681,7 +729,7 @@ impl Drawing<'_> {
                 Align2::CENTER_CENTER,
                 &label,
                 semibold(14.0),
-                TEXT,
+                self.colors.text,
             );
             x += width + 6.0;
         }
@@ -707,21 +755,21 @@ impl Drawing<'_> {
                 Align2::LEFT_CENTER,
                 &status.name,
                 semibold(12.0),
-                TEXT,
+                self.colors.text,
             );
             self.text(
                 pos2(188.0, y),
                 Align2::RIGHT_CENTER,
                 &status.detail,
                 mono(12.0),
-                self.accent.main,
+                self.colors.highlight,
             );
             if let Some(progress) = status.progress {
                 let track = Rect::from_min_size(
                     pos2(12.0, rect.bottom() - 6.0),
                     vec2(176.0 * progress.clamp(0.0, 1.0), 2.0),
                 );
-                self.rect(track, 1.0, self.accent.main);
+                self.rect(track, 1.0, self.colors.highlight);
             }
         }
     }
@@ -738,21 +786,27 @@ impl Drawing<'_> {
             let rect = Rect::from_min_size(pos2(0.0, 34.0 * i as f32), vec2(width, 30.0));
             self.panel(rect);
             let color = match notification.level {
-                Level::Info => VALUE,
-                Level::Success => self.accent.main,
-                Level::Warning => WARNING,
+                Level::Info => self.colors.value,
+                Level::Success => self.colors.highlight,
+                Level::Warning => self.colors.warning,
             };
-            self.shapes.push(Shape::circle_filled(
-                pos2(14.0, rect.center().y) * self.scale,
-                3.0 * self.scale,
-                color,
-            ));
+            if notification.level == Level::Warning {
+                // Not only a colour, which can look like the user's own.
+                let at = pos2(14.0, rect.center().y);
+                self.text(at, Align2::CENTER_CENTER, "!", semibold(15.0), color);
+            } else {
+                self.shapes.push(Shape::circle_filled(
+                    pos2(14.0, rect.center().y) * self.scale,
+                    3.0 * self.scale,
+                    color,
+                ));
+            }
             self.text(
                 pos2(24.0, rect.center().y),
                 Align2::LEFT_CENTER,
                 &notification.text,
                 ui_font(12.0),
-                TEXT,
+                self.colors.text,
             );
         }
     }
@@ -779,6 +833,26 @@ mod tests {
         let mut s = AppSnapshot::default();
         s.game.running = running;
         s
+    }
+
+    #[test]
+    fn widgets_have_the_planned_sizes() {
+        // Pixels for each point, with the smallest and largest choice.
+        for (height, sizes) in [
+            (720.0, [0.9, 0.9, 1.4]),
+            (1080.0, [0.9, 1.0, 1.75]),
+            (1440.0, [1.0, 1.333, 2.333]),
+            (2160.0, [1.5, 2.0, 3.5]),
+            (4320.0, [1.875, 2.5, 4.375]),
+        ] {
+            for scaling in [1.0, 1.25, 1.5, 2.0] {
+                for (chosen, expected) in [0.1, 1.0, 9.0].into_iter().zip(sizes) {
+                    let points = (height - 1.0) / scaling;
+                    let real = widget_scale(chosen, points, scaling) * scaling;
+                    assert!((real - expected).abs() < 0.01, "{height} {scaling}: {real}");
+                }
+            }
+        }
     }
 
     #[test]

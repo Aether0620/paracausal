@@ -37,14 +37,6 @@ pub struct InstanceState {
     pub server: Option<String>,
 }
 
-/// A run of the run timer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunTime {
-    pub time: Duration,
-    /// The user ended it, not the next instance.
-    pub finished: bool,
-}
-
 /// How the lookups at Bungie are going.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum BungieStatus {
@@ -122,25 +114,47 @@ pub enum BungieActivity {
     },
 }
 
-/// A player in the results of a run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A player in the results of a run. `None` is what Bungie does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunPlayer {
     pub name: String,
     /// Such as `Warlock`. May be empty.
     pub class: String,
-    /// `None` if Bungie does not say.
+    /// Stayed until the activity was completed.
+    pub completed: Option<bool>,
+    pub time_played: Option<Duration>,
     pub kills: Option<u32>,
     pub deaths: Option<u32>,
+    pub assists: Option<u32>,
+    pub precision_kills: Option<u32>,
+    pub grenade_kills: Option<u32>,
+    pub melee_kills: Option<u32>,
+    pub super_kills: Option<u32>,
 }
 
-/// The post-game carnage report of a run.
+/// What the report of a run says besides what a [`BungieRun`] has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunDetails {
+    /// Whether it was started from the beginning. `None` if it is not known.
+    pub from_start: Option<bool>,
+    /// The user comes first.
+    pub players: Vec<RunPlayer>,
+}
+
+/// The post-game carnage report of a run. It is only asked for when the user
+/// opens the run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum RunReport {
     #[default]
+    NotAsked,
     Loading,
-    Unavailable,
-    Players(Arc<Vec<RunPlayer>>),
+    /// Why there is none, for the user.
+    Failed(&'static str),
+    Ready(Arc<RunDetails>),
 }
+
+/// Recent runs shown at once.
+pub const RUNS_SHOWN: usize = 5;
 
 /// One of the user's last activities.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,6 +166,8 @@ pub struct BungieRun {
     pub duration: Option<Duration>,
     /// Such as `Completed` or `Defeat`.
     pub result: Option<String>,
+    /// Whether the user completed it, also for a defeat.
+    pub completed: Option<bool>,
     pub kills: Option<u32>,
     pub deaths: Option<u32>,
     pub report: RunReport,
@@ -177,6 +193,16 @@ pub struct BungieState {
     /// When Bungie made the data about the activity and the fireteam.
     pub updated: Option<SystemTime>,
     pub history: HistoryState,
-    /// Newest first.
+    /// Newest first. Enough for the last [`RUNS_SHOWN`] runs, and also for the
+    /// last ones that were completed. See [`BungieState::shown_runs`].
     pub runs: Vec<BungieRun>,
+}
+
+impl BungieState {
+    /// The last runs, or only those the user completed.
+    pub fn shown_runs(&self, only_completed: bool) -> impl Iterator<Item = &BungieRun> {
+        let runs = self.runs.iter();
+        runs.filter(move |run| !only_completed || run.completed == Some(true))
+            .take(RUNS_SHOWN)
+    }
 }

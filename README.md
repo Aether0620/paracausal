@@ -26,7 +26,7 @@ windivert\
 ## First use
 
 1. Start `limiter-app.exe` and choose **Yes** when Windows asks.
-2. Check on the Home page that the packet driver is running.
+2. Check the title bar: **Driver** and **Admin** must not be red. Hover over them for the details.
 3. Set your keys on the Keybinds page. **No keybinds are set by default.**
 
 Keybinds only work while Destiny is in front, unless you turn on Background binds. The Game Pause keybind always works. The Help page describes every module.
@@ -39,12 +39,12 @@ Closing the app normally unfreezes the game. **Turn Game Pause off before ending
 
 ## Bungie lookups (optional)
 
-The Home page shows whether you are in an instance and for how long, from the game's own connection. With an API key it also shows the activity's name, your fireteam and your last runs.
+The Home page shows whether you are in an instance and for how long, from the game's own connection. With an API key it also shows the activity's name, your fireteam and your last runs. Click a run for its players and their results.
 
 1. Get a free API key at <https://www.bungie.net/developer>.
 2. Enter it with your Bungie name (`Name#1234`) on the General page, under Bungie.
 
-The app then sends the key and lookups for that name to `www.bungie.net` over HTTPS, and nothing to anyone else. It only reads. The current activity is looked up about every 5 seconds while Destiny runs, and recent runs when an activity ends or when you press Refresh. Private profiles can show less.
+The app then sends the key and lookups for that name to `www.bungie.net` over HTTPS, and nothing to anyone else. It only reads. The current activity is looked up about every 5 seconds while Destiny runs, recent runs when an activity ends or when you press Refresh, and the players of a run only when you open it. Private profiles can show less.
 
 The key is stored encrypted for your Windows account, not in the settings or backups. **Remove** on the General page deletes it and stops all requests.
 

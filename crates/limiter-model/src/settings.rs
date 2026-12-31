@@ -38,6 +38,9 @@ pub const WISHES: [&str; 14] = [
     "Petra's Run",
     "Corrupted Eggs",
 ];
+/// Smallest and largest size of an overlay widget, which comes on top of the
+/// size that follows from the game's resolution.
+pub const WIDGET_SCALE: (f32, f32) = (0.75, 1.75);
 /// Most keybind profiles a user can have.
 pub const MAX_KEYBIND_PROFILES: usize = 8;
 
@@ -602,8 +605,12 @@ settings! {
         x: f32 = 0.5, in 0, 1;
         /// 0 = top, 1 = bottom.
         y: f32 = 0.5, in 0, 1;
-        scale: f32 = 1.0, in 0.5, 2.0;
+        scale: f32 = 1.0, in WIDGET_SCALE.0, WIDGET_SCALE.1;
         opacity: f32 = 1.0, in 0.1, 1.0;
+        /// Instead of the overlay's highlight colour.
+        color: Option<Rgb> = None;
+        /// Instead of the overlay's background colour.
+        background_color: Option<Rgb> = None;
     }
 }
 
@@ -662,7 +669,10 @@ settings! {
         /// Show even while Destiny is not in front.
         always_visible: bool = false;
         hide_from_recordings: bool = false;
+        /// Of icons, times and what is on. `None` = the app's accent.
+        color: Option<Rgb> = None;
         /// Behind every widget.
+        background_color: Rgb = Rgb(0x0E, 0x0F, 0x11);
         background_opacity: f32 = 0.9, in 0, 1; // chosen
         app_icon: bool = false;
 
@@ -769,6 +779,8 @@ settings! {
         /// The user's `Name#1234`, for lookups at Bungie. The API key is not a
         /// setting: it must not get into this file or its backups.
         bungie_name: String = String::new();
+        /// Leave runs that were not completed out of the recent ones.
+        completed_runs_only: bool = false;
         /// Keep a log of what was turned on and off.
         traffic_log: bool = true; // chosen
     }

@@ -9,19 +9,20 @@ mod keybinds;
 mod log;
 mod modules;
 mod overlay;
+mod run;
 mod scripts;
 pub(crate) mod swaps;
 
 use eframe::egui::{vec2, Pos2, Rect, Ui};
 use limiter_model::{
-    AppSnapshot, Chord, FileTarget, KeyTarget, ModuleId, ModuleKind, PixelTarget, Settings,
+    AppSnapshot, Chord, FileTarget, KeyTarget, ModuleId, ModuleKind, PixelTarget, Rgb, Settings,
     SwapProfileId, UiCommand, WidgetId,
 };
 
 use crate::icons::Icon;
 use crate::overlay::Shared;
 use crate::theme::{mono, Accent, FIELD, FIELD_HOVER, HINT, VALUE};
-use crate::widgets::{click_area, scroll, Row};
+use crate::widgets::{click_area, color_popup, scroll, Card, Row};
 
 /// A page of the main window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -109,8 +110,10 @@ pub struct UiState {
     pub look_widget: WidgetId,
     /// Module chosen under General > Badge icon.
     pub icon_module: ModuleId,
-    /// Run whose players are shown on the Home page.
+    /// Run whose details are shown over the Home page.
     pub open_run: Option<i64>,
+    /// The player in it with more details.
+    pub run_player: Option<usize>,
 }
 
 impl Default for UiState {
@@ -124,6 +127,7 @@ impl Default for UiState {
             look_widget: WidgetId::NetMonitor,
             icon_module: ModuleId::Dl3074,
             open_run: None,
+            run_player: None,
         }
     }
 }
@@ -192,6 +196,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         Page::Scripts => standard(ui, cx, "scripts", scripts::show),
         Page::Help => standard(ui, cx, "help", help::show),
     }
+    run::show(ui, cx);
 }
 
 /// The standard scrolling column of sections.
@@ -263,8 +268,41 @@ fn file_buttons(
     reset
 }
 
+/// A colour with a hex field, a picker and a way back to the default.
+fn color_row(card: &mut Card<'_>, label: &str, hint: &str, color: &mut Rgb, default: Rgb) {
+    let mut row = card.row(label, hint);
+    if row.button_if("Reset", *color != default).clicked() {
+        *color = default;
+    }
+    pick_color(&mut row, color);
+}
+
+/// The same for a colour that is `other` until the user chooses one.
+fn own_color_row(card: &mut Card<'_>, label: &str, hint: &str, own: &mut Option<Rgb>, other: Rgb) {
+    let mut row = card.row(label, hint);
+    if row.button_if("Reset", own.is_some()).clicked() {
+        *own = None;
+    }
+    let mut color = own.unwrap_or(other);
+    pick_color(&mut row, &mut color);
+    if color != own.unwrap_or(other) {
+        *own = Some(color);
+    }
+}
+
+fn pick_color(row: &mut Row<'_>, color: &mut Rgb) {
+    let pick = row.button("Pick");
+    color_popup(&pick, color);
+    let hex = color.to_string();
+    if let Some(text) = row.text_field(84.0, &hex, &hex) {
+        if let Some(new) = Rgb::parse(&text) {
+            *color = new;
+        }
+    }
+}
+
 /// `Skip profile` or `Profile 2`.
-fn swap_profile_name(id: SwapProfileId) -> String {
+pub(crate) fn swap_profile_name(id: SwapProfileId) -> String {
     match id {
         SwapProfileId::Numbered(_) => format!("Profile {}", id.label()),
         SwapProfileId::Skip => "Skip profile".to_owned(),

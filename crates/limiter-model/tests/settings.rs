@@ -143,6 +143,44 @@ fn files_from_the_first_version_still_load() {
     assert!(!saved.contains("frame_limit") && !saved.contains("badge_style"));
 }
 
+/// As the version before the overlay had its own colours saved it.
+#[test]
+fn files_without_overlay_colours_keep_the_look() {
+    let old: Settings = serde_json::from_value(json!({
+        "version": 2,
+        "overlay": {
+            "badges": { "enabled": true, "x": 0.3, "y": 0.4, "scale": 2.0, "opacity": 0.8 },
+            "background_opacity": 0.5,
+        },
+        "general": { "accent": "#3366CC" },
+    }))
+    .unwrap();
+    assert_eq!(old.overlay.color, None);
+    assert_eq!(old.overlay.background_color, Rgb(0x0E, 0x0F, 0x11));
+    assert_eq!(old.overlay.background_opacity, 0.5);
+    for id in WidgetId::ALL {
+        let widget = old.overlay.widget(id);
+        assert_eq!((widget.color, widget.background_color), (None, None));
+    }
+    assert!(!old.general.completed_runs_only);
+    // Larger than possible now, so the largest.
+    let badges = &old.overlay.badges;
+    assert_eq!((badges.x, badges.scale), (0.3, WIDGET_SCALE.1));
+
+    let mut new = old;
+    new.overlay.color = Some(Rgb(1, 2, 3));
+    new.overlay.badges.background_color = Some(Rgb(4, 5, 6));
+    new.general.completed_runs_only = true;
+    let text = serde_json::to_string(&new).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), new);
+    // One that cannot be read is as if it was not there.
+    let odd: Settings = serde_json::from_value(json!({ "overlay": {
+        "color": "teal", "background_color": 7, "badges": { "color": [] },
+    } }))
+    .unwrap();
+    assert_eq!(odd, Settings::default());
+}
+
 #[test]
 fn out_of_range_values_are_clamped() {
     let loaded: Settings = serde_json::from_value(json!({
@@ -170,7 +208,7 @@ fn out_of_range_values_are_clamped() {
     assert_eq!(m.super_30k.stall_secs, 1.0);
     assert_eq!(m.auto_join.untick_delay_ms, 13);
     assert_eq!(loaded.overlay.badges.x, 1.0);
-    assert_eq!(loaded.overlay.badges.scale, 0.5);
+    assert_eq!(loaded.overlay.badges.scale, WIDGET_SCALE.0);
     assert_eq!(loaded.overlay.background_opacity, 1.0);
     assert_eq!(loaded.crosshair.size, 1);
     assert_eq!(loaded.crosshair.opacity, 0.05);

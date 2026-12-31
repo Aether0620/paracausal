@@ -12,6 +12,7 @@ mod icons;
 mod images;
 mod overlay;
 mod pages;
+mod status;
 mod theme;
 mod widgets;
 

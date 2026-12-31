@@ -5,13 +5,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{vec2, Align2, Color32, Ui};
 use limiter_model::{
-    AppSnapshot, BungieActivity, BungieRun, BungieStatus, DriverState, HistoryState, Port,
-    RunPlayer, RunReport, RunTime, UiCommand,
+    AppSnapshot, BungieActivity, BungieRun, BungieStatus, DriverState, HistoryState, UiCommand,
 };
 
-use super::{Cx, Page};
+use super::{run, Cx, Page};
 use crate::theme::*;
-use crate::widgets::{bytes, click_area, clock, section, text, text_elided, Card, ROW_HEIGHT};
+use crate::widgets::{click_area, clock, section, text, text_elided, Card, ROW_HEIGHT};
 
 /// Where the user gets an API key.
 pub const KEY_PAGE: &str = "https://www.bungie.net/developer";
@@ -59,27 +58,6 @@ fn connection(card: &mut Card<'_>, cx: &mut Cx<'_>) {
         let mut row = card.row("Time", "");
         row.status(&clock(time), cx.accent.main);
         row.long_hint(source, HINT);
-    }
-    if instance.since.is_some() {
-        let rate = snapshot.rate(Port::P30k);
-        let speed = |value: f32| format!("{}/s", bytes(f64::from(value)));
-        let shown = format!("{} down, {} up", speed(rate.download), speed(rate.upload));
-        let moving = rate.download > 0.0 || rate.upload > 0.0;
-        let dot = if moving { cx.accent.main } else { DOT_OFF };
-        card.row("30K speed", "").status(&shown, dot);
-    }
-    let mut row = card.row("Run timer", "");
-    if snapshot.recent_runs.is_empty() {
-        let hint = if cx.settings.general.run_timer {
-            "no runs yet since Limiter started"
-        } else {
-            "turned off in General > Timers"
-        };
-        row.long_hint(hint, HINT);
-    } else {
-        let hint = "newest first, * = not ended with Finish";
-        row.status(&run_times(&snapshot.recent_runs), DOT_OFF);
-        row.long_hint(hint, HINT);
     }
     if !snapshot.bungie_key {
         let mut row = card.row("Activity and fireteam", "");
@@ -141,14 +119,6 @@ fn place(snapshot: &AppSnapshot, now: Instant, time: SystemTime) -> (String, Col
     (hint.to_owned(), HINT)
 }
 
-fn run_times(runs: &[RunTime]) -> String {
-    let show = |run: &RunTime| {
-        let mark = if run.finished { "" } else { "*" };
-        format!("{}{mark}", clock(run.time))
-    };
-    runs.iter().map(show).collect::<Vec<_>>().join("  ")
-}
-
 /// How long the current activity has been going, and who says so.
 fn activity_time(cx: &Cx<'_>) -> Option<(Duration, &'static str)> {
     let snapshot = cx.snapshot;
@@ -179,7 +149,7 @@ fn activity_time(cx: &Cx<'_>) -> Option<(Duration, &'static str)> {
 }
 
 /// `12 s`, `5 min`, `3 h` or `2 d`.
-fn age(then: SystemTime) -> String {
+pub fn age(then: SystemTime) -> String {
     let time = SystemTime::now().duration_since(then).unwrap_or_default();
     match time.as_secs() {
         s @ 0..=59 => format!("{s} s"),
@@ -232,17 +202,15 @@ fn bungie(card: &mut Card<'_>, cx: &mut Cx<'_>) {
         None => row.long_hint("shown while Destiny runs", HINT),
     }
 
-    for run in &bungie.runs {
-        let open = cx.state.open_run == Some(run.id);
+    let only_completed = &mut cx.settings.general.completed_runs_only;
+    card.row("Recent runs", "")
+        .segmented(only_completed, &[("All", false), ("Completed", true)]);
+    let only_completed = *only_completed;
+    let mut shown = 0;
+    for run in bungie.shown_runs(only_completed) {
+        shown += 1;
         if run_row(card, run, cx.accent) {
-            cx.state.open_run = (!open).then_some(run.id);
-        }
-        if open {
-            match &run.report {
-                RunReport::Players(players) => players.iter().for_each(|p| player_row(card, p)),
-                RunReport::Loading => card.note("The players are being looked up."),
-                RunReport::Unavailable => card.note("Bungie has no report for this run."),
-            }
+            run::toggle(cx, run.id);
         }
     }
     match bungie.history {
@@ -251,8 +219,11 @@ fn bungie(card: &mut Card<'_>, cx: &mut Cx<'_>) {
         }
         HistoryState::Loading => card.note("Recent runs are being looked up."),
         HistoryState::Unavailable => card.note("Recent runs are private or not available."),
-        HistoryState::Ready if bungie.runs.is_empty() => card.note("No recent runs."),
-        HistoryState::Ready => card.note("Click a run to see its players."),
+        HistoryState::Ready if shown == 0 && only_completed => {
+            card.note("No completed run among the last ones.");
+        }
+        HistoryState::Ready if shown == 0 => card.note("No recent runs."),
+        HistoryState::Ready => card.note("Click a run for its details."),
     }
 }
 
@@ -274,13 +245,12 @@ fn run_row(card: &mut Card<'_>, run: &BungieRun, accent: Accent) -> bool {
         ui_font(12.5),
         TEXT,
     );
-    let result = run.result.as_deref().unwrap_or("-");
-    let good = ["Completed", "Victory"].contains(&result);
+    let result = run.result.as_deref();
     let cells = [
         (
             258.0,
-            result.to_owned(),
-            if good { accent.main } else { SEGMENT },
+            result.unwrap_or("-").to_owned(),
+            result_color(result, accent),
         ),
         (370.0, run.duration.map_or_else(|| "-".into(), clock), VALUE),
         (448.0, kills_and_deaths(run.kills, run.deaths), VALUE),
@@ -299,8 +269,17 @@ fn run_row(card: &mut Card<'_>, run: &BungieRun, accent: Accent) -> bool {
             HINT,
         );
     }
-    let tip = "Result, duration, kills / deaths and start. Click for the players.";
+    let tip = "Result, duration, kills / deaths and start. Click for the details.";
     response.on_hover_text(tip).clicked()
+}
+
+/// The accent for a good result.
+pub fn result_color(result: Option<&str>, accent: Accent) -> Color32 {
+    if matches!(result, Some("Completed" | "Victory")) {
+        accent.main
+    } else {
+        SEGMENT
+    }
 }
 
 /// `7 / 5`, with `-` for what is not known.
@@ -310,24 +289,6 @@ fn kills_and_deaths(kills: Option<u32>, deaths: Option<u32>) -> String {
         return show(None);
     }
     format!("{} / {}", show(kills), show(deaths))
-}
-
-fn player_row(card: &mut Card<'_>, player: &RunPlayer) {
-    let rect = card.space(24.0);
-    let painter = card.ui.painter();
-    let middle = rect.left_center();
-    let name = middle + vec2(28.0, 0.0);
-    text_elided(painter, name, 216.0, &player.name, ui_font(11.5), VALUE);
-    let class = middle + vec2(258.0, 0.0);
-    text_elided(painter, class, 100.0, &player.class, ui_font(11.0), HINT);
-    text(
-        painter,
-        middle + vec2(448.0, 0.0),
-        Align2::LEFT_CENTER,
-        &kills_and_deaths(player.kills, player.deaths),
-        mono(11.5),
-        VALUE,
-    );
 }
 
 #[cfg(test)]

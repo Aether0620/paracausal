@@ -79,6 +79,69 @@ impl Accent {
     }
 }
 
+/// The colours of an overlay widget. All but the highlight and the background
+/// change with the background, so that they can be read on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WidgetColors {
+    /// Icons, times and what is on: as the user chose it.
+    pub highlight: Color32,
+    pub text: Color32,
+    pub value: Color32,
+    /// Grey: what is off, and labels.
+    pub off: Color32,
+    /// Always a red.
+    pub warning: Color32,
+    pub background: Color32,
+}
+
+impl WidgetColors {
+    pub fn new(highlight: Rgb, background: Rgb, opacity: f32) -> Self {
+        let rgb = Color32::from_rgb;
+        let on = color(background);
+        Self {
+            highlight: color(highlight),
+            text: first_readable(&[TEXT, BG], on),
+            value: first_readable(&[VALUE, BG], on),
+            off: first_readable(
+                &[
+                    HINT,
+                    rgb(0xA6, 0xAB, 0xB1),
+                    rgb(0xD5, 0xD8, 0xDB),
+                    rgb(0x4A, 0x4F, 0x55),
+                    rgb(0x2A, 0x2D, 0x31),
+                ],
+                on,
+            ),
+            warning: first_readable(
+                &[
+                    WARNING,
+                    rgb(0xFF, 0x9D, 0x90),
+                    rgb(0xFF, 0xC9, 0xC2),
+                    rgb(0x8B, 0x1A, 0x12),
+                    rgb(0x5A, 0x0C, 0x08),
+                ],
+                on,
+            ),
+            background: on.gamma_multiply(opacity),
+        }
+    }
+}
+
+/// The first of these that can be read on the background, or else the best one.
+fn first_readable(colors: &[Color32], on: Color32) -> Color32 {
+    let against = |color: &Color32| contrast(*color, on);
+    let first = colors.iter().find(|c| against(c) >= MIN_CONTRAST);
+    let best = colors
+        .iter()
+        .max_by(|a, b| against(a).total_cmp(&against(b)));
+    first.or(best).copied().unwrap_or(TEXT)
+}
+
+/// Whether a colour can be told from the background.
+pub fn stands_out(foreground: Rgb, background: Rgb) -> bool {
+    contrast(color(foreground), color(background)) >= MIN_CONTRAST
+}
+
 /// Contrast ratio that a text needs. The default hints have 3.4.
 const MIN_CONTRAST: f32 = 3.0;
 
@@ -214,6 +277,49 @@ mod tests {
                 assert!(ratio >= MIN_CONTRAST, "{ratio} on {:?}", on.backdrop);
             }
         }
+    }
+
+    #[test]
+    fn the_default_overlay_colours_are_those_of_the_reference() {
+        let o = limiter_model::Settings::default();
+        let colors = WidgetColors::new(o.general.accent, o.overlay.background_color, 1.0);
+        let expected = WidgetColors {
+            highlight: color(o.general.accent),
+            text: TEXT,
+            value: VALUE,
+            off: HINT,
+            warning: WARNING,
+            background: BG,
+        };
+        assert_eq!(colors, expected);
+    }
+
+    #[test]
+    fn overlay_texts_can_be_read_on_every_background() {
+        let steps = || (0..=255).step_by(17).map(|n| n as u8);
+        for (r, g) in steps().flat_map(|r| steps().map(move |g| (r, g))) {
+            for b in steps() {
+                let on = Rgb(r, g, b);
+                let c = WidgetColors::new(Rgb(1, 2, 3), on, 0.5);
+                for (name, text) in [
+                    ("text", c.text),
+                    ("value", c.value),
+                    ("off", c.off),
+                    ("warning", c.warning),
+                ] {
+                    let ratio = contrast(text, color(on));
+                    assert!(ratio >= MIN_CONTRAST, "{name} on {on}: {ratio}");
+                }
+                assert_eq!(c.highlight, Color32::from_rgb(1, 2, 3), "as chosen");
+                // Off is a grey, and a warning is a red.
+                let [r, g, b, _] = c.off.to_array();
+                assert!(r.abs_diff(g) <= 6 && g.abs_diff(b) <= 6);
+                let [r, g, b, _] = c.warning.to_array();
+                assert!(r > g.max(b) + 40, "{:?}", c.warning);
+            }
+        }
+        assert!(!stands_out(Rgb(250, 240, 0), Rgb(255, 255, 255)));
+        assert!(stands_out(Rgb(250, 240, 0), Rgb(0, 0, 0)));
     }
 
     #[test]

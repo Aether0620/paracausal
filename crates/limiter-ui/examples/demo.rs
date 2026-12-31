@@ -231,8 +231,20 @@ fn demo_bungie() -> BungieState {
     let players = ["Guardian", "Second", "Third"].map(|name| RunPlayer {
         name: name.into(),
         class: "Warlock".into(),
+        completed: Some(name != "Third"),
+        time_played: Some(Duration::from_secs(if name == "Third" {
+            412
+        } else {
+            2702
+        })),
         kills: Some(84),
         deaths: Some(2),
+        assists: Some(31),
+        precision_kills: Some(29),
+        grenade_kills: Some(12),
+        melee_kills: Some(7),
+        // What Bungie does not say.
+        super_kills: None,
     });
     let run = |id, name: &str, secs, result: &str| BungieRun {
         id,
@@ -240,9 +252,16 @@ fn demo_bungie() -> BungieState {
         started: ago(3600 * id as u64),
         duration: Some(Duration::from_secs(secs)),
         result: Some(result.into()),
+        completed: Some(result != "Not completed"),
         kills: Some(84),
         deaths: Some(2),
-        report: RunReport::Players(Arc::new(players.to_vec())),
+        report: match id {
+            30 => RunReport::Failed("Bungie has no report for this run yet."),
+            _ => RunReport::Ready(Arc::new(RunDetails {
+                from_start: Some(true),
+                players: players.to_vec(),
+            })),
+        },
     };
     BungieState {
         status: BungieStatus::Ready,
@@ -280,12 +299,6 @@ fn first_snapshot() -> AppSnapshot {
             }),
         },
         run_best: Some(Duration::from_millis(412_300)),
-        recent_runs: [(412, true), (655, true), (90, false)]
-            .map(|(secs, finished)| RunTime {
-                time: Duration::from_secs(secs),
-                finished,
-            })
-            .into(),
         instance: InstanceState {
             since: ago(754),
             joined_late: false,

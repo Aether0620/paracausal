@@ -5,19 +5,16 @@
 //! connection is an instance, how long it can be silent, and that a connection
 //! to the same server right after the last one is a reconnect.
 
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use limiter_model::{InstanceState, RunTime};
+use limiter_model::InstanceState;
 
 /// Without a packet for this long, the instance is over.
 const SILENCE: Duration = Duration::from_secs(30);
 /// A new connection to the same server within this time after its last packet is
 /// a reconnect. So is any new connection within this time after our own reset.
 const RECONNECT: Duration = Duration::from_secs(20);
-/// Finished runs shown.
-const MAX_RUNS: usize = 5;
 
 #[derive(Debug, Clone, Copy)]
 struct Current {
@@ -32,7 +29,6 @@ pub struct InstanceTracker {
     current: Option<Current>,
     /// When the 30K Reconnect module reset the connection.
     reset: Option<Instant>,
-    runs: VecDeque<RunTime>,
 }
 
 impl InstanceTracker {
@@ -109,17 +105,6 @@ impl InstanceTracker {
                 server: Some(current.server.to_string()),
             })
     }
-
-    /// Notes the time of a run of the run timer.
-    pub fn add_run(&mut self, time: Duration, finished: bool) {
-        self.runs.push_front(RunTime { time, finished });
-        self.runs.truncate(MAX_RUNS);
-    }
-
-    /// Newest first.
-    pub fn runs(&self) -> Vec<RunTime> {
-        self.runs.iter().copied().collect()
-    }
 }
 
 #[cfg(test)]
@@ -190,17 +175,5 @@ mod tests {
         t.was_reset(start + secs(66));
         t.connected(server(4), start + secs(90));
         assert_eq!(t.state().since, Some(start + secs(90)));
-    }
-
-    #[test]
-    fn only_the_last_runs_are_kept() {
-        let mut t = InstanceTracker::default();
-        for n in 0..9 {
-            t.add_run(secs(n), n % 2 == 0);
-        }
-        let times: Vec<_> = t.runs().iter().map(|r| (r.time, r.finished)).collect();
-        assert_eq!(times.len(), MAX_RUNS);
-        assert_eq!(times[0], (secs(8), true));
-        assert_eq!(times[1], (secs(7), false));
     }
 }

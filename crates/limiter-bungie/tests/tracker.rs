@@ -8,7 +8,8 @@ use limiter_bungie::{
     Unreachable, Worker,
 };
 use limiter_model::{
-    BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunReport, Secret,
+    BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunDetails, RunPlayer,
+    RunReport, Secret, RUNS_SHOWN,
 };
 use serde_json::{json, Value};
 
@@ -129,7 +130,8 @@ impl Test {
                     { "player": { "destinyUserInfo": {
                         "membershipId": "78", "bungieGlobalDisplayName": "Friend" },
                         "characterClass": "Titan" },
-                      "values": { "kills": stat(20.0), "deaths": stat(2.0) } },
+                      "values": { "kills": stat(20.0), "deaths": stat(2.0) },
+                      "extended": { "values": { "precisionKills": stat(9.0) } } },
                     { "player": { "destinyUserInfo": {
                         "membershipId": "77", "displayName": "Me" } },
                       "values": { "kills": stat(5.0), "deaths": stat(1.0),
@@ -195,6 +197,23 @@ impl Test {
     fn state(&self) -> &BungieState {
         self.tracker.state()
     }
+
+    /// The user opens a run.
+    fn open(&mut self, id: i64) {
+        self.tracker.command(Command::OpenRun(Some(id)));
+        self.wait(Duration::from_millis(100));
+    }
+
+    fn run(&self, id: i64) -> &BungieRun {
+        self.state().runs.iter().find(|run| run.id == id).unwrap()
+    }
+}
+
+fn details(run: &BungieRun) -> &RunDetails {
+    let RunReport::Ready(details) = &run.report else {
+        panic!("no players: {:?}", run.report);
+    };
+    details
 }
 
 fn at(text: &str) -> SystemTime {
@@ -246,13 +265,11 @@ fn everything_is_looked_up_once() {
             format!("{base}/3/Profile/77/?components=100"),
             format!("{base}/3/Profile/77/?components=204,1000"),
             format!("{base}/Manifest/DestinyActivityDefinition/500/"),
-            format!("{base}/3/Account/77/Character/11/Stats/Activities/?count=5&page=0"),
-            format!("{base}/3/Account/77/Character/12/Stats/Activities/?count=5&page=0"),
+            format!("{base}/3/Account/77/Character/11/Stats/Activities/?count=50&page=0"),
+            format!("{base}/3/Account/77/Character/12/Stats/Activities/?count=50&page=0"),
             format!("{base}/Manifest/DestinyActivityDefinition/600/"),
-            format!("{base}/Stats/PostGameCarnageReport/3/"),
-            format!("{base}/Stats/PostGameCarnageReport/2/"),
-            format!("{base}/Stats/PostGameCarnageReport/1/"),
-        ]
+        ],
+        "and no report, since no run was opened"
     );
     let state = test.state();
     assert_eq!(state.status, BungieStatus::Ready);
@@ -274,17 +291,22 @@ fn everything_is_looked_up_once() {
     assert_eq!(shown, expected.map(|(id, name)| (id, Some(name))));
     assert_eq!(state.runs[0].result.as_deref(), Some("Not completed"));
     assert_eq!(state.runs[1].result.as_deref(), Some("Completed"));
+    assert!(state.runs.iter().all(|r| r.report == RunReport::NotAsked));
+    assert_eq!(state.runs[0].duration, Some(Duration::from_secs(600)));
+
     // From the report, with both parts of the user's run.
-    assert_eq!(state.runs[0].duration, Some(Duration::from_secs(1234)));
+    test.open(3);
     assert_eq!(
-        (state.runs[0].kills, state.runs[0].deaths),
-        (Some(7), Some(5))
+        test.asked(),
+        [format!("{base}/Stats/PostGameCarnageReport/3/")]
     );
-    let RunReport::Players(players) = &state.runs[0].report else {
-        panic!("no players");
-    };
-    let players: Vec<_> = players.iter().map(|p| (p.name.as_str(), p.kills)).collect();
+    let run = test.run(3);
+    assert_eq!(run.duration, Some(Duration::from_secs(1234)));
+    assert_eq!((run.kills, run.deaths), (Some(7), Some(5)));
+    let players = details(run).players.iter();
+    let players: Vec<_> = players.map(|p| (p.name.as_str(), p.kills)).collect();
     assert_eq!(players, [("Me", Some(7)), ("Friend", Some(20))]);
+    assert_eq!(test.run(2).report, RunReport::NotAsked);
 
     // From now on only the live data, every 5 seconds.
     test.wait(Duration::from_secs(60));
@@ -312,9 +334,8 @@ fn the_history_follows_the_end_of_an_activity() {
     test.wait(Duration::from_secs(40));
     let asked = test.asked();
     assert_eq!(histories(&asked), 2);
-    // Only the new report is asked for, and no name again.
-    let reports = asked.iter().filter(|p| p.contains("CarnageReport"));
-    assert_eq!(reports.count(), 1);
+    // No report, and no name again.
+    assert!(!asked.iter().any(|p| p.contains("CarnageReport")));
     assert!(!asked.iter().any(|p| p.contains("Definition")), "{asked:?}");
     assert_eq!(test.state().runs[0].id, 4);
     test.wait(Duration::from_secs(300));
@@ -342,7 +363,7 @@ fn nothing_is_polled_while_destiny_is_closed() {
     assert_eq!(test.state().status, BungieStatus::Waiting);
     test.tracker.command(Command::Refresh);
     test.wait(Duration::from_secs(1));
-    assert_eq!(test.asked().len(), 9);
+    assert_eq!(test.asked().len(), 6);
     assert_eq!(test.state().status, BungieStatus::Ready);
     test.tracker.command(Command::Refresh);
     test.wait(Duration::from_secs(1));
@@ -494,7 +515,8 @@ fn reported(entries: Vec<(&str, Value)>) -> BungieRun {
     let mut test = Test::new();
     test.rule("CarnageReport", ok(json!({ "entries": entries })));
     test.wait(Duration::from_secs(1));
-    test.state().runs[0].clone()
+    test.open(3);
+    test.run(3).clone()
 }
 
 /// Reports the user's two entries in this order and in the other one.
@@ -552,11 +574,8 @@ fn the_duration_is_that_of_the_run_and_is_not_added_up() {
 fn unknown_kills_and_deaths_stay_unknown() {
     let count = |name: &str, value| json!({ name: stat(value) });
     let players = |run: &BungieRun| {
-        let RunReport::Players(players) = &run.report else {
-            panic!("no players");
-        };
-        let of = |p: &limiter_model::RunPlayer| (p.kills, p.deaths);
-        players.iter().map(of).collect::<Vec<_>>()
+        let of = |p: &RunPlayer| (p.kills, p.deaths);
+        details(run).players.iter().map(of).collect::<Vec<_>>()
     };
     // The user twice, and a friend about whom nothing is known.
     let both = json!({ "kills": stat(5.0), "deaths": stat(1.0) });
@@ -599,6 +618,7 @@ fn a_run_with_two_characters_is_put_together_without_a_report() {
             test.rule(character, ok(json!({ "activities": [run] })));
         }
         test.wait(Duration::from_secs(1));
+        test.open(3);
         let [run] = &test.state().runs[..] else {
             panic!("{:?}", test.state().runs);
         };
@@ -632,6 +652,7 @@ fn missing_and_private_data_leaves_the_rest_alone() {
     test.rule("CarnageReport", error(404, 1653, 0));
     test.rule("Definition/600/", ok(Value::Null));
     test.wait(Duration::from_secs(1));
+    test.open(3);
     let state = test.state();
     assert_eq!(state.status, BungieStatus::Ready);
     assert_eq!(state.activity, BungieActivity::Unavailable);
@@ -639,7 +660,7 @@ fn missing_and_private_data_leaves_the_rest_alone() {
     assert_eq!(state.history, HistoryState::Ready);
     assert_eq!(state.runs.len(), 2);
     assert_eq!(state.runs[0].name.as_deref(), Some("Unknown activity"));
-    assert_eq!(state.runs[0].report, RunReport::Unavailable);
+    assert!(matches!(state.runs[0].report, RunReport::Failed(_)));
     assert_eq!(state.runs[0].kills, Some(3));
 
     let mut test = Test::new();
@@ -666,8 +687,15 @@ fn missing_and_private_data_leaves_the_rest_alone() {
     test.rule("Character/12/", ok(odd));
     test.rule("CarnageReport", ok(json!({ "entries": [{}, null] })));
     test.wait(Duration::from_secs(1));
-    let run = test.state().runs.iter().find(|run| run.id == 9).unwrap();
+    test.open(9);
+    let run = test.run(9);
     assert_eq!((run.duration, &run.result), (None, &None));
+    assert_eq!(run.completed, None);
+    let nobody = RunPlayer {
+        name: "Unknown player".into(),
+        ..RunPlayer::default()
+    };
+    assert_eq!(details(run).players, [nobody.clone(), nobody]);
 }
 
 #[test]
@@ -701,6 +729,198 @@ fn a_match_between_players_shows_victory_or_defeat() {
     test.rule("Character/12/", ok(json!({ "activities": [run] })));
     test.wait(Duration::from_secs(1));
     assert_eq!(test.state().runs[0].result.as_deref(), Some("Defeat"));
+    // The text says nothing about that, so it is known separately.
+    assert_eq!(test.state().runs[0].completed, Some(true));
+}
+
+#[test]
+fn a_failed_run_is_not_completed_even_if_the_player_stayed() {
+    let mut test = Test::new();
+    let mut run = past(8, 600, "2026-12-31T07:00:00Z", 1.0);
+    run["values"]["completionReason"] = stat(2.0);
+    test.rule("Character/12/", ok(json!({ "activities": [run] })));
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.run(8).completed, Some(false));
+    assert_eq!(test.run(8).result.as_deref(), Some("Not completed"));
+}
+
+#[test]
+fn completed_runs_can_be_shown_alone_without_another_request() {
+    // Every tenth run was completed: 10, 20, 30 and 40. The newest is 49.
+    let runs: Vec<Value> = (1..50)
+        .map(|id| {
+            let period = format!("2026-12-30T10:{id:02}:00Z");
+            past(id, 500, &period, f64::from(u8::from(id % 10 == 0)))
+        })
+        .collect();
+    let mut test = Test::new();
+    test.rule("Character/12/", ok(json!({ "activities": runs })));
+    // Run 1 of the other character has the same number.
+    test.rule("Character/11/", ok(json!({ "activities": [] })));
+    test.wait(Duration::from_secs(1));
+    let shown = |only| {
+        let runs = test.state().shown_runs(only);
+        runs.map(|run| run.id).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(false), [49, 48, 47, 46, 45]);
+    assert_eq!(shown(true), [40, 30, 20, 10]);
+    assert!(test.state().runs.len() <= 2 * RUNS_SHOWN);
+}
+
+#[test]
+fn a_report_is_asked_for_once_and_only_while_the_run_is_open() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.asked();
+    let reports = |test: &Test| {
+        let asked = test.asked();
+        asked.iter().filter(|p| p.contains("CarnageReport")).count()
+    };
+    test.tracker.command(Command::OpenRun(Some(3)));
+    assert_eq!(test.run(3).report, RunReport::Loading);
+    // Closed before anything was sent.
+    test.tracker.command(Command::OpenRun(None));
+    test.wait(Duration::from_secs(20));
+    assert_eq!(reports(&test), 0);
+    assert_eq!(test.run(3).report, RunReport::NotAsked);
+
+    for _ in 0..3 {
+        test.open(3);
+        test.tracker.command(Command::OpenRun(None));
+    }
+    assert_eq!(reports(&test), 1);
+    // One that is not in the list.
+    test.open(12345);
+    assert_eq!(reports(&test), 0);
+
+    // Also while Destiny is closed.
+    test.tracker.command(Command::Playing(false));
+    test.wait(Duration::from_secs(100));
+    test.asked();
+    test.open(2);
+    assert_eq!(test.asked().len(), 1);
+    assert!(matches!(test.run(2).report, RunReport::Ready(_)));
+}
+
+#[test]
+fn a_failed_report_says_why_and_can_be_tried_again() {
+    let page = |status| {
+        Ok(Response {
+            status,
+            body: Vec::new(),
+        })
+    };
+    for (answer, part) in [
+        (error(404, 1653, 0), "no report"),
+        (error(500, 1665, 0), "private"),
+        (page(302), "www.bungie.net"),
+        (error(500, 1626, 0), "error"),
+        (ok(json!({ "entries": [] })), "no report"),
+        (Err(Unreachable), BungieStatus::Offline.help()),
+        (error(503, 5, 0), BungieStatus::Maintenance.help()),
+    ] {
+        let mut test = Test::new();
+        test.wait(Duration::from_secs(1));
+        test.asked();
+        test.rule("CarnageReport", answer);
+        test.open(3);
+        let RunReport::Failed(why) = test.run(3).report else {
+            panic!("{part}: {:?}", test.run(3).report);
+        };
+        assert!(why.contains(part), "{part}: {why}");
+        assert_eq!(test.asked().len(), 1);
+        // What the history says stays.
+        assert_eq!(test.run(3).kills, Some(3));
+        test.unrule();
+        test.open(3);
+        assert!(matches!(test.run(3).report, RunReport::Ready(_)), "{part}");
+        assert_eq!(test.state().status, BungieStatus::Ready);
+    }
+}
+
+#[test]
+fn opening_a_run_does_not_shorten_a_wait_bungie_asked_for() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.rule("CarnageReport", error(200, 36, 900));
+    test.open(3);
+    test.asked();
+    test.unrule();
+    for id in [3, 2, 3, 2] {
+        test.open(id);
+        test.wait(Duration::from_secs(100));
+        assert_eq!(test.asked().len(), 0);
+        assert_eq!(test.run(id).report, RunReport::Loading);
+        assert_eq!(test.state().status, BungieStatus::RateLimited);
+    }
+    // It comes by itself, but only for the run that is open.
+    test.wait(Duration::from_secs(600));
+    assert!(matches!(test.run(2).report, RunReport::Ready(_)));
+    assert_eq!(test.run(3).report, RunReport::NotAsked);
+}
+
+#[test]
+fn a_report_has_the_details_of_each_player() {
+    let entry = |id: &str, class: &str, played: f64| {
+        json!({
+            "player": { "destinyUserInfo": { "membershipId": id, "displayName": id },
+                "characterClass": class },
+            "values": {
+                "completed": stat(1.0), "completionReason": stat(0.0),
+                "activityDurationSeconds": stat(1000.0), "timePlayedSeconds": stat(played),
+                "kills": stat(40.0), "deaths": stat(0.0), "assists": stat(6.0),
+            },
+            "extended": { "values": {
+                "precisionKills": stat(11.0), "weaponKillsGrenade": stat(5.0),
+                "weaponKillsMelee": stat(4.0), "weaponKillsSuper": stat(0.0),
+            }},
+        })
+    };
+    let report = |period: &str, modes: Value, started: Value| {
+        json!({ "period": period, "activityWasStartedFromBeginning": started,
+            "activityDetails": { "modes": modes },
+            "entries": [entry("78", "Titan", 400.0),
+                entry("77", "Hunter", 700.0), entry("77", "Warlock", 700.0)] })
+    };
+    let read = |report: Value| {
+        let mut test = Test::new();
+        test.rule("CarnageReport", ok(report));
+        test.wait(Duration::from_secs(1));
+        test.open(3);
+        details(test.run(3)).clone()
+    };
+    let now = "2026-12-31T06:00:00Z";
+    let raid = read(report(now, json!([7, 4]), json!(true)));
+    assert_eq!(raid.from_start, Some(true));
+    assert_eq!(
+        raid.players[0],
+        RunPlayer {
+            name: "77".into(),
+            class: "Hunter, Warlock".into(),
+            completed: Some(true),
+            // Not longer than the run.
+            time_played: Some(Duration::from_secs(1000)),
+            kills: Some(80),
+            deaths: Some(0),
+            assists: Some(12),
+            precision_kills: Some(22),
+            grenade_kills: Some(10),
+            melee_kills: Some(8),
+            super_kills: Some(0),
+        }
+    );
+    assert_eq!(raid.players[1].time_played, Some(Duration::from_secs(400)));
+    assert_eq!(raid.players.len(), 2);
+
+    // Only shown where it means something.
+    for (period, modes, started, expected) in [
+        (now, json!([7, 4]), json!(false), Some(false)),
+        (now, json!([7, 4]), Value::Null, None),
+        (now, json!([5, 73]), json!(false), None),
+        ("2021-05-22T17:00:00Z", json!([7, 4]), json!(false), None),
+    ] {
+        assert_eq!(read(report(period, modes, started)).from_start, expected);
+    }
 }
 
 #[test]

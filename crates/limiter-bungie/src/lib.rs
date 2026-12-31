@@ -1,7 +1,8 @@
 //! Looks up the user's current activity, fireteam and recent runs at Bungie.
 //!
 //! Optional, and only with the user's own API key: without one there is not a
-//! single request. Lookups only, over HTTPS, and to `www.bungie.net` alone.
+//! single request. The report of a run is only asked for when the user opens
+//! it. Lookups only, over HTTPS, and to `www.bungie.net` alone.
 //!
 //! - [`Tracker`] decides what to ask and when. One request per step.
 //! - [`Transport`] sends a request. [`WinHttp`] is the real one.
