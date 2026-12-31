@@ -1,0 +1,46 @@
+[package]
+name = "limiter-platform"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Windows-specific platform abstractions for the limiter Destiny 2 tool"
+repository = "https://github.com/limiter/limiter"
+
+[dependencies]
+crossbeam-channel = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0"
+windows = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+limiter-model = { path = "../limiter-model" }
+tempfile = "3.8"
+
+# Windowless target and stand-in app for the tests. Not part of the product.
+[[bin]]
+name = "limiter-platform-test-helper"
+path = "test-helper/main.rs"
+test = false
+doc = false

@@ -1,0 +1,214 @@
+//! HTTPS through WinHTTP, which is part of Windows.
+
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+
+use limiter_model::Secret;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Networking::WinHttp::*;
+
+use crate::api::{parse_key, Method, Request, Response, Transport, Unreachable};
+
+/// The only host this ever connects to.
+const HOST: PCWSTR = w!("www.bungie.net");
+/// For the name, the connection and sending, in milliseconds.
+const STEP_TIMEOUT: i32 = 5_000;
+/// For each wait on the answer, in milliseconds.
+const ANSWER_TIMEOUT: i32 = 10_000;
+/// For reading a whole answer.
+const READ_TIME: Duration = Duration::from_secs(20);
+/// Larger answers are not what was asked for.
+const MAX_ANSWER: usize = 16 * 1024 * 1024;
+
+struct Handle(*mut c_void);
+
+// SAFETY: WinHTTP handles can be used on any thread.
+unsafe impl Send for Handle {}
+
+impl Handle {
+    fn new(raw: *mut c_void) -> Result<Self, Unreachable> {
+        if raw.is_null() {
+            Err(Unreachable)
+        } else {
+            Ok(Self(raw))
+        }
+    }
+
+    fn set(&self, option: u32, value: u32) -> Result<(), Unreachable> {
+        // SAFETY: the handle is open.
+        unsafe { WinHttpSetOption(Some(self.0), option, Some(&value.to_ne_bytes())) }
+            .map_err(|_| Unreachable)
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: opened by WinHTTP and closed only here.
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+
+/// The connection to Bungie. Nothing is sent before the first request.
+#[derive(Default)]
+pub struct WinHttp {
+    /// Closed in this order.
+    connection: Option<Handle>,
+    session: Option<Handle>,
+}
+
+impl WinHttp {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn connect(&mut self) -> Result<&Handle, Unreachable> {
+        if self.connection.is_none() {
+            let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
+            // SAFETY: all texts are constant.
+            let session = Handle::new(unsafe {
+                WinHttpOpen(w!("Limiter"), proxy, PCWSTR::null(), PCWSTR::null(), 0)
+            })?;
+            // SAFETY: the handle is open.
+            unsafe {
+                WinHttpSetTimeouts(
+                    session.0,
+                    STEP_TIMEOUT,
+                    STEP_TIMEOUT,
+                    STEP_TIMEOUT,
+                    ANSWER_TIMEOUT,
+                )
+            }
+            .map_err(|_| Unreachable)?;
+            // SAFETY: the handle is open and the text is constant.
+            let connection = Handle::new(unsafe {
+                WinHttpConnect(session.0, HOST, INTERNET_DEFAULT_HTTPS_PORT, 0)
+            })?;
+            self.connection = Some(connection);
+            self.session = Some(session);
+        }
+        self.connection.as_ref().ok_or(Unreachable)
+    }
+
+    fn open(&mut self, request: &Request) -> Result<Handle, Unreachable> {
+        let connection = self.connect()?;
+        let verb = match request.method {
+            Method::Get => w!("GET"),
+            Method::Post => w!("POST"),
+        };
+        let path = HSTRING::from(request.path.as_str());
+        // SAFETY: the texts live until the call returns. With the flag,
+        // WinHTTP only talks TLS and checks the certificate.
+        let handle = Handle::new(unsafe {
+            WinHttpOpenRequest(
+                connection.0,
+                verb,
+                &path,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            )
+        })?;
+        // The key must not follow a redirect to somewhere else.
+        handle.set(
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+        )?;
+        handle.set(
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION,
+        )?;
+        Ok(handle)
+    }
+}
+
+impl Transport for WinHttp {
+    fn send(&mut self, request: &Request, key: &Secret) -> Result<Response, Unreachable> {
+        // Checked again, since it becomes part of the headers.
+        let key = parse_key(key.expose()).ok_or(Unreachable)?;
+        let handle = self.open(request)?;
+        let headers = format!(
+            "X-API-Key: {}\r\nAccept: application/json\r\nContent-Type: application/json\r\n",
+            key.expose()
+        );
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        let body = request.body.as_deref().unwrap_or("").as_bytes();
+        let length = u32::try_from(body.len()).map_err(|_| Unreachable)?;
+        let mut status = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        // SAFETY: the handle is open, and all buffers outlive the calls that
+        // use them, since this handle works synchronously.
+        unsafe {
+            WinHttpAddRequestHeaders(handle.0, &headers, WINHTTP_ADDREQ_FLAG_ADD)
+                .and_then(|()| {
+                    let body = (length > 0).then_some(body.as_ptr().cast::<c_void>());
+                    WinHttpSendRequest(handle.0, None, body, length, length, 0)
+                })
+                .and_then(|()| WinHttpReceiveResponse(handle.0, std::ptr::null_mut()))
+                .and_then(|()| {
+                    WinHttpQueryHeaders(
+                        handle.0,
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        PCWSTR::null(),
+                        Some((&raw mut status).cast()),
+                        &mut size,
+                        std::ptr::null_mut(),
+                    )
+                })
+        }
+        .map_err(|_| Unreachable)?;
+
+        let mut answer = Vec::new();
+        let mut buffer = [0u8; 16 * 1024];
+        let started = Instant::now();
+        loop {
+            let mut read = 0u32;
+            // SAFETY: the buffer has the given length.
+            unsafe {
+                WinHttpReadData(
+                    handle.0,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len() as u32,
+                    &mut read,
+                )
+            }
+            .map_err(|_| Unreachable)?;
+            if read == 0 {
+                break;
+            }
+            answer.extend_from_slice(&buffer[..(read as usize).min(buffer.len())]);
+            if answer.len() > MAX_ANSWER || started.elapsed() > READ_TIME {
+                return Err(Unreachable);
+            }
+        }
+        Ok(Response {
+            status: u16::try_from(status).unwrap_or(0),
+            body: answer,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_can_be_set_up_without_contacting_anyone() {
+        let mut http = WinHttp::new();
+        let request = crate::api::activity(1);
+        // Opens handles and sets every option. Sending is a separate step.
+        assert!(http.open(&request).is_ok());
+        assert!(http.open(&request).is_ok());
+    }
+
+    #[test]
+    fn a_text_that_is_no_key_is_never_sent() {
+        let mut http = WinHttp::new();
+        let bad = Secret::new("abcdefghijklmnop\r\nHost: example.com");
+        let result = http.send(&crate::api::activity(1), &bad);
+        assert_eq!(result, Err(Unreachable));
+        assert!(http.connection.is_none());
+    }
+}

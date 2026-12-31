@@ -1,0 +1,9 @@
+[package]
+name = "limiter-net"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "WinDivert capture workers for limiter-core"
+
+[dependencies]
+limiter-core = { path = "../limiter-core" }

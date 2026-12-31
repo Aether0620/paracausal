@@ -1,0 +1,10 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+# Never set panic = "abort": limiter-net relies on unwinding to close the
+# WinDivert handle, so that normal traffic resumes after a panic.
+[profile.release]
+panic = "unwind"
+lto = "thin"
+codegen-units = 1

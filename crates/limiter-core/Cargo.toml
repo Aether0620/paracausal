@@ -1,0 +1,8 @@
+[package]
+name = "limiter-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Packet engine decision logic (pure, no OS calls)"
+
+[dependencies]

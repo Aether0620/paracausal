@@ -1,0 +1,2209 @@
+//! The controller with a fake world: no driver, no windows, no input, no files.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use limiter_core::{Config, ModuleSnapshot, PacketOutcome, Snapshot};
+use limiter_macros::{Area, GunSearch, GunSeen, GunsSeen, Point, Rgb, ScreenImage};
+use limiter_model::{
+    Chord, DestinyKeys, FoundKey, GameKey, LogRow, PixelPoint, ScreenRect, GUN_PICTURE_SIZE,
+};
+use limiter_platform::hotkeys::{Binding, Chord as KeyChord};
+
+use super::*;
+
+const WINDOW: ScreenRect = ScreenRect {
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+};
+
+#[derive(Default)]
+struct Fake {
+    /// Everything but reads, in order.
+    calls: Vec<String>,
+    commands: Vec<Command>,
+    bindings: Vec<Binding>,
+    samples: Vec<SampleRequest>,
+    game: GameState,
+    held: Vec<Input>,
+    frozen: bool,
+    /// Calls that return an error, and calls that panic.
+    fail: Vec<&'static str>,
+    panic: Vec<&'static str>,
+    saved: Option<Settings>,
+    key: Option<Secret>,
+    bungie: Vec<limiter_bungie::Command>,
+    /// Held by the user, besides W.
+    user_holds: Vec<String>,
+    pointer: bool,
+    /// How often the pointer was looked at.
+    looks: usize,
+    travel: u32,
+    watching: bool,
+    keys: DestinyKeys,
+    guns: BTreeMap<Gun, GunPicture>,
+    /// What the screen reader has to say, for [`Test::wait`].
+    answers: Vec<(MacroId, Event)>,
+    inventory: Inventory,
+}
+
+/// Destiny's inventory with two guns, one in the slot and one beside it.
+#[derive(Default)]
+struct Inventory {
+    open: bool,
+    lorentz_equipped: bool,
+    mouse_beside: bool,
+    /// The last copy was of the slot.
+    slot: bool,
+}
+
+const SLOT: Area = Area {
+    x: 471,
+    y: 471,
+    width: 96,
+    height: 96,
+};
+const BESIDE: Area = Area {
+    x: 364,
+    y: 471,
+    width: 96,
+    height: 96,
+};
+
+impl Fake {
+    fn call(&mut self, name: &'static str, detail: String) -> Outcome {
+        self.calls.push(format!("{name}{detail}"));
+        assert!(!self.panic.contains(&name), "{name} panics");
+        if self.fail.contains(&name) {
+            return Err(format!("{name} failed."));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct FakeWorld(Arc<Mutex<Fake>>);
+
+impl FakeWorld {
+    fn get(&self) -> MutexGuard<'_, Fake> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl World for FakeWorld {
+    fn start_engine(&mut self, _number: u64) -> Outcome {
+        self.get().call("start engine", String::new())
+    }
+    fn send(&mut self, command: Command) -> Outcome {
+        self.get().commands.push(command);
+        self.get().call("send", format!(" {command:?}"))
+    }
+    fn engine_state(&self, provider: ProviderId) -> Option<Snapshot> {
+        let mut snapshot = limiter_core::ProviderEngine::new(provider).snapshot();
+        snapshot.modules = vec![ModuleSnapshot {
+            module: limiter_core::ModuleId::Pve,
+            enabled: true,
+            active_since: None,
+            ends_at: None,
+            held: 7,
+            switches: Vec::new(),
+        }];
+        Some(snapshot)
+    }
+    fn stop_engine(&mut self) {
+        let _ = self.get().call("stop engine", String::new());
+    }
+    fn press(&mut self, input: Input) -> Outcome {
+        self.get().held.push(input);
+        let inventory = &mut self.get().inventory;
+        match input {
+            Input::Key(0x70) => inventory.open = !inventory.open,
+            Input::Mouse(MouseButton::Left) if inventory.open && inventory.mouse_beside => {
+                inventory.lorentz_equipped = !inventory.lorentz_equipped;
+            }
+            _ => {}
+        }
+        self.get().call("press", format!(" {input:?}"))
+    }
+    fn release(&mut self, input: Input) -> Outcome {
+        self.get().held.retain(|held| *held != input);
+        self.get().call("release", format!(" {input:?}"))
+    }
+    fn click(&mut self, input: Input) -> Outcome {
+        self.get().call("click", format!(" {input:?}"))
+    }
+    fn move_mouse(&mut self, to: Point) -> Outcome {
+        let at = Area {
+            x: to.x,
+            y: to.y,
+            width: 1,
+            height: 1,
+        };
+        self.get().inventory.mouse_beside = BESIDE.overlaps(at);
+        self.get().call("move", format!(" {} {}", to.x, to.y))
+    }
+    fn move_mouse_by(&mut self, dx: i32, dy: i32) -> Outcome {
+        self.get().call("turn", format!(" {dx} {dy}"))
+    }
+    fn release_all(&mut self) -> Outcome {
+        self.get().held.clear();
+        self.get().call("release all", String::new())
+    }
+    fn look(&mut self) -> GameState {
+        self.get().game
+    }
+    fn is_focused(&mut self) -> bool {
+        self.get().game.focused
+    }
+    fn focus_game(&mut self) -> Outcome {
+        self.get().call("focus", String::new())
+    }
+    fn freeze(&mut self) -> Outcome {
+        self.get().call("freeze", String::new())?;
+        self.get().frozen = true;
+        Ok(())
+    }
+    fn resume(&mut self) -> Outcome {
+        self.get().call("resume", String::new())?;
+        self.get().frozen = false;
+        Ok(())
+    }
+    fn sample(&mut self, request: SampleRequest) {
+        self.get().samples.push(request);
+    }
+    fn pixel(&mut self, _window: ScreenRect, _point: Point) -> Option<Rgb> {
+        Some(Rgb { r: 1, g: 2, b: 3 })
+    }
+    fn image(&mut self, owner: MacroId, id: u64, area: ImageArea, window: ScreenRect) {
+        let game = map::macro_area(window);
+        let area_ = area.area(game).unwrap();
+        let mut fake = self.get();
+        fake.inventory.slot = area == ImageArea::EnergySlot;
+        let event = if fake.fail.contains(&"image") {
+            Event::ImageFailed { id }
+        } else {
+            let image = ScreenImage::new(area_, game, pattern(area_.width * area_.height));
+            Event::Image {
+                id,
+                image: Arc::new(image.unwrap()),
+            }
+        };
+        fake.answers.push((owner, event));
+    }
+    fn search(&mut self, owner: MacroId, id: u64, _search: GunSearch) {
+        let mut fake = self.get();
+        let inventory = &fake.inventory;
+        let seen = |area| GunSeen {
+            score: 900,
+            area: Some(area),
+        };
+        let mut guns = GunsSeen::default();
+        if inventory.open {
+            let place = if inventory.slot { SLOT } else { BESIDE };
+            if inventory.slot == inventory.lorentz_equipped {
+                guns.lorentz = seen(place);
+            } else {
+                guns.duality = seen(place);
+            }
+        }
+        fake.answers
+            .push((owner, Event::GunsSeen { id, seen: guns }));
+    }
+    fn cursor_showing(&mut self) -> bool {
+        self.get().looks += 1;
+        self.get().pointer
+    }
+    fn destiny_keys(&mut self) -> DestinyKeys {
+        self.get().keys.clone()
+    }
+    fn watch_mouse(&mut self, on: bool) {
+        self.get().watching = on;
+        self.get().travel = 0;
+    }
+    fn mouse_travel(&mut self) -> u32 {
+        self.get().travel
+    }
+    fn gun_picture(&mut self, gun: Gun) -> Outcome<Option<GunPicture>> {
+        self.get().call("gun picture", format!(" {gun:?}"))?;
+        Ok(self.get().guns.get(&gun).cloned())
+    }
+    fn save_gun_picture(&mut self, gun: Gun, picture: Option<&GunPicture>) -> Outcome {
+        self.get().call("save gun picture", format!(" {gun:?}"))?;
+        self.get().guns.remove(&gun);
+        self.get().guns.extend(picture.map(|p| (gun, p.clone())));
+        Ok(())
+    }
+    fn set_bindings(&mut self, bindings: Vec<Binding>) {
+        self.get().bindings = bindings;
+    }
+    fn capture_keys(&mut self, on: bool) -> bool {
+        self.get().call("capture keys", format!(" {on}")).is_ok()
+    }
+    fn set_input_events(&mut self, on: bool) {
+        let _ = self.get().call("input events", format!(" {on}"));
+    }
+    fn held_keys(&mut self) -> Vec<String> {
+        let mut held = vec!["KeyW".to_owned()];
+        held.extend(self.get().user_holds.iter().cloned());
+        held
+    }
+    fn load_sound(&mut self, path: Option<&str>, volume: u32) -> Outcome {
+        self.get().call("load sound", format!(" {path:?} {volume}"))
+    }
+    fn play_sound(&mut self) -> Outcome {
+        self.get().call("play sound", String::new())
+    }
+    fn scripts(&mut self) -> Outcome<Vec<ScriptInfo>> {
+        Ok(Vec::new())
+    }
+    fn start_script(&mut self, name: &str) -> Outcome {
+        self.get().call("start script", format!(" {name}"))
+    }
+    fn stop_script(&mut self, name: &str) -> Outcome {
+        self.get().call("stop script", format!(" {name}"))
+    }
+    fn stop_scripts(&mut self) {
+        let _ = self.get().call("stop scripts", String::new());
+    }
+    fn add_script(&mut self, file: &Path) -> Outcome {
+        self.get()
+            .call("add script", format!(" {}", file.display()))
+    }
+    fn open_scripts(&mut self) -> Outcome {
+        self.get().call("open scripts", String::new())
+    }
+    fn save_settings(&mut self, settings: &Settings) {
+        self.get().saved = Some(settings.clone());
+    }
+    fn finish_saving(&mut self) {
+        let _ = self.get().call("save", String::new());
+    }
+    fn save_bests(&mut self, bests: &Bests) -> Outcome {
+        self.get().call("save bests", format!(" {}", bests.len()))
+    }
+    fn backups(&mut self) -> Outcome<Vec<String>> {
+        Ok(vec!["one".into()])
+    }
+    fn create_backup(&mut self, _settings: &Settings) -> Outcome {
+        self.get().call("create backup", String::new())
+    }
+    fn restore_backup(&mut self, name: &str) -> Outcome<Settings> {
+        self.get().call("restore backup", format!(" {name}"))?;
+        Ok(Settings::default())
+    }
+    fn open_backups(&mut self) -> Outcome {
+        self.get().call("open backups", String::new())
+    }
+    fn crash_logs(&mut self) -> Vec<CrashLog> {
+        Vec::new()
+    }
+    fn bungie_key(&mut self) -> Outcome<Option<Secret>> {
+        self.get().call("bungie key", String::new())?;
+        Ok(self.get().key.clone())
+    }
+    fn save_bungie_key(&mut self, key: Option<&Secret>) -> Outcome {
+        self.get().call("save bungie key", String::new())?;
+        self.get().key = key.cloned();
+        Ok(())
+    }
+    fn bungie(&mut self, command: limiter_bungie::Command) {
+        self.get().bungie.push(command);
+    }
+    fn pick_file(&mut self, target: FileTarget) {
+        let _ = self.get().call("pick file", format!(" {target:?}"));
+    }
+    fn restart_as_admin(&mut self) {
+        let _ = self.get().call("restart", String::new());
+    }
+}
+
+struct Test {
+    controller: Controller,
+    world: FakeWorld,
+    shared: Arc<Shared>,
+    now: Instant,
+}
+
+impl Test {
+    /// The game is in front and the engine works.
+    fn new(settings: Settings) -> Self {
+        Self::with(settings, true, |_| {})
+    }
+
+    fn with(settings: Settings, admin: bool, prepare: impl FnOnce(&mut Fake)) -> Self {
+        let world = FakeWorld::default();
+        world.get().game = GameState {
+            running: true,
+            focused: true,
+            in_menu: false,
+            window: Some(WINDOW),
+        };
+        prepare(&mut world.get());
+        let shared = Arc::new(Shared::default());
+        let now = Instant::now();
+        let start = Start {
+            settings,
+            bests: Bests::new(),
+            admin,
+            problems: Vec::new(),
+        };
+        let controller = Controller::new(Box::new(world.clone()), shared.clone(), start, now);
+        let test = Self {
+            controller,
+            world,
+            shared,
+            now,
+        };
+        test.forget();
+        test
+    }
+
+    fn forget(&self) {
+        self.world.get().calls.clear();
+        self.world.get().commands.clear();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::mem::take(&mut self.world.get().calls)
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        self.world.get().calls.clear();
+        std::mem::take(&mut self.world.get().commands)
+    }
+
+    fn ui(&mut self, command: UiCommand) {
+        assert!(self.controller.message(Message::Ui(command), self.now));
+    }
+
+    fn set(&mut self, module: ModuleId, on: bool) {
+        self.ui(UiCommand::SetModule { module, on });
+    }
+
+    fn fire(&mut self, target: KeyTarget) {
+        let event = HotkeyEvent::Fired(target.id());
+        self.controller.hotkey(event, self.now);
+    }
+
+    fn engine(&mut self, provider: ProviderId, event: EngineEvent) {
+        self.net(provider, Notice::Engine(event));
+    }
+
+    fn net(&mut self, provider: ProviderId, notice: Notice) {
+        let number = self.controller.engine.number;
+        let message = Message::Net(number, NetEvent { provider, notice });
+        self.controller.message(message, self.now);
+    }
+
+    fn focus(&mut self, focused: bool) {
+        self.world.get().game.focused = focused;
+        self.wait(LOOK_CLOSED);
+    }
+
+    /// Lets time pass, with every deadline on the way.
+    fn wait(&mut self, time: Duration) {
+        let end = self.now + time;
+        while self.controller.deadline() <= end {
+            self.now = self.controller.deadline().max(self.now);
+            self.controller.tick(self.now);
+            self.answer();
+        }
+        self.now = end;
+    }
+
+    /// Passes on what the screen reader has found.
+    fn answer(&mut self) {
+        let answers = std::mem::take(&mut self.world.get().answers);
+        for (owner, event) in answers {
+            self.controller
+                .message(Message::Sample(owner, event), self.now);
+        }
+    }
+
+    /// Presses the bind and lets it go a moment later.
+    fn tap(&mut self, module: ModuleId) {
+        self.world.get().user_holds = vec!["F6".into()];
+        self.fire(bind(module));
+        self.wait(Duration::from_millis(50));
+        self.world.get().user_holds.clear();
+        self.wait(KEY_GAP);
+    }
+
+    fn running(&self, id: MacroId) -> bool {
+        self.controller.macros.running(id)
+    }
+
+    fn last_note(&mut self) -> String {
+        let notes = self.snapshot().notifications.clone();
+        notes.last().map(|n| n.text.clone()).unwrap_or_default()
+    }
+    fn snapshot(&mut self) -> Arc<AppSnapshot> {
+        self.controller.publish(self.now);
+        self.shared.snapshot()
+    }
+}
+
+fn packet(inbound: bool, length: usize, outcome: PacketOutcome) -> EngineEvent {
+    EngineEvent::Packet {
+        remote: ([1, 2, 3, 4], 30_000).into(),
+        inbound,
+        length,
+        outcome,
+    }
+}
+
+fn bind(module: ModuleId) -> KeyTarget {
+    KeyTarget::Bind(BindAction::Module(module))
+}
+
+/// Profile 1 clicks loadout 2 for a long time and ends on loadout 1.
+fn swap_settings() -> Settings {
+    let mut settings = Settings::default();
+    let profile = &mut settings.swaps.profiles[0];
+    profile.end_on = limiter_model::SwapEnd::Time;
+    profile.duration_ms = 60_000;
+    profile.slots[1].enabled = true;
+    settings
+}
+
+#[test]
+fn every_switch_module_reaches_its_switch() {
+    use Switch::*;
+    let expected = [
+        (ModuleId::Dl3074, PveInbound),
+        (ModuleId::Ul3074, PveOutbound),
+        (ModuleId::SlowDl3074, PveSlowInbound),
+        (ModuleId::SlowUl3074, PveSlowOutbound),
+        (ModuleId::AltDl3074, PveAltInbound),
+        (ModuleId::AltUl3074, PveAltOutbound),
+        (ModuleId::Perma3074, Perma),
+        (ModuleId::Motes3074, Motes),
+        (ModuleId::Dl27k, PvpInbound),
+        (ModuleId::Ul27k, PvpOutbound),
+        (ModuleId::AltDl27k, PvpAltInbound),
+        (ModuleId::AltUl27k, PvpAltOutbound),
+        (ModuleId::Revive27k, Revive),
+        (ModuleId::Solo27k, Solo),
+        (ModuleId::Block7500, Api),
+        (ModuleId::Block30k, Instance),
+        (ModuleId::RateLimit30k, RateLimit),
+        (ModuleId::Slow30k, Slow30k),
+        (ModuleId::Super30k, Super30k),
+        (ModuleId::Ron30k, Ron30k),
+        (ModuleId::AutoJoin, AutoJoin),
+        (ModuleId::Timed30k, Timed30k),
+        (ModuleId::Infinite30k, Infinite30k),
+        (ModuleId::FourthDeploy, Deploy30k),
+    ];
+    let mut test = Test::new(Settings::default());
+    for (module, switch) in expected {
+        test.fire(bind(module));
+        assert_eq!(test.commands(), [Command::Set(switch, true)]);
+        assert_eq!(test.snapshot().module(module).active_since, Some(test.now));
+        test.fire(bind(module));
+        assert_eq!(test.commands(), [Command::Set(switch, false)]);
+        assert!(!test.snapshot().module(module).is_active());
+    }
+    // The rest is covered by the next two tests and those for the macros that
+    // press keys.
+    assert_eq!(expected.len() + 3 + 9, ModuleId::ALL.len());
+}
+
+#[test]
+fn every_one_shot_command_is_sent_once() {
+    let mut test = Test::new(Settings::default());
+    let flush = Command::Flush {
+        provider: ProviderId::Xbox3074,
+        inbound: None,
+    };
+    for (module, command) in [
+        (ModuleId::Reinject3074, flush),
+        (ModuleId::Weasel, Command::Reset7500),
+        (ModuleId::Reconnect30k, Command::Reconnect),
+    ] {
+        test.fire(bind(module));
+        assert_eq!(test.commands(), [command]);
+        test.ui(UiCommand::TriggerModule(module));
+        assert_eq!(test.commands(), [command]);
+    }
+}
+
+#[test]
+fn every_macro_module_runs_its_macro() {
+    let mut settings = swap_settings();
+    settings.swaps.skip = settings.swaps.profiles[0].clone();
+    let mut test = Test::new(settings);
+
+    test.fire(bind(ModuleId::LoadManipulation));
+    assert_eq!(test.commands(), [Command::Set(Switch::LoadHold, true)]);
+    let state = test.snapshot().module(ModuleId::LoadManipulation);
+    assert_eq!(state.ends_at, Some(test.now + Duration::from_secs(3)));
+    test.wait(Duration::from_secs(3));
+    assert_eq!(test.commands(), [Command::Set(Switch::LoadHold, false)]);
+
+    test.fire(bind(ModuleId::DripFlush));
+    let slow = |on| Command::Set(Switch::PveSlowOutbound, on);
+    assert_eq!(test.commands(), [slow(true)]);
+    test.fire(bind(ModuleId::DripFlush));
+    assert_eq!(test.commands(), [slow(false)]);
+
+    for (module, id) in [
+        (ModuleId::ShotSync, MacroId::ShotSync),
+        (ModuleId::DialogueSkip, MacroId::Dialogue),
+    ] {
+        test.fire(bind(module));
+        assert!(test.controller.macros.running(id));
+        assert!(test.snapshot().module(module).is_active());
+        test.fire(bind(module));
+        assert!(!test.controller.macros.running(id));
+    }
+
+    test.fire(bind(ModuleId::Block7500));
+    test.commands();
+    test.fire(bind(ModuleId::ReleaseShot7500));
+    test.wait(Duration::from_secs(1));
+    assert_eq!(
+        test.commands(),
+        [
+            Command::Set(Switch::PveOutbound, true),
+            Command::Set(Switch::Api, false),
+            Command::Set(Switch::PveOutbound, false),
+        ]
+    );
+    assert!(!test.controller.is_on(ModuleId::Block7500));
+
+    let module = ModuleId::GamePause;
+    test.fire(bind(module));
+    assert!(test.snapshot().module(module).is_active());
+    test.fire(bind(module));
+    assert!(!test.snapshot().module(module).is_active());
+    assert!(!test.world.get().frozen);
+}
+
+#[test]
+fn the_engine_gets_every_module_and_setting_at_the_start() {
+    let mut test = Test::new(Settings::default());
+    test.controller.start_engine(test.now);
+    let commands = test.commands();
+    for module in limiter_core::ModuleId::ALL {
+        assert!(commands.contains(&Command::Enable(module, true)));
+    }
+    for command in configure::engine(&Settings::default()) {
+        assert!(commands.contains(&command), "{command:?}");
+    }
+}
+
+#[test]
+fn changed_settings_apply_at_once() {
+    let mut test = Test::new(Settings::default());
+    let mut settings = Settings::default();
+    settings.modules.p30k.slow_delay_secs = 2.0;
+    settings.modules.p3074.hold.buffering = false;
+    settings.modules.size_filters.p27k.on = true;
+    settings.general.volume = 55;
+    settings.modules.load_manipulation.duration_secs = 9.0;
+    settings.set_chord(bind(ModuleId::Dl3074), Chord::new(["F6"]));
+    test.ui(UiCommand::SettingsChanged(Box::new(settings.clone())));
+    assert_eq!(test.world.get().saved.as_ref(), Some(&settings));
+    assert_eq!(test.world.get().bindings.len(), 1);
+    let calls = test.world.get().calls.clone();
+    assert!(calls.contains(&"load sound None 55".to_owned()));
+    let delay = Duration::from_secs(2);
+    assert_eq!(
+        test.commands(),
+        [
+            Command::Configure(Config::Slow30k { delay }),
+            Command::SetOption(ModuleOption::PveBuffer, false),
+            Command::Set(Switch::SizeFilter27k, true),
+        ],
+        "only what changed"
+    );
+    test.fire(bind(ModuleId::LoadManipulation));
+    let ends_at = test.snapshot().module(ModuleId::LoadManipulation).ends_at;
+    assert_eq!(ends_at, Some(test.now + Duration::from_secs(9)));
+
+    // A busy macro gets its new settings once it has ended.
+    settings.modules.load_manipulation.duration_secs = 1.0;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    assert_eq!(
+        test.snapshot().module(ModuleId::LoadManipulation).ends_at,
+        ends_at
+    );
+    test.fire(bind(ModuleId::LoadManipulation));
+    test.fire(bind(ModuleId::LoadManipulation));
+    let ends_at = test.snapshot().module(ModuleId::LoadManipulation).ends_at;
+    assert_eq!(ends_at, Some(test.now + Duration::from_secs(1)));
+}
+
+#[test]
+fn an_armed_macro_is_armed_again_with_new_settings() {
+    let mut test = Test::new(Settings::default());
+    test.set(ModuleId::DripFlush, true);
+    test.commands();
+    let mut settings = Settings::default();
+    settings.modules.swap_triggers.flush_delay_ms = 100;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    assert!(test.controller.is_on(ModuleId::DripFlush));
+    assert!(!test.controller.macros_stale);
+    let slow = |on| Command::Set(Switch::PveSlowOutbound, on);
+    assert_eq!(test.commands(), [slow(false), slow(true)]);
+
+    let swap = EngineEvent::Packet {
+        remote: ([1, 2, 3, 4], 7500).into(),
+        inbound: false,
+        length: 300,
+        outcome: PacketOutcome::Passed,
+    };
+    test.engine(ProviderId::Tcp7500, swap);
+    test.wait(Duration::from_millis(100));
+    let flush = Command::Flush {
+        provider: ProviderId::Xbox3074,
+        inbound: Some(false),
+    };
+    assert_eq!(test.commands(), [flush]);
+}
+
+#[test]
+fn game_pause_works_without_focus_and_ignores_it() {
+    let mut test = Test::new(Settings::default());
+    test.focus(false);
+    test.fire(bind(ModuleId::GamePause));
+    assert!(test.world.get().frozen);
+    test.focus(true);
+    test.focus(false);
+    test.wait(Duration::from_secs(7200));
+    assert!(test.world.get().frozen, "no breaks and no time limit");
+    assert!(!test.calls().contains(&"resume".to_owned()));
+    test.fire(bind(ModuleId::GamePause));
+    assert!(!test.world.get().frozen);
+}
+
+#[test]
+fn losing_focus_stops_the_other_macros() {
+    let mut test = Test::new(Settings::default());
+    test.set(ModuleId::LoadManipulation, true);
+    test.commands();
+    test.focus(false);
+    assert!(!test.controller.is_on(ModuleId::LoadManipulation));
+    assert!(!test.world.get().frozen);
+    assert_eq!(test.commands(), [Command::Set(Switch::LoadHold, false)]);
+}
+
+#[test]
+fn a_failed_freeze_is_reported_and_leaves_nothing_on() {
+    let mut test = Test::with(Settings::default(), true, |fake| fake.fail.push("freeze"));
+    test.set(ModuleId::GamePause, true);
+    assert!(!test.controller.is_on(ModuleId::GamePause));
+    assert!(test.controller.frozen_by.is_empty());
+    assert_eq!(test.snapshot().errors[0].message, "freeze failed.");
+}
+
+#[test]
+fn cancelling_a_swap_releases_keys_and_blocks() {
+    let mut test = Test::new(swap_settings());
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    test.fire(swap);
+    assert_eq!(test.commands(), [Command::Set(Switch::PveOutbound, true)]);
+    test.wait(Duration::from_secs(2));
+    // Stop while the mouse button is down.
+    while test.world.get().held.is_empty() {
+        test.wait(Duration::from_millis(1));
+    }
+    let snapshot = test.snapshot();
+    assert!(snapshot.swap.unwrap().done > 0);
+    // Loadout 2 at its default point.
+    assert!(test.calls().contains(&"move 240 340".to_owned()));
+    test.commands();
+    test.fire(swap);
+    assert!(test.world.get().held.is_empty());
+    assert_eq!(test.commands(), [Command::Set(Switch::PveOutbound, false)]);
+    assert_eq!(test.snapshot().swap, None);
+}
+
+#[test]
+fn input_never_goes_to_another_window() {
+    let mut test = Test::new(swap_settings());
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.wait(Duration::from_secs(1));
+    test.calls();
+    // The controller has not noticed yet.
+    test.world.get().game.focused = false;
+    test.wait(Duration::from_millis(90));
+    assert!(!test.controller.macros.running(MacroId::Swap));
+    assert!(test.world.get().held.is_empty());
+    assert!(test.controller.switch_since(Switch::PveOutbound).is_none());
+    let sent = |calls: Vec<String>| {
+        let acts = |c: &String| ["press", "click", "move"].iter().any(|a| c.starts_with(a));
+        calls.into_iter().filter(acts).count()
+    };
+    assert_eq!(sent(test.calls()), 0);
+}
+
+#[test]
+fn a_macro_stops_if_its_input_is_refused() {
+    let mut test = Test::with(swap_settings(), true, |fake| fake.fail.push("press"));
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.wait(Duration::from_secs(1));
+    assert!(!test.controller.macros.running(MacroId::Swap));
+    assert!(test.controller.switch_since(Switch::PveOutbound).is_none());
+    assert_eq!(test.snapshot().errors[0].message, "press failed.");
+}
+
+#[test]
+fn shutdown_does_every_step_in_order() {
+    let steps = [
+        "resume",
+        "release all",
+        "stop scripts",
+        "stop engine",
+        "save",
+    ];
+    // Without trouble, with errors, and with a panic in each step.
+    for trouble in std::iter::once(None).chain(steps.iter().map(|s| Some(*s))) {
+        for panics in [false, true] {
+            let mut test = Test::new(swap_settings());
+            test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+            test.set(ModuleId::Dl27k, true);
+            test.set(ModuleId::GamePause, true);
+            test.forget();
+            if let Some(step) = trouble {
+                let mut fake = test.world.get();
+                let list = if panics {
+                    &mut fake.panic
+                } else {
+                    &mut fake.fail
+                };
+                list.push(step);
+            }
+            test.controller.shutdown(test.now);
+            let calls = test.calls();
+            let at = |name: &str| calls.iter().rposition(|call| call == name);
+            let order: Vec<_> = steps.iter().map(|step| at(step)).collect();
+            assert!(order.iter().all(Option::is_some), "{trouble:?}: {calls:?}");
+            assert!(order.is_sorted(), "{trouble:?}: {calls:?}");
+            let unblock = at("send Set(PveOutbound, false)");
+            assert!(unblock.is_some() && unblock < at("stop engine"));
+            let untick = at("send Set(PvpInbound, false)");
+            assert!(untick.is_some() && untick < at("stop engine"));
+        }
+    }
+}
+
+#[test]
+fn a_crash_in_the_controller_still_shuts_down() {
+    let test = Test::with(Settings::default(), true, |fake| {
+        fake.panic.push("play sound");
+    });
+    let (sender, messages) = crossbeam_channel::unbounded();
+    let module = ModuleId::Dl3074;
+    let command = UiCommand::SetModule { module, on: true };
+    sender.send(Message::Ui(command)).unwrap();
+    assert!(!run(test.controller, &messages, never()));
+    assert!(test.world.get().calls.contains(&"stop engine".to_owned()));
+    assert!(test.world.get().calls.contains(&"save".to_owned()));
+    assert_eq!(test.shared.take_events(), [AppEvent::Quit]);
+}
+
+#[test]
+fn without_administrator_rights_the_app_says_so() {
+    let mut test = Test::with(Settings::default(), false, |_| {});
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.driver, DriverState::Failed(NO_ADMIN.into()));
+    assert!(!snapshot.admin);
+    test.set(ModuleId::Dl3074, true);
+    assert!(!test.controller.is_on(ModuleId::Dl3074));
+    assert_eq!(test.commands(), []);
+
+    test.ui(UiCommand::RestartAsAdmin);
+    test.ui(UiCommand::RestartAsAdmin);
+    assert_eq!(test.calls(), ["restart"], "asks once");
+    test.controller
+        .message(Message::Elevated(Ok(false)), test.now);
+    assert_eq!(test.shared.take_events(), []);
+    test.controller
+        .message(Message::Elevated(Ok(true)), test.now);
+    assert_eq!(test.shared.take_events(), [AppEvent::Quit]);
+}
+
+#[test]
+fn a_missing_driver_is_reported_and_tried_again() {
+    let mut test = Test::with(swap_settings(), true, |fake| {
+        fake.fail.push("start engine");
+    });
+    let failed = DriverState::Failed("start engine failed.".into());
+    assert_eq!(test.snapshot().driver, failed);
+    // A swap that needs a block does not run without it.
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    assert!(!test.controller.macros.running(MacroId::Swap));
+    assert!(test.world.get().held.is_empty());
+
+    test.world.get().fail.clear();
+    test.set(ModuleId::Dl3074, true);
+    assert!(test.controller.is_on(ModuleId::Dl3074));
+    test.net(ProviderId::Xbox3074, Notice::CaptureStarted);
+    assert_eq!(test.snapshot().driver, DriverState::Running);
+}
+
+#[test]
+fn a_driver_error_turns_modules_off_and_shows_why() {
+    let mut test = Test::new(Settings::default());
+    test.set(ModuleId::Dl3074, true);
+    let provider = ProviderId::Xbox3074;
+    test.net(provider, Notice::Error(NetError::DriverMissing));
+    test.engine(
+        provider,
+        EngineEvent::SwitchChanged {
+            switch: Switch::PveInbound,
+            on: false,
+            reason: Reason::ModuleDisabled,
+        },
+    );
+    let snapshot = test.snapshot();
+    assert!(!snapshot.module(ModuleId::Dl3074).is_active());
+    let text = NetError::DriverMissing.to_string();
+    assert_eq!(snapshot.driver, DriverState::Failed(text.clone()));
+    assert_eq!(snapshot.errors.len(), 1);
+    assert_eq!(snapshot.errors[0].message, text);
+    test.ui(UiCommand::DismissError(snapshot.errors[0].id));
+    assert!(test.snapshot().errors.is_empty());
+
+    test.set(ModuleId::Block30k, true);
+    test.net(ProviderId::Tcp30k, Notice::Error(NetError::WorkerCrashed));
+    assert!(!test.controller.is_on(ModuleId::Block30k));
+}
+
+#[test]
+fn old_answers_from_the_engine_change_nothing() {
+    let mut test = Test::new(Settings::default());
+    let answer = |on, reason| EngineEvent::SwitchChanged {
+        switch: Switch::PveInbound,
+        on,
+        reason,
+    };
+    let provider = ProviderId::Xbox3074;
+    test.set(ModuleId::Dl3074, true);
+    test.set(ModuleId::Dl3074, false);
+    test.engine(provider, answer(true, Reason::Command));
+    assert!(!test.controller.is_on(ModuleId::Dl3074));
+    test.engine(provider, answer(false, Reason::Command));
+
+    // It timed out just before it was ticked again.
+    test.set(ModuleId::Dl3074, true);
+    test.engine(provider, answer(false, Reason::TimedOut));
+    assert!(!test.controller.is_on(ModuleId::Dl3074));
+    test.engine(provider, answer(true, Reason::Command));
+    assert!(test.controller.is_on(ModuleId::Dl3074));
+
+    // Events from an engine that has been replaced.
+    let notice = Notice::Engine(answer(false, Reason::TimedOut));
+    let event = NetEvent { provider, notice };
+    test.controller.message(Message::Net(0, event), test.now);
+    assert!(test.controller.is_on(ModuleId::Dl3074));
+}
+
+#[test]
+fn a_macro_leaves_what_the_user_took_over() {
+    let mut test = Test::new(swap_settings());
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.set(ModuleId::Ul3074, false);
+    test.set(ModuleId::Ul3074, true);
+    test.commands();
+    test.ui(UiCommand::StopSwap);
+    assert!(test.controller.is_on(ModuleId::Ul3074));
+    assert_eq!(test.commands(), []);
+}
+
+/// The new rows of the log, without the time.
+fn logged(test: &mut Test) -> Vec<(Option<Port>, String, LogChange, LogCause)> {
+    let rows = test.snapshot().log.clone();
+    test.ui(UiCommand::ClearLog);
+    let row = |row: &LogRow| (row.port, row.name.clone(), row.change, row.cause);
+    rows.iter().map(row).collect()
+}
+
+#[test]
+fn the_log_says_what_changed_and_why() {
+    use LogCause::{Automatic, Key, Macro, Ui};
+    use LogChange::{Off, On, Used};
+    let row = |port, name: &str, change, cause| (port, name.to_owned(), change, cause);
+    let p3074 = Some(Port::P3074);
+    let mut test = Test::new(swap_settings());
+    assert_eq!(logged(&mut test), [], "starting up is no change");
+
+    test.fire(bind(ModuleId::Dl3074));
+    test.set(ModuleId::Dl3074, false);
+    test.set(ModuleId::Dl3074, false);
+    test.fire(bind(ModuleId::Reinject3074));
+    assert_eq!(
+        logged(&mut test),
+        [
+            row(p3074, "3074 DL", On, Key),
+            row(p3074, "3074 DL", Off, Ui),
+            row(p3074, "Reinject", Used, Key),
+        ]
+    );
+
+    // An automatic untick, and the answers to commands.
+    test.fire(bind(ModuleId::Block7500));
+    for (on, reason) in [(true, Reason::Command), (false, Reason::TimedOut)] {
+        let switch = Switch::Api;
+        let event = EngineEvent::SwitchChanged { switch, on, reason };
+        test.engine(ProviderId::Tcp7500, event);
+    }
+    let p7500 = Some(Port::P7500);
+    assert_eq!(
+        logged(&mut test),
+        [
+            row(p7500, "7500", On, Key),
+            row(p7500, "7500", Off, Automatic),
+        ]
+    );
+
+    // A swap holds a port. A macro with a time limit ends by itself.
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.ui(UiCommand::StopSwap);
+    test.fire(bind(ModuleId::LoadManipulation));
+    test.wait(Duration::from_secs(4));
+    test.fire(bind(ModuleId::GamePause));
+    test.set(ModuleId::GamePause, false);
+    let p30k = Some(Port::P30k);
+    assert_eq!(
+        logged(&mut test),
+        [
+            row(p3074, "3074 UL", On, Macro),
+            row(p3074, "3074 UL", Off, Macro),
+            row(p30k, "Load Manipulation", On, Key),
+            row(p30k, "Load Manipulation", Off, Automatic),
+            row(None, "Game Pause", On, Key),
+            row(None, "Game Pause", Off, Ui),
+        ]
+    );
+
+    // Size filters are settings. A failure turns off what else was on.
+    let mut settings = swap_settings();
+    settings.modules.size_filters.p27k.on = true;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    give_up(&mut test, Switch::SizeFilter27k);
+    let p27k = Some(Port::P27k);
+    assert_eq!(
+        logged(&mut test),
+        [
+            row(p27k, "Size filter", On, Ui),
+            row(p27k, "Size filter", Off, Automatic),
+        ]
+    );
+}
+
+#[test]
+fn traffic_is_counted_but_not_logged() {
+    let mut test = Test::new(Settings::default());
+    for _ in 0..100 {
+        let event = packet(true, 100, PacketOutcome::Passed);
+        test.engine(ProviderId::Tcp30k, event);
+    }
+    test.wait(Duration::from_secs(1));
+    let snapshot = test.snapshot();
+    assert!(snapshot.log.is_empty());
+    assert_eq!(snapshot.port_stats(Port::P30k).download_bytes, 10_000);
+
+    let mut settings = Settings::default();
+    settings.general.traffic_log = false;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    test.fire(bind(ModuleId::Dl3074));
+    assert!(test.snapshot().log.is_empty());
+}
+
+#[test]
+fn the_instance_display_follows_the_30k_connection() {
+    let mut settings = Settings::default();
+    settings.general.run_timer = true;
+    let mut test = Test::new(settings);
+    let id = ProviderId::Tcp30k;
+    let greet = |test: &mut Test, n: u8| {
+        let remote = ([1, 2, 3, n], 30_000).into();
+        test.engine(id, EngineEvent::NewInstance { remote });
+        test.now
+    };
+    assert_eq!(test.snapshot().instance.since, None);
+    let start = greet(&mut test, 4);
+    let instance = test.snapshot().instance.clone();
+    assert_eq!(instance.since, Some(start));
+    assert_eq!(instance.server.as_deref(), Some("1.2.3.4:30000"));
+
+    test.wait(Duration::from_secs(10));
+    let remote = ([1, 2, 3, 4], 30_000).into();
+    test.engine(id, EngineEvent::Reconnected { remote });
+    test.wait(Duration::from_secs(5));
+    greet(&mut test, 5);
+    assert_eq!(test.snapshot().instance.since, Some(start), "our own reset");
+
+    test.wait(Duration::from_secs(20));
+    let next = greet(&mut test, 6);
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.instance.since, Some(next));
+    // The run timer started again with each connection.
+    let runs: Vec<_> = snapshot
+        .recent_runs
+        .iter()
+        .map(|r| r.time.as_secs())
+        .collect();
+    assert_eq!(runs, [20, 15]);
+    test.wait(Duration::from_secs(7));
+    test.ui(UiCommand::Timer {
+        timer: TimerId::Run,
+        action: TimerAction::Finish,
+    });
+    let run = test.snapshot().recent_runs[0];
+    assert_eq!((run.time, run.finished), (Duration::from_secs(7), true));
+
+    // Silence ends it, and so does closing the game.
+    test.wait(Duration::from_secs(60));
+    assert_eq!(test.snapshot().instance.since, None);
+    test.engine(id, packet(true, 10, PacketOutcome::Passed));
+    assert!(test.snapshot().instance.joined_late);
+    test.world.get().game = GameState::default();
+    test.wait(LOOK_CLOSED);
+    assert_eq!(test.snapshot().instance.server, None);
+}
+
+#[test]
+fn bungie_is_left_alone_without_a_key() {
+    use limiter_bungie::Command::{Account, Playing, Refresh};
+    let mut test = Test::new(Settings::default());
+    let mut settings = Settings::default();
+    settings.general.bungie_name = "Me#0042".into();
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    test.ui(UiCommand::RefreshBungie);
+    test.world.get().game = GameState::default();
+    test.wait(LOOK_CLOSED);
+    assert_eq!(test.world.get().bungie, []);
+
+    let key = Secret::new("0123456789abcdef0123456789abcdef");
+    let account = |key: Option<&Secret>, name: &str| Account {
+        key: key.cloned(),
+        name: name.into(),
+    };
+    test.ui(UiCommand::SetBungieKey(Some(key.clone())));
+    let sent = std::mem::take(&mut test.world.get().bungie);
+    let expected = [account(Some(&key), "Me#0042"), Playing(false), Refresh];
+    assert_eq!(sent, expected);
+    let state = BungieState {
+        fireteam: Some(vec!["Friend".into()]),
+        ..BungieState::default()
+    };
+    let message = Message::Bungie(state);
+    test.controller.message(message, test.now);
+    assert!(test.snapshot().bungie.fireteam.is_some());
+    let saved = serde_json::to_string(test.world.get().saved.as_ref().unwrap()).unwrap();
+    assert!(!saved.contains(key.expose()) && saved.contains("Me#0042"));
+    assert!(!format!("{:?}", test.snapshot()).contains(key.expose()));
+
+    // A mistake changes nothing and is not repeated in the message.
+    test.ui(UiCommand::SetBungieKey(Some(Secret::new("my key!"))));
+    let snapshot = test.snapshot();
+    assert!(snapshot.bungie_key && test.world.get().bungie.is_empty());
+    assert!(!snapshot.errors[0].message.contains("my key!"));
+
+    // Removed: what was known is gone, and late answers do not bring it back.
+    test.ui(UiCommand::SetBungieKey(None));
+    let late = Message::Bungie(BungieState {
+        fireteam: Some(Vec::new()),
+        ..BungieState::default()
+    });
+    test.controller.message(late, test.now);
+    assert_eq!(*test.snapshot().bungie, BungieState::default());
+    assert!(!test.snapshot().bungie_key);
+    assert_eq!(test.world.get().key, None);
+    let sent = std::mem::take(&mut test.world.get().bungie);
+    assert_eq!(sent, [account(None, "Me#0042")]);
+    test.ui(UiCommand::RefreshBungie);
+    assert_eq!(test.world.get().bungie, []);
+}
+
+#[test]
+fn a_saved_bungie_key_is_used_from_the_start() {
+    use limiter_bungie::Command::{Account, Playing};
+    let key = Secret::new("0123456789abcdef0123456789abcdef");
+    let test = Test::with(Settings::default(), true, |f| f.key = Some(key.clone()));
+    let name = String::new();
+    let account = Account {
+        key: Some(key),
+        name,
+    };
+    assert_eq!(test.world.get().bungie, [account, Playing(true)]);
+
+    let mut test = Test::with(Settings::default(), true, |f| f.fail = vec!["bungie key"]);
+    assert_eq!(test.world.get().bungie, []);
+    assert_eq!(test.snapshot().errors.len(), 1);
+}
+
+/// From a packet to what the overlay reads.
+#[test]
+fn speeds_reach_the_snapshot_that_the_net_monitor_draws() {
+    let mut test = Test::new(Settings::default());
+    for provider in [ProviderId::Xbox3074, ProviderId::Players27k] {
+        test.engine(provider, packet(true, 1000, PacketOutcome::Passed));
+        test.engine(provider, packet(false, 500, PacketOutcome::Passed));
+    }
+    test.wait(Duration::from_millis(700));
+    let published = test.shared.snapshot();
+    assert!(published.game.running && published.game.focused);
+    for port in [Port::P3074, Port::P27k] {
+        assert!(published.rate(port).download > 0.0, "{port:?}");
+        assert!(published.rate(port).upload > 0.0, "{port:?}");
+    }
+}
+#[test]
+fn a_new_instance_starts_what_runs_by_itself() {
+    let mut settings = swap_settings();
+    settings.modules.load_manipulation.auto_every_load = true;
+    settings.modules.dialogue_skip.enabled = true;
+    settings.general.run_timer = true;
+    settings.swaps.skip = settings.swaps.profiles[0].clone();
+    let mut test = Test::new(settings);
+    let remote = ([1, 2, 3, 4], 30_000).into();
+    test.engine(ProviderId::Tcp30k, EngineEvent::NewInstance { remote });
+    assert_eq!(test.commands(), [Command::Set(Switch::LoadHold, true)]);
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.activity_timer.running_since, Some(test.now));
+    assert_eq!(snapshot.run_timer.running_since, Some(test.now));
+    assert!(snapshot.module(ModuleId::DialogueSkip).is_active());
+
+    // Once the load is let go, the marker packet starts the Skip profile.
+    test.wait(Duration::from_secs(4));
+    test.calls();
+    test.engine(ProviderId::Tcp30k, packet(true, 114, PacketOutcome::Passed));
+    test.wait(Duration::from_millis(50));
+    let inventory = format!("press {:?}", Input::Key(0x70));
+    assert!(test.calls().contains(&inventory));
+
+    test.ui(UiCommand::Timer {
+        timer: TimerId::Run,
+        action: TimerAction::Finish,
+    });
+    assert!(test.calls().contains(&"save bests 1".to_owned()));
+    let best = test.snapshot().run_best.unwrap();
+    assert!(best >= Duration::from_secs(4));
+    test.ui(UiCommand::ClearPersonalBest);
+    assert_eq!(test.snapshot().run_best, None);
+}
+
+#[test]
+fn quick_swap_uses_default_points_and_asks_for_the_inventory() {
+    let mut settings = Settings::default();
+    for slot in [2, 12] {
+        settings.swaps.quick_swap.slots[slot].enabled = true;
+        settings.swaps.quick_swap.slots[slot].bind = Chord::new([format!("F{slot}")]);
+    }
+    let mut test = Test::new(settings);
+    assert_eq!(test.world.get().bindings.len(), 2);
+    test.fire(KeyTarget::QuickSwap(12));
+    assert!(!test.controller.macros.running(MacroId::Swap));
+    assert_eq!(test.snapshot().notifications.len(), 1);
+
+    test.fire(KeyTarget::QuickSwap(2));
+    test.wait(Duration::from_millis(20));
+    let request = *test.world.get().samples.last().unwrap();
+    assert_eq!(request.area, SampleArea::Inventory);
+    assert_eq!(request.owner, MacroId::Swap);
+    assert_eq!(test.snapshot().swap, None, "not a profile");
+    assert_eq!(test.snapshot().macros[0].name, "QuickSwap 3");
+    let event = Event::BorderSample {
+        id: request.id,
+        white: 10,
+    };
+    test.controller
+        .message(Message::Sample(request.owner, event), test.now);
+    test.calls();
+    // Without the answer it would still be looking for the inventory.
+    test.wait(Duration::from_millis(1200));
+    let calls = test.calls();
+    assert!(calls.contains(&"move 140 440".to_owned()), "{calls:?}");
+    test.wait(Duration::from_secs(1));
+    assert!(!test.controller.macros.running(MacroId::Swap));
+    assert!(test.world.get().held.is_empty());
+}
+
+#[test]
+fn points_are_captured_one_by_one_or_all_at_once() {
+    let mut test = Test::new(Settings::default());
+    let profile = SwapProfileId::Numbered(1);
+    let key = |test: &mut Test, vk: u16, down: bool| {
+        let event = HotkeyEvent::Input {
+            key: Key::from_vk(vk),
+            down,
+            cursor: (30, 40),
+        };
+        test.controller.hotkey(event, test.now);
+    };
+    let point = PixelPoint {
+        x: 30,
+        y: 40,
+        color: limiter_model::Rgb(1, 2, 3),
+    };
+    // Twice, since the release of F2 comes too late to be seen.
+    for slot in [4, 5] {
+        let target = PixelTarget::Slot { profile, slot };
+        test.ui(UiCommand::StartPixelCapture(target));
+        assert!(test.calls().contains(&"input events true".to_owned()));
+        key(&mut test, 0x71, true);
+        assert_eq!(
+            test.shared.take_events(),
+            [
+                AppEvent::PixelCaptured { target, point },
+                AppEvent::CaptureEnded
+            ]
+        );
+        assert_eq!(test.calls(), ["input events false"]);
+    }
+
+    test.ui(UiCommand::StartPixelCapture(PixelTarget::AllSlots {
+        profile,
+    }));
+    key(&mut test, 0xA0, true);
+    key(&mut test, 0x30, true);
+    for _ in 0..20 {
+        key(&mut test, 1, true);
+        key(&mut test, 1, false);
+    }
+    let events = test.shared.take_events();
+    assert_eq!(events.len(), 21);
+    let target = PixelTarget::Slot { profile, slot: 19 };
+    assert_eq!(events[19], AppEvent::PixelCaptured { target, point });
+    assert_eq!(events[20], AppEvent::CaptureEnded);
+}
+
+#[test]
+fn keys_are_captured_for_the_ui() {
+    let mut test = Test::new(Settings::default());
+    let target = bind(ModuleId::Dl3074);
+    test.ui(UiCommand::StartKeyCapture(target));
+    assert_eq!(test.calls(), ["capture keys true"]);
+    let chord = |names: &[&str]| KeyChord::from_names(names).unwrap();
+    test.controller
+        .hotkey(HotkeyEvent::Captured(chord(&["LControl", "F5"])), test.now);
+    let expected = AppEvent::KeyCaptured {
+        target,
+        chord: Chord::new(["LControl", "F5"]),
+    };
+    assert_eq!(test.shared.take_events(), [expected]);
+
+    // The game's own keys are single keys.
+    let target = KeyTarget::Game(limiter_model::GameKey::Inventory);
+    test.ui(UiCommand::StartKeyCapture(target));
+    test.controller
+        .hotkey(HotkeyEvent::Captured(chord(&["LControl", "F5"])), test.now);
+    assert_eq!(test.shared.take_events(), [AppEvent::CaptureEnded]);
+
+    test.ui(UiCommand::StartKeyCapture(target));
+    test.calls();
+    test.ui(UiCommand::CancelCapture);
+    assert_eq!(test.calls(), ["capture keys false"]);
+}
+
+#[test]
+fn restoring_a_backup_saves_the_current_settings_first() {
+    let mut test = Test::new(Settings::default());
+    test.ui(UiCommand::RestoreBackup("one".into()));
+    assert_eq!(test.calls(), ["create backup", "restore backup one"]);
+    let settings = Box::new(Settings::default());
+    assert_eq!(
+        test.shared.take_events(),
+        [AppEvent::SettingsReplaced(settings)]
+    );
+
+    test.world.get().fail.push("create backup");
+    test.ui(UiCommand::RestoreBackup("one".into()));
+    assert_eq!(test.calls(), ["create backup"], "nothing is restored");
+    assert_eq!(test.shared.take_events(), []);
+}
+
+#[test]
+fn picked_files_go_to_the_ui_or_the_script_folder() {
+    let mut test = Test::new(Settings::default());
+    let mut pick = |target, path: Option<&str>| {
+        test.ui(UiCommand::PickFile(target));
+        test.ui(UiCommand::PickFile(target));
+        let calls = test.calls();
+        assert_eq!(calls, [format!("pick file {target:?}")], "one at a time");
+        let path = path.map(PathBuf::from);
+        test.controller
+            .message(Message::Picked(target, Ok(path)), test.now);
+        (test.shared.take_events(), test.calls())
+    };
+    let (events, _) = pick(FileTarget::TickSound, Some("C:\\a.wav"));
+    let expected = AppEvent::FilePicked {
+        target: FileTarget::TickSound,
+        path: "C:\\a.wav".into(),
+    };
+    assert_eq!(events, [expected]);
+    let (events, calls) = pick(FileTarget::Script, Some("C:\\a.ahk"));
+    assert_eq!(events, []);
+    assert_eq!(calls, ["add script C:\\a.ahk"]);
+    let (events, calls) = pick(FileTarget::CrosshairImage, None);
+    assert!(events.is_empty() && calls.is_empty());
+}
+
+#[test]
+fn closing_the_game_ends_the_pause() {
+    let mut test = Test::new(Settings::default());
+    test.set(ModuleId::GamePause, true);
+    test.world.get().game = GameState::default();
+    test.wait(LOOK_CLOSED);
+    assert!(!test.controller.is_on(ModuleId::GamePause));
+    assert!(!test.world.get().frozen);
+}
+
+#[test]
+fn an_idle_app_sleeps() {
+    let mut test = Test::new(Settings::default());
+    test.wait(Duration::from_secs(1));
+    let wait = test.controller.deadline() - test.now;
+    assert!(wait > Duration::ZERO && wait <= LOOK_IDLE);
+    assert!(!test.controller.needs_precision());
+    test.world.get().game = GameState::default();
+    test.wait(Duration::from_secs(5));
+    let before = test.shared.snapshot();
+    test.wait(Duration::from_secs(5));
+    assert!(Arc::ptr_eq(&before, &test.shared.snapshot()), "no redraws");
+}
+
+/// What the engine reports when it gives up while this switch is on.
+fn give_up(test: &mut Test, switch: Switch) {
+    let (module, provider) = (switch.module(), switch.module().provider());
+    test.net(provider, Notice::CaptureStopped);
+    test.net(provider, Notice::Error(NetError::DriverBlocked));
+    test.engine(provider, EngineEvent::ModuleEnabled { module, on: false });
+    let reason = Reason::ModuleDisabled;
+    let on = false;
+    test.engine(provider, EngineEvent::SwitchChanged { switch, on, reason });
+}
+
+fn enables(commands: &[Command]) -> Vec<limiter_core::ModuleId> {
+    let module = |command: &Command| match command {
+        Command::Enable(module, true) => Some(*module),
+        _ => None,
+    };
+    commands.iter().filter_map(module).collect()
+}
+
+#[test]
+fn after_a_failed_open_only_that_provider_is_off_and_tried_again() {
+    let mut test = Test::new(Settings::default());
+    for provider in ProviderId::ALL {
+        test.net(provider, Notice::CaptureStarted);
+    }
+    test.set(ModuleId::Dl3074, true);
+    test.set(ModuleId::Dl27k, true);
+    give_up(&mut test, Switch::PveInbound);
+    let snapshot = test.snapshot();
+    assert!(!snapshot.module(ModuleId::Dl3074).is_active());
+    assert!(snapshot.module(ModuleId::Dl27k).is_active());
+    let text = NetError::DriverBlocked.to_string();
+    assert_eq!(snapshot.errors[0].message, text);
+    assert_eq!(snapshot.driver, DriverState::Failed(text));
+
+    test.forget();
+    test.set(ModuleId::Dl3074, true);
+    let calls = test.world.get().calls.clone();
+    assert!(!calls.iter().any(|call| call.contains("engine")));
+    let commands = test.commands();
+    let on = Command::Set(Switch::PveInbound, true);
+    assert_eq!(commands.last(), Some(&on));
+    let mine = |command: &Command| command.provider() == ProviderId::Xbox3074;
+    assert!(commands.iter().all(mine), "{commands:?}");
+    let all = limiter_core::ModuleId::ALL.into_iter();
+    let all: Vec<_> = all
+        .filter(|module| module.provider() == ProviderId::Xbox3074)
+        .collect();
+    assert_eq!(enables(&commands), all);
+
+    // It fails again.
+    assert!(test.controller.is_on(ModuleId::Dl3074));
+    give_up(&mut test, Switch::PveInbound);
+    assert!(!test.controller.is_on(ModuleId::Dl3074));
+    assert!(test.controller.is_on(ModuleId::Dl27k));
+}
+
+#[test]
+fn modules_disabled_before_capturing_worked_are_enabled_again() {
+    let mut test = Test::new(Settings::default());
+    give_up(&mut test, Switch::PveInbound);
+    test.commands();
+    test.net(ProviderId::Xbox3074, Notice::CaptureStarted);
+    let commands = test.commands();
+    assert!(enables(&commands).contains(&limiter_core::ModuleId::Pve));
+    let turned_on = |command: &Command| matches!(command, Command::Set(_, true));
+    assert!(!commands.iter().any(turned_on), "{commands:?}");
+    // Once is enough.
+    test.net(ProviderId::Xbox3074, Notice::CaptureStarted);
+    assert_eq!(test.commands(), []);
+}
+
+#[test]
+fn turning_on_a_size_filter_tries_a_failed_provider_again() {
+    let mut test = Test::new(Settings::default());
+    give_up(&mut test, Switch::PvpInbound);
+    test.commands();
+    let mut settings = Settings::default();
+    settings.modules.size_filters.p27k.on = true;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    let commands = test.commands();
+    let filter = limiter_core::ModuleId::SizeFilter27k;
+    assert!(enables(&commands).contains(&filter));
+    assert!(commands.contains(&Command::Set(Switch::SizeFilter27k, true)));
+}
+
+#[test]
+fn replacing_a_crashed_engine_first_sends_what_the_others_hold() {
+    let mut test = Test::new(Settings::default());
+    test.set(ModuleId::Dl27k, true);
+    let crashed = Notice::Error(NetError::WorkerCrashed);
+    test.net(ProviderId::Xbox3074, crashed);
+    assert!(test.controller.is_on(ModuleId::Dl27k));
+    test.forget();
+    test.world.get().fail.push("send");
+    test.set(ModuleId::Dl3074, true);
+    let calls = test.calls();
+    let at = |name: &str| calls.iter().position(|call| call == name);
+    let untick = at("send Set(PvpInbound, false)");
+    assert!(untick.is_some() && untick < at("stop engine"), "{calls:?}");
+    assert!(at("stop engine") < at("start engine"));
+    assert!(!test.controller.is_on(ModuleId::Dl27k));
+}
+
+#[test]
+fn every_refused_start_tells_the_user() {
+    let mut test = Test::new(swap_settings());
+    test.focus(false);
+    for tries in 1..=2 {
+        test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+        assert!(!test.controller.macros.running(MacroId::Swap));
+        assert_eq!(test.snapshot().notifications.len(), tries);
+    }
+}
+
+/// Puts the controller in a busy state: the game is frozen by the pauser, a
+/// swap holds input in the middle of its run, a Release Shot is running, and
+/// several blocks are on. Returns the switches that were on.
+fn busy(test: &mut Test) -> Vec<Switch> {
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.wait(Duration::from_millis(1500));
+    while test.world.get().held.is_empty() {
+        test.wait(Duration::from_millis(10));
+    }
+    for module in [
+        ModuleId::Dl3074,
+        ModuleId::Dl27k,
+        ModuleId::Block30k,
+        ModuleId::Block7500,
+        ModuleId::LoadManipulation,
+        ModuleId::DripFlush,
+    ] {
+        test.set(module, true);
+    }
+    test.set(ModuleId::GamePause, true);
+    test.fire(bind(ModuleId::ReleaseShot7500));
+
+    assert!(test.controller.macros.running(MacroId::Swap));
+    assert!(test.controller.macros.running(MacroId::ReleaseShot));
+    assert!(test.controller.is_on(ModuleId::GamePause));
+    assert!(test.world.get().frozen);
+    assert!(!test.world.get().held.is_empty());
+
+    let on: Vec<Switch> = test
+        .controller
+        .switches
+        .iter()
+        .filter(|(_, state)| state.since.is_some())
+        .map(|(switch, _)| *switch)
+        .collect();
+    for expected in [
+        Switch::PveOutbound,
+        Switch::PveInbound,
+        Switch::PvpInbound,
+        Switch::Instance,
+        Switch::Api,
+        Switch::LoadHold,
+        Switch::PveSlowOutbound,
+    ] {
+        assert!(on.contains(&expected), "{expected:?} is not on: {on:?}");
+    }
+    on
+}
+
+/// Checks the fake world after shutdown: the game is resumed, no input is
+/// held, the engine is stopped, settings were saved and every switch that
+/// was on got turned off.
+fn assert_put_back(test: &Test, on: &[Switch], extra_off: &[Switch]) {
+    let state = test.world.get();
+    let calls = state.calls.clone();
+    let commands = state.commands.clone();
+    assert!(!state.frozen, "the game is still frozen");
+    assert!(
+        state.held.is_empty(),
+        "input is still held: {:?}",
+        state.held
+    );
+    assert!(state.saved.is_some(), "settings were not saved");
+    drop(state);
+    for switch in on.iter().chain(extra_off) {
+        assert!(
+            commands.contains(&Command::Set(*switch, false)),
+            "{switch:?} was not turned off: {commands:?}"
+        );
+    }
+    for step in ["resume", "release all", "stop engine", "save"] {
+        assert!(
+            calls.iter().any(|call| call == step),
+            "{step} was not done: {calls:?}"
+        );
+    }
+    let at = |name: &str| calls.iter().position(|call| call == name);
+    assert!(at("resume") < at("stop engine"), "{calls:?}");
+    assert!(at("release all") < at("stop engine"), "{calls:?}");
+    assert!(at("stop engine") < at("save"), "{calls:?}");
+}
+
+#[test]
+fn shutdown_with_pauser_swap_release_shot_and_blocks_on_puts_everything_back() {
+    let mut test = Test::new(swap_settings());
+    let on = busy(&mut test);
+    test.forget();
+    test.controller.shutdown(test.now);
+
+    assert_put_back(&test, &on, &[]);
+    assert!(test.controller.queue.is_empty());
+    assert!(test.controller.frozen_by.is_empty());
+    assert!(!test.controller.engine.running);
+    for id in MacroId::ALL {
+        assert!(
+            !test.controller.macros.running(id),
+            "{id:?} is still running"
+        );
+    }
+    assert!(!test.controller.is_on(ModuleId::GamePause));
+    assert!(!test.controller.is_on(ModuleId::ReleaseShot7500));
+}
+
+#[test]
+fn quitting_and_a_panic_during_shutdown_while_busy_puts_everything_back() {
+    for panic in [None, Some("stop scripts"), Some("resume"), Some("save")] {
+        let mut test = Test::new(swap_settings());
+        let on = busy(&mut test);
+        if let Some(step) = panic {
+            test.world.get().panic.push(step);
+        }
+        test.forget();
+        let Test {
+            controller,
+            world,
+            shared,
+            now: _,
+        } = test;
+        let (sender, messages) = crossbeam_channel::unbounded();
+        sender.send(Message::Quit).unwrap();
+        assert!(run(controller, &messages, never()), "{panic:?}");
+
+        let state = world.get();
+        let calls = state.calls.clone();
+        let commands = state.commands.clone();
+        let held = state.held.clone();
+        let frozen = state.frozen;
+        let saved = state.saved.is_some();
+        drop(state);
+        for switch in &on {
+            assert!(
+                commands.contains(&Command::Set(*switch, false)),
+                "{panic:?}: {switch:?} was not turned off: {commands:?}"
+            );
+        }
+        for step in ["stop engine", "save"] {
+            assert!(
+                calls.iter().any(|call| call == step),
+                "{panic:?}: {step} was not done: {calls:?}"
+            );
+        }
+        // A panic in one step does not stop the steps after it from undoing
+        // what they can. Only "resume" and "save" themselves are allowed to
+        // leave their own effect undone.
+        if panic != Some("resume") {
+            assert!(!frozen, "{panic:?}: the game is still frozen");
+        }
+        assert!(held.is_empty(), "{panic:?}: input is still held: {held:?}");
+        if panic != Some("save") {
+            assert!(saved, "{panic:?}: settings were not saved");
+        }
+        assert_eq!(shared.take_events(), [AppEvent::Quit], "{panic:?}");
+    }
+}
+
+#[test]
+fn a_panic_while_busy_still_puts_everything_back() {
+    let mut test = Test::new(swap_settings());
+    let on = busy(&mut test);
+    test.world.get().panic.push("play sound");
+    test.forget();
+    let Test {
+        controller,
+        world,
+        shared,
+        now: _,
+    } = test;
+    let (sender, messages) = crossbeam_channel::unbounded();
+    let command = UiCommand::SetModule {
+        module: ModuleId::Ul27k,
+        on: true,
+    };
+    sender.send(Message::Ui(command)).unwrap();
+    assert!(!run(controller, &messages, never()));
+
+    let state = world.get();
+    let calls = state.calls.clone();
+    let commands = state.commands.clone();
+    let held = state.held.clone();
+    let frozen = state.frozen;
+    let saved = state.saved.is_some();
+    drop(state);
+    // The switch that was being ticked when the panic happened is turned off
+    // too.
+    for switch in on.iter().chain(&[Switch::PvpOutbound]) {
+        assert!(
+            commands.contains(&Command::Set(*switch, false)),
+            "{switch:?} was not turned off: {commands:?}"
+        );
+    }
+    for step in ["resume", "release all", "stop engine", "save"] {
+        assert!(
+            calls.iter().any(|call| call == step),
+            "{step} was not done: {calls:?}"
+        );
+    }
+    assert!(!frozen, "the game is still frozen");
+    assert!(held.is_empty(), "input is still held: {held:?}");
+    assert!(saved, "settings were not saved");
+    assert_eq!(shared.take_events(), [AppEvent::Quit]);
+}
+
+// ---- Macros that press keys ----
+
+/// Red, green and blue for this many pixels, with enough detail for an icon.
+fn pattern(pixels: i32) -> Vec<u8> {
+    let bytes = (0..pixels * 3).map(|i| u8::try_from(i / 7 * 37 % 251).unwrap());
+    bytes.collect()
+}
+
+fn picture() -> GunPicture {
+    let side = i32::try_from(GUN_PICTURE_SIZE).unwrap();
+    GunPicture::new(&pattern(side * side)).unwrap()
+}
+
+/// Everything GroundSkate, Wish Wall and 75 Damage need, with F6 as the bind of
+/// each, and a swap that takes a minute.
+fn ready_settings() -> Settings {
+    let mut settings = swap_settings();
+    settings.swaps.skip = settings.swaps.profiles[0].clone();
+    settings.modules.wish_wall.wish = 7;
+    settings.modules.wish_wall.sensitivity = 6;
+    settings.modules.ground_skate.swap_to_sword = true;
+    for module in [ModuleId::WishWall, ModuleId::Damage75] {
+        settings.set_chord(bind(module), Chord::new(["F6"]));
+    }
+    settings
+}
+
+fn prepare(fake: &mut Fake) {
+    let keys = [
+        (GameKey::Jump, "Space"),
+        (GameKey::LightAttack, "MouseLeft"),
+        (GameKey::AirDive, "KeyX"),
+        (GameKey::Kinetic, "Key1"),
+        (GameKey::Power, "Key3"),
+    ];
+    let keys = keys.map(|(key, name)| (key, FoundKey::Key(name.into())));
+    fake.keys.keys = keys.into();
+    fake.guns = Gun::ALL.map(|gun| (gun, picture())).into();
+}
+
+fn ready() -> Test {
+    Test::with(ready_settings(), true, prepare)
+}
+
+const ALONE: [(MacroId, ModuleId, &str); 4] = [
+    (MacroId::Dialogue, ModuleId::DialogueSkip, "Dialogue Skip"),
+    (MacroId::GroundSkate, ModuleId::GroundSkate, "GroundSkate"),
+    (MacroId::WishWall, ModuleId::WishWall, "Wish Wall"),
+    (MacroId::Damage75, ModuleId::Damage75, "75 Damage"),
+];
+
+#[test]
+fn only_one_macro_that_presses_keys_runs() {
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    for (first, module, name) in ALONE {
+        let mut test = ready();
+        test.fire(bind(module));
+        assert!(test.running(first), "{first:?}");
+        for (other, module, other_name) in ALONE {
+            if other != first {
+                test.fire(bind(module));
+                assert!(!test.running(other), "{other:?} during {first:?}");
+                let text = format!("{other_name} not started: {name} is running");
+                assert_eq!(test.last_note(), text);
+            }
+        }
+        test.fire(swap);
+        assert!(!test.running(MacroId::Swap), "during {first:?}");
+        assert!(test.running(first), "{first:?} was disturbed");
+    }
+    let mut test = ready();
+    test.fire(swap);
+    for (other, module, name) in ALONE {
+        test.fire(bind(module));
+        assert!(!test.running(other), "{other:?} during a swap");
+        let text = format!("{name} not started: a loadout swap is running");
+        assert_eq!(test.last_note(), text);
+    }
+    assert!(test.running(MacroId::Swap));
+}
+
+#[test]
+fn dialogue_skip_does_not_start_by_itself_during_another_macro() {
+    let mut settings = ready_settings();
+    settings.modules.dialogue_skip.enabled = true;
+    let remote = ([1, 2, 3, 4], 30_000).into();
+    let new = || EngineEvent::NewInstance { remote };
+    let mut test = Test::with(settings, true, prepare);
+    test.engine(ProviderId::Tcp30k, new());
+    assert!(test.running(MacroId::Dialogue));
+    test.set(ModuleId::DialogueSkip, false);
+    test.fire(bind(ModuleId::WishWall));
+    test.engine(ProviderId::Tcp30k, new());
+    assert!(!test.running(MacroId::Dialogue));
+    assert!(test.running(MacroId::WishWall));
+}
+
+#[test]
+fn ground_skate_presses_destinys_keys() {
+    let mut test = ready();
+    test.fire(bind(ModuleId::GroundSkate));
+    test.fire(bind(ModuleId::GroundSkate));
+    test.wait(Duration::from_secs(1));
+    let presses = |calls: Vec<String>| {
+        let presses = calls.into_iter().filter(|call| call.starts_with("press"));
+        presses.collect::<Vec<_>>()
+    };
+    let expected = [
+        "press Key(51)",
+        "press Key(32)",
+        "press Mouse(Left)",
+        "press Key(32)",
+        "press Key(88)",
+    ];
+    assert_eq!(presses(test.calls()), expected);
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.running(MacroId::GroundSkate));
+
+    // A key the user holds is left alone, down and up.
+    test.world.get().user_holds.push("Space".into());
+    test.fire(bind(ModuleId::GroundSkate));
+    test.wait(Duration::from_secs(1));
+    let calls = test.calls();
+    assert!(!calls.iter().any(|c| c.contains("Key(32)")), "{calls:?}");
+    assert!(calls.iter().any(|c| c == "release Key(88)"), "{calls:?}");
+}
+
+#[test]
+fn changed_keys_count_at_once_and_unusable_ones_are_explained() {
+    let mut test = ready();
+    let wheel = FoundKey::Unusable("mouse wheel up".into());
+    test.world.get().keys.keys.insert(GameKey::Jump, wheel);
+    test.fire(bind(ModuleId::GroundSkate));
+    assert!(!test.running(MacroId::GroundSkate));
+    let error = test.snapshot().errors[0].message.clone();
+    assert!(error.contains("\"Jump\" on \"mouse wheel up\""), "{error}");
+
+    let mut settings = ready_settings();
+    settings.set_chord(KeyTarget::Game(GameKey::Jump), Chord::new(["J"]));
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    test.fire(bind(ModuleId::GroundSkate));
+    assert!(test.running(MacroId::GroundSkate));
+    test.wait(Duration::from_secs(1));
+    let calls = test.calls();
+    assert!(calls.iter().any(|c| c == "press Key(74)"), "{calls:?}");
+}
+
+#[test]
+fn wish_wall_waits_for_its_key_and_stops_with_it() {
+    let mut test = ready();
+    test.world.get().user_holds = vec!["F6".into()];
+    test.fire(bind(ModuleId::WishWall));
+    test.wait(Duration::from_secs(2));
+    let turned = |calls: &[String]| calls.iter().any(|call| call.starts_with("turn"));
+    assert!(!turned(&test.calls()), "the key is still down");
+    test.world.get().user_holds.clear();
+    test.wait(Duration::from_secs(1));
+    let calls = test.calls();
+    assert!(turned(&calls), "{calls:?}");
+    assert!(calls.contains(&"press Mouse(Left)".to_owned()), "{calls:?}");
+    test.fire(bind(ModuleId::WishWall));
+    assert!(!test.running(MacroId::WishWall));
+    assert!(!test.world.get().watching);
+
+    // Not in the first 500 ms.
+    test.fire(bind(ModuleId::WishWall));
+    test.wait(Duration::from_millis(400));
+    test.fire(bind(ModuleId::WishWall));
+    assert!(test.running(MacroId::WishWall));
+    let event = HotkeyEvent::Input {
+        key: Key::from_name("Escape").unwrap(),
+        down: true,
+        cursor: (0, 0),
+    };
+    test.controller.hotkey(event, test.now);
+    assert!(!test.running(MacroId::WishWall));
+}
+
+#[test]
+fn wish_wall_needs_its_settings_and_a_game_that_runs() {
+    for (wish, sensitivity) in [(0, 6), (7, 0)] {
+        let mut settings = ready_settings();
+        settings.modules.wish_wall.wish = wish;
+        settings.modules.wish_wall.sensitivity = sensitivity;
+        let mut test = Test::with(settings, true, prepare);
+        test.fire(bind(ModuleId::WishWall));
+        assert!(!test.running(MacroId::WishWall));
+        assert_eq!(test.snapshot().errors.len(), 1);
+    }
+    let mut test = ready();
+    test.set(ModuleId::GamePause, true);
+    test.fire(bind(ModuleId::WishWall));
+    assert!(!test.running(MacroId::WishWall));
+    assert_eq!(test.last_note(), "Wish Wall not started: Game Pause is on");
+    test.set(ModuleId::GamePause, false);
+    test.fire(bind(ModuleId::WishWall));
+    assert!(test.running(MacroId::WishWall));
+    test.set(ModuleId::GamePause, true);
+    assert!(!test.running(MacroId::WishWall));
+}
+
+#[test]
+fn wish_wall_steps_on_the_plate_only_if_the_mouse_was_left_alone() {
+    for (travel, steps) in [(40, true), (41, false)] {
+        let mut settings = ready_settings();
+        settings.modules.wish_wall.step_on_plate = true;
+        let mut test = Test::with(settings, true, prepare);
+        test.tap(ModuleId::WishWall);
+        test.wait(Duration::from_secs(1));
+        assert!(test.world.get().watching);
+        test.world.get().travel = travel;
+        test.wait(Duration::from_secs(30));
+        assert!(!test.running(MacroId::WishWall));
+        let back = test.calls().contains(&"press Key(83)".to_owned());
+        assert_eq!(back, steps, "{travel}");
+        assert!(!test.world.get().watching);
+    }
+}
+
+/// Runs 75 Damage until 7500 is on.
+fn damage_75_holds(test: &mut Test) {
+    test.tap(ModuleId::Damage75);
+    for _ in 0..3000 {
+        if test.controller.is_on(ModuleId::Block7500) {
+            return;
+        }
+        test.wait(Duration::from_millis(5));
+    }
+    panic!("75 Damage never held 7500: {:?}", test.calls());
+}
+
+#[test]
+fn damage_75_needs_both_pictures_and_swaps_between_the_guns() {
+    let mut test = Test::with(ready_settings(), true, |fake| {
+        prepare(fake);
+        fake.guns.remove(&Gun::Lorentz);
+    });
+    test.fire(bind(ModuleId::Damage75));
+    assert!(!test.running(MacroId::Damage75));
+    let error = test.snapshot().errors[0].message.clone();
+    assert!(error.contains("Lorentz Driver"), "{error}");
+
+    let mut test = ready();
+    damage_75_holds(&mut test);
+    test.wait(Duration::from_secs(20));
+    assert!(test.running(MacroId::Damage75));
+    let commands = test.commands();
+    for command in [
+        Command::Set(Switch::PveOutbound, true),
+        Command::Set(Switch::Api, false),
+        Command::Set(Switch::PveOutbound, false),
+        Command::Set(Switch::Api, true),
+    ] {
+        assert!(commands.contains(&command), "{command:?}: {commands:?}");
+    }
+    test.fire(bind(ModuleId::Damage75));
+    test.wait(Duration::from_secs(1));
+    assert!(!test.running(MacroId::Damage75));
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.world.get().inventory.open);
+    for module in [ModuleId::Block7500, ModuleId::Ul3074] {
+        assert!(!test.controller.is_on(module), "{module:?}");
+    }
+}
+
+#[test]
+fn new_macros_stop_and_let_go_when_destiny_is_left() {
+    for (id, module, _) in ALONE {
+        let mut test = ready();
+        test.tap(module);
+        test.wait(Duration::from_millis(300));
+        assert!(test.running(id), "{id:?}");
+        test.focus(false);
+        test.wait(Duration::from_secs(1));
+        assert!(!test.running(id), "{id:?}");
+        assert!(test.world.get().held.is_empty(), "{id:?}");
+    }
+    let mut test = ready();
+    damage_75_holds(&mut test);
+    test.focus(false);
+    assert!(!test.controller.is_on(ModuleId::Block7500));
+    assert!(!test.controller.is_on(ModuleId::Ul3074));
+}
+
+#[test]
+fn shutdown_and_a_crash_during_each_new_macro_put_everything_back() {
+    // How long each has run, so that every kind of step is met.
+    let times = [0, 20, 150, 400, 900, 1700, 3000, 5000, 7500];
+    for (id, module, _) in ALONE {
+        for time in times {
+            for crash in [false, true] {
+                let mut test = ready();
+                test.tap(module);
+                test.wait(Duration::from_millis(time));
+                let on: Vec<Switch> = test
+                    .controller
+                    .switches
+                    .iter()
+                    .filter(|(_, state)| state.since.is_some())
+                    .map(|(switch, _)| *switch)
+                    .collect();
+                test.forget();
+                let world = test.world.clone();
+                if crash {
+                    world.get().panic.push("play sound");
+                    let (sender, messages) = crossbeam_channel::unbounded();
+                    let (module, on) = (ModuleId::Dl27k, true);
+                    let command = UiCommand::SetModule { module, on };
+                    sender.send(Message::Ui(command)).unwrap();
+                    assert!(!run(test.controller, &messages, never()));
+                } else {
+                    test.controller.shutdown(test.now);
+                    assert!(MacroId::ALL.iter().all(|id| !test.running(*id)));
+                }
+                let state = world.get();
+                let what = format!("{id:?} after {time} ms, crash: {crash}");
+                assert!(state.held.is_empty(), "{what}: {:?}", state.held);
+                for switch in on {
+                    let off = Command::Set(switch, false);
+                    assert!(state.commands.contains(&off), "{what}: {switch:?}");
+                }
+                assert!(state.calls.contains(&"release all".to_owned()), "{what}");
+                assert!(state.calls.contains(&"stop engine".to_owned()), "{what}");
+            }
+        }
+    }
+}
+
+// ---- 7500 ----
+
+#[test]
+fn every_way_of_unticking_7500_can_release_it_smoothly() {
+    let set = Command::Set;
+    let hold = [set(Switch::PveOutbound, true), set(Switch::Api, false)];
+    for by_key in [true, false] {
+        for (smooth, aiming) in [(true, true), (true, false), (false, true)] {
+            let mut settings = Settings::default();
+            settings.modules.p7500.smooth_release = smooth;
+            let mut test = Test::new(settings);
+            let untick = |test: &mut Test| {
+                if by_key {
+                    test.fire(bind(ModuleId::Block7500));
+                } else {
+                    test.set(ModuleId::Block7500, false);
+                }
+            };
+            test.set(ModuleId::Block7500, true);
+            test.commands();
+            if aiming {
+                test.world.get().user_holds.push("MouseRight".into());
+            }
+            untick(&mut test);
+            assert!(!test.controller.is_on(ModuleId::Block7500));
+            if smooth && aiming {
+                assert_eq!(test.commands(), hold);
+                test.wait(Duration::from_millis(749));
+                assert_eq!(test.commands(), []);
+                test.wait(Duration::from_millis(1));
+                assert_eq!(test.commands(), [set(Switch::PveOutbound, false)]);
+            } else {
+                assert_eq!(test.commands(), [set(Switch::Api, false)]);
+                test.wait(Duration::from_secs(1));
+                assert_eq!(test.commands(), []);
+            }
+
+            // Blocked already: nothing extra, and it stays blocked.
+            test.set(ModuleId::Block7500, true);
+            test.set(ModuleId::Ul3074, true);
+            test.commands();
+            untick(&mut test);
+            test.wait(Duration::from_secs(1));
+            assert_eq!(test.commands(), [set(Switch::Api, false)]);
+            assert!(test.controller.is_on(ModuleId::Ul3074));
+        }
+    }
+}
+
+#[test]
+fn a_smooth_release_ends_on_shutdown_and_before_a_release_shot() {
+    let mut settings = Settings::default();
+    settings.modules.p7500.smooth_release = true;
+    for shutdown in [true, false] {
+        let mut test = Test::new(settings.clone());
+        test.world.get().user_holds.push("MouseRight".into());
+        test.set(ModuleId::Block7500, true);
+        test.set(ModuleId::Block7500, false);
+        assert!(test.running(MacroId::SmoothRelease));
+        test.commands();
+        if shutdown {
+            test.controller.shutdown(test.now);
+        } else {
+            test.fire(bind(ModuleId::ReleaseShot7500));
+        }
+        assert!(!test.running(MacroId::SmoothRelease));
+        let free = Command::Set(Switch::PveOutbound, false);
+        assert_eq!(test.commands().first(), Some(&free));
+    }
+}
+
+#[test]
+fn unticking_7500_smoothly_is_logged_as_the_users_doing() {
+    let mut settings = Settings::default();
+    settings.modules.p7500.smooth_release = true;
+    let mut test = Test::new(settings);
+    test.world.get().user_holds.push("MouseRight".into());
+    test.fire(bind(ModuleId::Block7500));
+    test.fire(bind(ModuleId::Block7500));
+    let log = logged(&mut test);
+    let row = |cause| {
+        let off = LogChange::Off;
+        (Some(Port::P7500), "7500".to_owned(), off, cause)
+    };
+    assert!(log.contains(&row(LogCause::Key)), "{log:?}");
+    assert!(!log.contains(&row(LogCause::Macro)), "{log:?}");
+}
+
+// ---- Gun pictures ----
+
+fn press_f2(test: &mut Test, cursor: (i32, i32)) {
+    for down in [true, false] {
+        let key = Key::from_name("F2").unwrap();
+        let event = HotkeyEvent::Input { key, down, cursor };
+        test.controller.hotkey(event, test.now);
+    }
+    test.answer();
+}
+
+#[test]
+fn a_gun_picture_is_taken_kept_and_cleared() {
+    let gun = Gun::Lorentz;
+    let target = PixelTarget::GunPicture(gun);
+    let mut test = Test::new(Settings::default());
+    assert!(test.snapshot().guns.is_empty());
+    test.ui(UiCommand::StartPixelCapture(target));
+    assert!(test.last_note().contains("Equip Lorentz Driver"));
+
+    // The mouse would be in the picture.
+    press_f2(&mut test, (519, 519));
+    assert!(test.last_note().starts_with("Move the mouse off the gun"));
+    assert!(test.shared.take_events().is_empty());
+    assert!(test.snapshot().guns.is_empty());
+
+    press_f2(&mut test, (1500, 900));
+    let snapshot = test.snapshot();
+    assert_eq!(snapshot.guns.len(), 1, "{:?}", snapshot.errors);
+    assert_eq!(test.world.get().guns, snapshot.guns);
+    assert_eq!(test.shared.take_events(), [AppEvent::CaptureEnded]);
+    assert_eq!(test.last_note(), "Picture of Lorentz Driver saved");
+
+    test.ui(UiCommand::ClearGunPicture(gun));
+    assert!(test.snapshot().guns.is_empty());
+    assert!(test.world.get().guns.is_empty());
+}
+
+#[test]
+fn a_failed_gun_picture_keeps_the_old_one() {
+    let target = PixelTarget::GunPicture(Gun::Duality);
+    for fail in ["image", "save gun picture"] {
+        let mut test = ready();
+        test.world.get().fail.push(fail);
+        test.ui(UiCommand::StartPixelCapture(target));
+        press_f2(&mut test, (1500, 900));
+        let snapshot = test.snapshot();
+        assert_eq!(snapshot.guns[&Gun::Duality], picture(), "{fail}");
+        assert_eq!(snapshot.errors.len(), 1, "{fail}");
+        assert_eq!(test.shared.take_events(), [AppEvent::CaptureEnded]);
+    }
+    // An answer that comes after the user has given up.
+    let mut test = ready();
+    test.ui(UiCommand::StartPixelCapture(target));
+    test.world.get().guns.clear();
+    for down in [true, false] {
+        let key = Key::from_name("F2").unwrap();
+        let cursor = (1500, 900);
+        let event = HotkeyEvent::Input { key, down, cursor };
+        test.controller.hotkey(event, test.now);
+    }
+    test.ui(UiCommand::CancelCapture);
+    test.answer();
+    assert!(test.world.get().guns.is_empty());
+}
+
+// ---- Menus ----
+
+#[test]
+fn an_open_menu_is_seen_within_50_ms_but_only_for_the_crosshair() {
+    let mut settings = Settings::default();
+    settings.crosshair.enabled = true;
+    let mut test = Test::new(settings.clone());
+    test.wait(Duration::from_secs(1));
+    let looks = test.world.get().looks;
+    assert!((15..=25).contains(&looks), "{looks}");
+    assert!(!test.shared.snapshot().game.in_menu);
+    test.world.get().pointer = true;
+    test.wait(MENU_GAP);
+    assert!(test.shared.snapshot().game.in_menu, "published at once");
+    // Looking at the game does not forget it.
+    test.wait(LOOK_CLOSED);
+    assert!(test.shared.snapshot().game.in_menu);
+    test.world.get().pointer = false;
+    test.wait(MENU_GAP);
+    assert!(!test.shared.snapshot().game.in_menu);
+
+    // Not without the setting, the crosshair, or Destiny in front.
+    let mut shown = settings.clone();
+    shown.crosshair.hide_in_menus = false;
+    for (settings, focused) in [
+        (shown, true),
+        (Settings::default(), true),
+        (settings, false),
+    ] {
+        let mut test = Test::new(settings);
+        test.focus(focused);
+        test.world.get().pointer = true;
+        test.world.get().looks = 0;
+        test.wait(Duration::from_secs(1));
+        assert_eq!(test.world.get().looks, 0);
+        assert!(!test.snapshot().game.in_menu);
+    }
+}

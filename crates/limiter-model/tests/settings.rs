@@ -1,0 +1,354 @@
+use std::collections::HashSet;
+
+use limiter_model::*;
+use serde_json::json;
+
+fn edited() -> Settings {
+    let mut s = Settings::default();
+    s.modules.p30k.auto_untick_secs = 2.5;
+    s.modules.dialogue_skip.trigger = DialogueTrigger::Screen;
+    s.swaps.profiles[2].swap_count = 25;
+    s.swaps.profiles[2].custom_order = vec![13, 14, 13];
+    s.swaps.profiles[2].slots[12] = LoadoutSlot {
+        enabled: true,
+        point: Some(PixelPoint {
+            x: -40,
+            y: 900,
+            color: Rgb(1, 2, 3),
+        }),
+    };
+    s.keybinds.profiles.push(KeybindProfile {
+        name: "Raids".into(),
+        ..Default::default()
+    });
+    s.keybinds.active = 1;
+    s.set_chord(
+        KeyTarget::Bind(BindAction::Module(ModuleId::Dl3074)),
+        Chord::new(["Numpad1", "LControl"]),
+    );
+    s.set_chord(
+        KeyTarget::Swap(SwapProfileId::Skip),
+        Chord::new(["Numpad0"]),
+    );
+    s.overlay.net_monitor.x = 0.25;
+    s.crosshair.image = Some("C:\\x\\dot.png".into());
+    s.general.accent = Rgb(0x41, 0xB2, 0xAC);
+    s.general
+        .badge_icons
+        .0
+        .insert(ModuleId::Solo27k, "solo.png".into());
+    s
+}
+
+#[test]
+fn round_trip() {
+    for settings in [Settings::default(), edited()] {
+        let text = serde_json::to_string_pretty(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded, settings);
+    }
+}
+
+#[test]
+fn sanitize_keeps_valid_settings() {
+    let mut s = edited();
+    s.sanitize();
+    assert_eq!(s, edited());
+}
+
+#[test]
+fn empty_or_wrong_document_gives_defaults() {
+    for text in ["{}", "null", "[]", "3"] {
+        let loaded: Settings = serde_json::from_str(text).unwrap();
+        assert_eq!(loaded, Settings::default(), "{text}");
+    }
+}
+
+#[test]
+fn partial_file_keeps_other_defaults() {
+    let loaded: Settings = serde_json::from_value(json!({
+        "modules": { "ron_30k": { "trigger_size": 900 } },
+        "overlay": { "net_monitor": { "enabled": true } },
+        "swaps": { "profiles": [{ "swap_count": 7, "slots": [{ "enabled": true }] }] },
+    }))
+    .unwrap();
+
+    let mut expected = Settings::default();
+    expected.modules.ron_30k.trigger_size = 900;
+    // The widget keeps its own default position, not a generic one.
+    expected.overlay.net_monitor.enabled = true;
+    expected.swaps.profiles[0].swap_count = 7;
+    expected.swaps.profiles[0].slots[0].enabled = true;
+    assert_eq!(loaded, expected);
+    assert_eq!(loaded.swaps.profiles.len(), SWAP_PROFILE_COUNT);
+    assert_eq!(loaded.swaps.profiles[0].slots.len(), SLOT_COUNT);
+}
+
+#[test]
+fn unknown_and_unreadable_values_are_ignored() {
+    let loaded: Settings = serde_json::from_value(json!({
+        "from_the_future": { "a": 1 },
+        "modules": {
+            "p3074": { "hold": { "buffering": "yes", "auto_resync": false } },
+            "dialogue_skip": { "trigger": "telepathy", "watch_secs": 30 },
+        },
+        "keybinds": { "profiles": [{ "name": "Mine", "binds": {
+            "3074_ul": ["Numpad2"],
+            "removed_module": ["F1"],
+            "30k": 12,
+        }}]},
+        "general": { "accent": "teal", "badge_icons": { "removed_module": "a.png", "7500": "b.png" } },
+    }))
+    .unwrap();
+
+    assert!(loaded.modules.p3074.hold.buffering);
+    assert!(!loaded.modules.p3074.hold.auto_resync);
+    assert_eq!(
+        loaded.modules.dialogue_skip.trigger,
+        DialogueTrigger::Packet
+    );
+    assert_eq!(loaded.modules.dialogue_skip.watch_secs, 30.0);
+    let binds = &loaded.keybinds.active().binds;
+    assert_eq!(binds.iter().count(), 1);
+    assert_eq!(loaded.general.accent, Settings::default().general.accent);
+    assert_eq!(loaded.general.badge_icons.0.len(), 1);
+}
+
+/// The frame limit and the badge style no longer exist.
+#[test]
+fn files_from_the_first_version_still_load() {
+    let loaded: Settings = serde_json::from_value(json!({
+        "modules": {
+            "frame_limit": { "fps": 30, "run_ms": 10, "time_limit_mins": 30 },
+            "p3074": { "slow_dl_ms": 700 },
+        },
+        "overlay": { "badge_style": "bar", "badge_icons": true },
+        "keybinds": { "active": 0, "profiles": [{ "name": "Mine", "binds": {
+            "frame_limit": ["F8"],
+            "game_pause": ["F9"],
+        }}]},
+        "general": { "badge_icons": { "frame_limit": "a.png" }, "traffic_log": false },
+    }))
+    .unwrap();
+
+    let mut expected = Settings::default();
+    expected.modules.p3074.slow_dl_ms = 700;
+    expected.overlay.badge_icons = true;
+    expected.general.traffic_log = false;
+    expected.keybinds.profiles[0].name = "Mine".into();
+    let pause = KeyTarget::Bind(BindAction::Module(ModuleId::GamePause));
+    expected.set_chord(pause, Chord::new(["F9"]));
+    assert_eq!(loaded, expected);
+    let saved = serde_json::to_string(&loaded).unwrap();
+    assert!(!saved.contains("frame_limit") && !saved.contains("badge_style"));
+}
+
+#[test]
+fn out_of_range_values_are_clamped() {
+    let loaded: Settings = serde_json::from_value(json!({
+        "modules": {
+            "p7500": { "auto_untick_secs": -4 },
+            "ron_30k": { "trigger_size": 1e12, "tolerance": -5 },
+            "super_30k": { "stall_secs": 0.2 },
+            "auto_join": { "untick_delay_ms": 12.6 },
+        },
+        "overlay": { "badges": { "x": 7, "scale": 0.0 }, "background_opacity": 3.5 },
+        "crosshair": { "size": 0, "opacity": 0 },
+        "general": { "volume": 400 },
+        "keybinds": { "active": 9, "profiles": [] },
+        "swaps": {
+            "profiles": vec![json!({ "slots": vec![json!({}); 30], "custom_order": [0, 1, 20, 21] }); 9],
+            "skip": { "ending_loadout": 55 },
+        },
+    }))
+    .unwrap();
+
+    let m = &loaded.modules;
+    assert_eq!(m.p7500.auto_untick_secs, 0.0);
+    assert_eq!(m.ron_30k.trigger_size, 65_535);
+    assert_eq!(m.ron_30k.tolerance, 0);
+    assert_eq!(m.super_30k.stall_secs, 1.0);
+    assert_eq!(m.auto_join.untick_delay_ms, 13);
+    assert_eq!(loaded.overlay.badges.x, 1.0);
+    assert_eq!(loaded.overlay.badges.scale, 0.5);
+    assert_eq!(loaded.overlay.background_opacity, 1.0);
+    assert_eq!(loaded.crosshair.size, 1);
+    assert_eq!(loaded.crosshair.opacity, 0.05);
+    assert_eq!(loaded.general.volume, 100);
+    assert_eq!(loaded.keybinds.active, 0);
+    assert_eq!(loaded.keybinds.profiles.len(), 1);
+    assert_eq!(loaded.swaps.profiles.len(), SWAP_PROFILE_COUNT);
+    assert_eq!(loaded.swaps.profiles[0].slots.len(), SLOT_COUNT);
+    assert_eq!(loaded.swaps.profiles[0].custom_order, [1, 20]);
+    assert_eq!(loaded.swaps.skip.ending_loadout, 20);
+}
+
+#[test]
+fn sanitize_repairs_edited_values() {
+    let mut s = Settings::default();
+    s.general.volume = 101;
+    s.keybinds.active = 4;
+    s.overlay.badges.y = f32::NAN;
+    s.sanitize();
+    assert_eq!(s.general.volume, 100);
+    assert_eq!(s.keybinds.active, 0);
+    assert!((0.0..=1.0).contains(&s.overlay.badges.y));
+}
+
+#[test]
+fn ids_are_unique_and_reversible() {
+    let targets: Vec<KeyTarget> = BindAction::sections()
+        .into_iter()
+        .flat_map(|(_, actions)| actions)
+        .map(KeyTarget::Bind)
+        .chain(SwapProfileId::ALL.map(KeyTarget::Swap))
+        .chain(GameKey::ALL.map(KeyTarget::Game))
+        .chain((0..SLOT_COUNT as u8).map(KeyTarget::QuickSwap))
+        .collect();
+    let ids: HashSet<String> = targets.iter().map(|t| t.id()).collect();
+    assert_eq!(ids.len(), targets.len());
+    for target in targets {
+        assert_eq!(KeyTarget::from_id(&target.id()), Some(target));
+    }
+    // Every module can be bound.
+    assert_eq!(
+        ids.len(),
+        ModuleId::ALL.len() + 4 + SwapProfileId::ALL.len() + GameKey::ALL.len() + SLOT_COUNT
+    );
+}
+
+#[test]
+fn chords_display_modifiers_first() {
+    assert_eq!(Chord::new(["Numpad1"]).display(), "Num 1");
+    assert_eq!(Chord::new(["A", "LControl", "A"]).display(), "Ctrl + A");
+    assert_eq!(Chord::new(["Slash"]).display(), "/");
+    assert_eq!(Chord::default().display(), "");
+}
+
+#[test]
+fn game_keys_are_single_keys_and_never_hotkeys() {
+    let target = KeyTarget::Game(GameKey::Inventory);
+    let mut s: Settings = serde_json::from_value(json!({
+        "swaps": { "inventory_key": [], "loadout_key": ["Up", "Down"] },
+    }))
+    .unwrap();
+    assert_eq!(s, Settings::default());
+    assert_eq!(s.chord(target), Some(&Chord::new(["F1"])));
+    s.set_chord(target, Chord::new(["I"]));
+    s.set_chord(target, Chord::new(["LControl", "I"]));
+    assert_eq!(s.chord(target), Some(&Chord::new(["I"])));
+    s.set_chord(target, Chord::default());
+    assert_eq!(s.chord(target), Some(&Chord::new(["F1"])));
+    assert!(s.hotkeys().is_empty());
+}
+
+#[test]
+fn destinys_other_keys_can_be_overridden_and_reset() {
+    let mut s = Settings::default();
+    for key in GameKey::GROUND_SKATE.into_iter().chain(GameKey::WISH_WALL) {
+        let target = KeyTarget::Game(key);
+        assert_eq!(s.chord(target), None);
+        s.set_chord(target, Chord::new(["LControl", "I"]));
+        assert_eq!(s.chord(target), None, "one key only");
+        s.set_chord(target, Chord::new(["I"]));
+        assert_eq!(s.chord(target), Some(&Chord::new(["I"])));
+        assert!(s.hotkeys().is_empty());
+        s.sanitize();
+        assert_eq!(s.chord(target), Some(&Chord::new(["I"])));
+        s.set_chord(target, Chord::default());
+        assert_eq!(s, Settings::default());
+    }
+    let s: Settings = serde_json::from_value(json!({
+        "modules": { "destiny_keys": { "jump": ["A", "B"], "reload": ["C"], "back": 3 } },
+    }))
+    .unwrap();
+    assert_eq!(s.chord(KeyTarget::Game(GameKey::Jump)), None);
+    let reload = KeyTarget::Game(GameKey::Reload);
+    assert_eq!(s.chord(reload), Some(&Chord::new(["C"])));
+}
+
+#[test]
+fn old_defaults_become_the_new_ones_and_own_values_stay() {
+    let load = |file: serde_json::Value| serde_json::from_value::<Settings>(file).unwrap();
+    // As the first version saved it.
+    let old = load(json!({ "modules": { "p30k": {
+        "replay": false,
+        "timed_block_secs": 10.0,
+        "infinite_hold_secs": 10.0,
+        "infinite_release_secs": 2.0,
+        "deploy_first_secs": 10.0,
+        "deploy_release_secs": 1.0,
+        "deploy_second_secs": 10.0,
+    } } }));
+    let mut expected = Settings::default();
+    expected.modules.p30k.replay = false;
+    assert_eq!(old, expected);
+    let p = &old.modules.p30k;
+    assert_eq!(p.timed_block_secs, 13.0);
+    let deploy = |p: &Settings30k| {
+        (
+            p.deploy_first_secs,
+            p.deploy_release_secs,
+            p.deploy_second_secs,
+        )
+    };
+    assert_eq!(deploy(p), (11.0, 3.0, 7.0));
+    assert!(!serde_json::to_string(&old).unwrap().contains("infinite_"));
+
+    let own = load(json!({ "modules": { "p30k": {
+        "timed_block_secs": 8.5, "deploy_first_secs": 10, "deploy_release_secs": 2,
+    } } }));
+    assert_eq!(own.modules.p30k.timed_block_secs, 8.5);
+    assert_eq!(deploy(&own.modules.p30k), (11.0, 2.0, 7.0));
+
+    // Chosen in this version, so it stays, also after saving and loading.
+    let mut new = Settings::default();
+    new.modules.p30k.timed_block_secs = 10.0;
+    new.sanitize();
+    assert_eq!(new.modules.p30k.timed_block_secs, 10.0);
+    let new = load(serde_json::to_value(&new).unwrap());
+    assert_eq!(new.modules.p30k.timed_block_secs, 10.0);
+    for damaged in [json!({ "modules": 3 }), json!({ "version": "x" })] {
+        assert_eq!(load(damaged), Settings::default());
+    }
+}
+
+#[test]
+fn quick_swap_binds_need_their_switch() {
+    let mut s = Settings::default();
+    let target = KeyTarget::QuickSwap(4);
+    s.set_chord(target, Chord::new(["F5"]));
+    assert!(s.hotkeys().is_empty());
+    s.swaps.quick_swap.slots[4].enabled = true;
+    assert_eq!(s.hotkeys(), [(target, Chord::new(["F5"]))]);
+    // Out of range is ignored.
+    s.set_chord(KeyTarget::QuickSwap(20), Chord::new(["F6"]));
+    assert_eq!(s.hotkeys().len(), 1);
+}
+
+#[test]
+fn size_filter_ranges_are_never_reversed() {
+    let s: Settings = serde_json::from_value(json!({ "modules": { "size_filters": {
+        "p27k": { "min_size": 500, "max_size": 100, "random_min_ms": 900 },
+        "p30k": { "min_size": 500 },
+    } } }))
+    .unwrap();
+    let filter = s.modules.size_filters.get(Port::P27k);
+    assert_eq!((filter.min_size, filter.max_size), (500, 500));
+    assert_eq!((filter.random_min_ms, filter.random_max_ms), (900, 900));
+    // 0 means "not set up", so it stays.
+    assert_eq!(s.modules.size_filters.get(Port::P30k).max_size, 0);
+}
+
+#[test]
+fn hotkeys_skip_timer_binds_while_the_timer_is_off() {
+    let mut s = Settings::default();
+    s.set_chord(KeyTarget::Bind(BindAction::ArmTimer), Chord::new(["F5"]));
+    s.set_chord(
+        KeyTarget::Swap(SwapProfileId::Numbered(0)),
+        Chord::new(["F6"]),
+    );
+    assert_eq!(s.hotkeys().len(), 1);
+    s.general.first_input_timer = true;
+    assert_eq!(s.hotkeys().len(), 2);
+}

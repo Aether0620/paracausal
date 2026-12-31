@@ -1,0 +1,1234 @@
+//! The main window: title bar, sidebar, page area and event handling.
+
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, Context, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    ViewportBuilder, ViewportCommand,
+};
+use limiter_model::{
+    AppEvent, AppSnapshot, BadgePosition, CrosshairStyle, FileTarget, ImageFit, PixelTarget,
+    Settings, UiCommand, WidgetId,
+};
+
+use crate::backend::{Backend, Waker};
+use crate::icons::Icon;
+use crate::overlay::{lock, Shared, Windows};
+use crate::pages::{self, Capture, Cx, Page, UiState};
+use crate::theme::*;
+use crate::widgets::{click_area, text, text_elided};
+use crate::APP_NAME;
+
+const SIZE: egui::Vec2 = vec2(760.0, 800.0);
+const TITLE_HEIGHT: f32 = 48.0;
+
+/// Window options for [`UiApp`].
+pub fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_inner_size(SIZE)
+            .with_resizable(false)
+            .with_maximize_button(false)
+            .with_decorations(false)
+            .with_transparent(true),
+        renderer: eframe::Renderer::Glow,
+        centered: true,
+        ..Default::default()
+    }
+}
+
+/// Runs the UI until the window is closed. Call on the main thread. `started`
+/// is called once the window system has been set up.
+pub fn run(
+    settings: Settings,
+    backend: Arc<dyn Backend>,
+    started: impl FnOnce(),
+) -> eframe::Result {
+    eframe::run_native(
+        APP_NAME,
+        native_options(),
+        Box::new(|cc| {
+            started();
+            Ok(Box::new(UiApp::new(&cc.egui_ctx, settings, backend)))
+        }),
+    )
+}
+
+/// The eframe app.
+pub struct UiApp {
+    settings: Settings,
+    /// The settings last sent to the app.
+    sent: Settings,
+    shared: Arc<Shared>,
+    waker: Waker,
+    state: UiState,
+    accent: Accent,
+    windows: Windows,
+}
+
+impl UiApp {
+    pub fn new(ctx: &Context, mut settings: Settings, backend: Arc<dyn Backend>) -> Self {
+        settings.sanitize();
+        install_fonts(ctx);
+        let accent = Accent::new(settings.general.accent);
+        apply_style(ctx, accent);
+        let waker = Waker::new(ctx.clone());
+        backend.set_waker(waker.clone());
+        Self {
+            sent: settings.clone(),
+            shared: Arc::new(Shared::new(backend, settings.clone())),
+            settings,
+            waker,
+            state: UiState::default(),
+            accent,
+            windows: Windows::default(),
+        }
+    }
+
+    /// Switches to a page, as if its sidebar button was clicked.
+    pub fn open_page(&mut self, page: Page) {
+        self.state.page = page;
+    }
+
+    fn apply_event(&mut self, ctx: &Context, event: AppEvent) {
+        match event {
+            AppEvent::KeyCaptured { target, chord } => {
+                self.settings.set_chord(target, chord);
+                self.state.capture = None;
+            }
+            AppEvent::PixelCaptured { target, point } => match target {
+                PixelTarget::Slot { profile, slot } => {
+                    let slots = &mut self.settings.swaps.get_mut(profile).slots;
+                    if let Some(slot) = slots.get_mut(usize::from(slot)) {
+                        slot.point = Some(point);
+                    }
+                    // A run over all slots continues until `CaptureEnded`.
+                    if !matches!(
+                        self.state.capture,
+                        Some(Capture::Pixel(PixelTarget::AllSlots { .. }))
+                    ) {
+                        self.state.capture = None;
+                    }
+                }
+                PixelTarget::WatchPoint { profile } => {
+                    self.settings.swaps.get_mut(profile).watch_point = Some(point);
+                    self.state.capture = None;
+                }
+                // The app keeps the picture and shows it in the snapshot.
+                PixelTarget::AllSlots { .. } | PixelTarget::GunPicture(_) => {}
+            },
+            AppEvent::CaptureEnded => self.state.capture = None,
+            AppEvent::FilePicked { target, path } => {
+                lock(&self.shared.images).forget(&path);
+                let general = &mut self.settings.general;
+                match target {
+                    FileTarget::WindowBackground => general.background = Some(path),
+                    FileTarget::TickSound => general.tick_sound = Some(path),
+                    FileTarget::BadgeIcon(module) => {
+                        general.badge_icons.0.insert(module, path);
+                    }
+                    FileTarget::CrosshairImage => {
+                        self.settings.crosshair.image = Some(path);
+                        self.settings.crosshair.style = CrosshairStyle::Custom;
+                    }
+                    // The app copies it and lists it in the snapshot.
+                    FileTarget::Script => {}
+                }
+            }
+            AppEvent::SettingsReplaced(settings) => self.settings = *settings,
+            AppEvent::ToggleCrosshair => {
+                self.settings.crosshair.enabled = !self.settings.crosshair.enabled;
+            }
+            AppEvent::Quit => {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Publishes edited settings to the app and the overlay.
+    fn sync_settings(&mut self, ctx: &Context) {
+        if self.settings == self.sent {
+            return;
+        }
+        self.settings.sanitize();
+        let accent = Accent::new(self.settings.general.accent);
+        if accent.main != self.accent.main {
+            self.accent = accent.on(self.accent.backdrop);
+            apply_style(ctx, accent);
+        }
+        self.sent = self.settings.clone();
+        *self
+            .shared
+            .settings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(self.settings.clone());
+        self.shared
+            .backend
+            .send(UiCommand::SettingsChanged(Box::new(self.settings.clone())));
+        ctx.request_repaint_of(crate::overlay::overlay_viewport());
+        ctx.request_repaint_of(crate::overlay::crosshair_viewport());
+    }
+
+    /// Takes over widget positions changed on the overlay.
+    fn apply_moved_widgets(&mut self, ctx: &Context) {
+        let shared = self.shared.clone();
+        // Held until the new settings are published, so that the overlay
+        // never falls back to the old position in between.
+        let mut moved = lock(&shared.moved);
+        if moved.is_empty() {
+            return;
+        }
+        for (id, look) in moved.drain(..) {
+            if id == WidgetId::Badges {
+                self.settings.overlay.badge_position = BadgePosition::Custom;
+            }
+            *self.settings.overlay.widget_mut(id) = look;
+        }
+        self.sync_settings(ctx);
+    }
+
+    fn title_bar(&mut self, ui: &Ui, window: Rect) {
+        let bar = window.with_max_y(window.top() + TITLE_HEIGHT);
+        let drag = ui.interact(
+            bar,
+            ui.scope_id().with("title bar"),
+            Sense::click_and_drag(),
+        );
+        if drag.drag_started() {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        let painter = ui.painter();
+        let y = window.top() + 24.0;
+        let at = |x: f32| pos2(window.left() + x, y);
+        Icon::Logo.paint(painter, at(26.0), 1.0, self.accent.main);
+        let name = text(
+            painter,
+            at(41.0),
+            Align2::LEFT_CENTER,
+            APP_NAME,
+            semibold(13.5),
+            self.accent.readable(TEXT),
+        );
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        let pill = Rect::from_min_size(pos2(name.right() + 9.0, y - 9.0), vec2(53.0, 18.0));
+        painter.rect_filled(pill, 9.0, self.accent.faint);
+        painter.text(
+            pill.center(),
+            Align2::CENTER_CENTER,
+            version,
+            mono_bold(11.5),
+            self.accent.main,
+        );
+        text(
+            painter,
+            pos2(pill.right() + 12.0, y),
+            Align2::LEFT_CENTER,
+            self.state.page.title(),
+            ui_font(13.0),
+            self.accent.readable(HINT),
+        );
+
+        for (icon, x, tip) in [
+            (Icon::Play, 642.0, "Scripts"),
+            (Icon::Help, 672.0, "Help"),
+            (Icon::Minimise, 702.0, "Minimise"),
+            (Icon::Close, 732.0, "Close"),
+        ] {
+            let rect = Rect::from_center_size(at(x), vec2(28.0, 28.0));
+            let response = click_area(ui, ui.scope_id().with(tip), rect, true);
+            let color = if response.hovered() { TEXT } else { SEGMENT };
+            icon.paint(painter, rect.center(), 1.0, self.accent.readable(color));
+            if response.on_hover_text(tip).clicked() {
+                match icon {
+                    Icon::Play => self.state.page = Page::Scripts,
+                    Icon::Help => self.state.page = Page::Help,
+                    Icon::Minimise => ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    _ => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+                }
+            }
+        }
+    }
+
+    fn sidebar(&mut self, ui: &Ui, window: Rect) {
+        let tile = |y: f32| Rect::from_center_size(window.min + vec2(28.0, y), vec2(38.0, 38.0));
+        for (i, (page, icon)) in Page::SIDEBAR.into_iter().enumerate() {
+            let rect = tile(71.0 + 42.0 * i as f32);
+            let response = click_area(ui, ui.scope_id().with(("page", i)), rect, true);
+            let active = self.state.page == page || self.state.page.parent() == Some(page);
+            if active || response.hovered() {
+                ui.painter().rect_filled(rect, 10.0, TILE);
+            }
+            let color = if active {
+                self.accent.main
+            } else if response.hovered() {
+                VALUE
+            } else {
+                self.accent.readable(ICON)
+            };
+            icon.paint(ui.painter(), rect.center(), 1.0, color);
+            if response.on_hover_text(page.title()).clicked() {
+                self.state.page = page;
+            }
+        }
+
+        let visible = &mut self.settings.overlay.visible;
+        let rect = tile(767.0);
+        let response = click_area(ui, ui.scope_id().with("eye"), rect, true);
+        let (fill, color, icon, tip) = if *visible {
+            (
+                self.accent.dark,
+                self.accent.main,
+                Icon::Eye,
+                "Hide the overlay",
+            )
+        } else {
+            (TILE, ICON, Icon::EyeOff, "Show the overlay")
+        };
+        ui.painter().rect_filled(rect, 10.0, fill);
+        icon.paint(ui.painter(), rect.center(), 1.0, color);
+        if response.on_hover_text(tip).clicked() {
+            *visible = !*visible;
+        }
+    }
+
+    /// Draws the image, or else the colour. Returns what texts are drawn on.
+    fn background(&self, ui: &Ui, window: Rect) -> Color32 {
+        let general = &self.settings.general;
+        let path = general.background.as_ref();
+        let image = path.and_then(|path| lock(&self.shared.images).get(ui.ctx(), path).ok());
+        let Some(texture) = image else {
+            let fill = color(general.background_color);
+            ui.painter().rect_filled(window, 12.0, fill);
+            return fill;
+        };
+        ui.painter().rect_filled(window, 12.0, BG);
+        let uv = match general.background_fit {
+            ImageFit::Resize => Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            ImageFit::Layover => cover_uv(texture.resolution_vec2(), window.size()),
+        };
+        // Dimmed, so that text stays readable.
+        let tint = Color32::WHITE.gamma_multiply(0.35);
+        ui.painter().add(
+            egui::epaint::RectShape::filled(window, 12.0, tint).with_texture(texture.id(), uv),
+        );
+        BG
+    }
+
+    /// The oldest undismissed error, over the bottom of the page.
+    fn error_bar(&self, ui: &Ui, window: Rect, snapshot: &AppSnapshot) {
+        let Some(error) = snapshot.errors.first() else {
+            return;
+        };
+        let rect = Rect::from_min_size(window.min + vec2(80.0, 748.0), vec2(634.0, 38.0));
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            10.0,
+            CARD,
+            Stroke::new(1.0, WARNING.gamma_multiply(0.7)),
+            StrokeKind::Inside,
+        );
+        painter.circle_filled(rect.left_center() + vec2(18.0, 0.0), 3.0, WARNING);
+        let more = snapshot.errors.len() - 1;
+        let message = if more > 0 {
+            format!("{}  (+{more} more)", error.message)
+        } else {
+            error.message.clone()
+        };
+        let shown = text_elided(
+            painter,
+            rect.left_center() + vec2(30.0, 0.0),
+            560.0,
+            &message,
+            ui_font(12.0),
+            TEXT,
+        );
+        ui.interact(shown, ui.scope_id().with("error text"), Sense::hover())
+            .on_hover_text(&message);
+        let close = Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(26.0, 26.0));
+        let response = click_area(ui, ui.scope_id().with("dismiss"), close, true);
+        let color = if response.hovered() { TEXT } else { SEGMENT };
+        Icon::Close.paint(painter, close.center(), 0.9, color);
+        if response.on_hover_text("Dismiss").clicked() {
+            self.shared.backend.send(UiCommand::DismissError(error.id));
+        }
+    }
+
+    fn plan_windows(&self, ctx: &Context, snapshot: &AppSnapshot) -> Windows {
+        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        Windows::plan(
+            &self.settings,
+            snapshot,
+            self.shared.is_editing(),
+            monitor,
+            ctx.pixels_per_point(),
+        )
+    }
+}
+
+impl eframe::App for UiApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    /// Also runs while the window is minimised.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        for event in self.shared.backend.take_events() {
+            self.apply_event(ctx, event);
+        }
+        self.apply_moved_widgets(ctx);
+        self.sync_settings(ctx);
+        let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
+        if hidden && self.plan_windows(ctx, &self.shared.backend.snapshot()) != self.windows {
+            // Only `ui` can open, move or close the overlay windows.
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let snapshot = self.shared.backend.snapshot();
+        let window = Rect::from_min_size(ui.max_rect().min, SIZE);
+        let old_page = self.state.page;
+
+        self.accent.backdrop = self.background(ui, window);
+        self.title_bar(ui, window);
+        self.sidebar(ui, window);
+
+        let page = self.state.page;
+        self.waker
+            .live_page
+            .store(page.shows_live_data(), Ordering::Relaxed);
+        let mut commands = Vec::new();
+        let mut cx = Cx {
+            settings: &mut self.settings,
+            snapshot: &snapshot,
+            state: &mut self.state,
+            accent: self.accent,
+            commands: &mut commands,
+            shared: &self.shared,
+            origin: window.min,
+        };
+        pages::show(ui, &mut cx);
+        if self.state.page != old_page {
+            ctx.request_repaint();
+            // A capture belongs to the page it was started on.
+            if self.state.capture.take().is_some() {
+                commands.push(UiCommand::CancelCapture);
+            }
+        }
+        self.error_bar(ui, window, &snapshot);
+
+        // Settings first, so that a command never runs with outdated ones.
+        self.sync_settings(&ctx);
+        for command in commands {
+            self.shared.backend.send(command);
+        }
+        self.windows = self.plan_windows(&ctx, &snapshot);
+        self.windows.show(&ctx, &self.shared);
+    }
+}
+
+/// The part of an image that fills `target` without distortion.
+fn cover_uv(image: egui::Vec2, target: egui::Vec2) -> Rect {
+    let scale = (target / image).max_elem();
+    let used = target / (image * scale);
+    Rect::from_center_size(pos2(0.5, 0.5), used)
+}
+
+/// These run egui without a window.
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    use eframe::egui::{
+        Event, FullOutput, Modifiers, PointerButton, RawInput, Shape, ViewportId, ViewportInfo,
+    };
+    use eframe::App;
+    use limiter_model::{
+        AppError, BindAction, Chord, KeyTarget, ModuleId, ModuleState, SwapProfileId,
+    };
+
+    use super::*;
+    use crate::overlay::{crosshair_viewport, overlay_viewport};
+
+    #[derive(Default)]
+    struct Fake {
+        snapshot: Mutex<AppSnapshot>,
+        events: Mutex<Vec<AppEvent>>,
+        sent: Mutex<Vec<UiCommand>>,
+    }
+
+    impl Backend for Fake {
+        fn snapshot(&self) -> Arc<AppSnapshot> {
+            Arc::new(lock(&self.snapshot).clone())
+        }
+        fn send(&self, command: UiCommand) {
+            lock(&self.sent).push(command);
+        }
+        fn take_events(&self) -> Vec<AppEvent> {
+            std::mem::take(&mut lock(&self.events))
+        }
+        fn set_waker(&self, _waker: Waker) {}
+    }
+
+    struct Harness {
+        ctx: Context,
+        app: UiApp,
+        fake: Arc<Fake>,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new(settings: Settings) -> Self {
+            let ctx = Context::default();
+            ctx.set_embed_viewports(false);
+            let fake = Arc::new(Fake::default());
+            let app = UiApp::new(&ctx, settings, fake.clone());
+            Self {
+                ctx,
+                app,
+                fake,
+                time: 0.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> FullOutput {
+            self.time += 0.1;
+            let info = ViewportInfo {
+                monitor_size: Some(vec2(1920.0, 1080.0)),
+                ..Default::default()
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                viewports: [(ViewportId::ROOT, info)].into_iter().collect(),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut frame = eframe::Frame::_new_kittest();
+            let app = &mut self.app;
+            let mut first = true;
+            let mut output = self.ctx.clone().run_ui(input, |ui| {
+                // egui may run a pass twice; eframe calls `logic` once.
+                if std::mem::take(&mut first) {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx, &mut frame);
+                }
+                app.ui(ui, &mut frame);
+            });
+            // No painter takes these here, and egui checks that one did.
+            output.textures_delta.clear();
+            output
+        }
+
+        fn click(&mut self, x: f32, y: f32) {
+            let pos = pos2(x, y);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![Event::PointerGone]);
+        }
+
+        fn sent(&self) -> Vec<UiCommand> {
+            std::mem::take(&mut lock(&self.fake.sent))
+        }
+    }
+
+    fn texts(output: &FullOutput) -> Vec<String> {
+        fn collect(shape: &Shape, out: &mut Vec<String>) {
+            match shape {
+                Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn every_page_renders_without_changing_anything() {
+        for page in Page::ALL {
+            let mut h = Harness::new(Settings::default());
+            h.app.open_page(page);
+            for _ in 0..4 {
+                h.frame(vec![]);
+            }
+            let shown = texts(&h.frame(vec![]));
+            assert!(shown.iter().any(|t| t == page.title()), "{page:?}");
+            assert!(
+                !shown.iter().any(|t| t.contains("use of")),
+                "duplicate widget id on {page:?}"
+            );
+            assert!(h.sent().is_empty(), "{page:?} sent a command by itself");
+        }
+    }
+
+    fn fills(output: &FullOutput) -> Vec<egui::epaint::RectShape> {
+        let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
+        shapes
+            .filter_map(|shape| match shape {
+                Shape::Rect(rect) => Some(rect.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Colours of the texts that contain `part`.
+    fn text_colors(output: &FullOutput, part: &str) -> Vec<Color32> {
+        let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
+        shapes
+            .filter_map(|shape| match shape {
+                Shape::Text(text) if text.galley.job.text.contains(part) => {
+                    Some(text.galley.job.sections[0].format.color)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_background_colour_fills_the_window_and_texts_adapt() {
+        let mut settings = Settings::default();
+        settings.general.background_color = limiter_model::Rgb(0xFF, 0xF4, 0xE0);
+        let mut h = Harness::new(settings);
+        h.app.open_page(Page::General);
+        let output = h.frame(vec![]);
+        let window = &fills(&output)[0];
+        assert_eq!(window.fill, Color32::from_rgb(0xFF, 0xF4, 0xE0));
+        assert_eq!(window.rect.size(), SIZE);
+        // Grey hints can be read on this, but not on grey. Inside a card
+        // nothing changes.
+        assert_eq!(text_colors(&output, "TIMERS"), [HINT]);
+        assert_eq!(text_colors(&output, "Background colour"), [TEXT]);
+        h.app.settings.general.background_color = limiter_model::Rgb(0x80, 0x80, 0x80);
+        let output = h.frame(vec![]);
+        assert_eq!(text_colors(&output, "TIMERS"), [BG]);
+        assert_eq!(text_colors(&output, "Background colour"), [TEXT]);
+
+        let output = Harness::new(Settings::default()).frame(vec![]);
+        assert_eq!(fills(&output)[0].fill, BG);
+        assert_eq!(text_colors(&output, "STATUS"), [HINT]);
+    }
+
+    #[test]
+    fn the_background_image_covers_the_colour() {
+        let path = std::env::temp_dir().join(format!("limiter-ui-{}.png", std::process::id()));
+        image::RgbImage::from_pixel(40, 20, image::Rgb([200, 10, 10]))
+            .save(&path)
+            .unwrap();
+        let mut h = Harness::new(Settings::default());
+        h.app.settings.general.background_color = limiter_model::Rgb(255, 255, 255);
+        h.app.open_page(Page::General);
+        // As after the file dialog.
+        lock(&h.fake.events).push(AppEvent::FilePicked {
+            target: FileTarget::WindowBackground,
+            path: path.to_string_lossy().into_owned(),
+        });
+        let output = h.frame(vec![]);
+        std::fs::remove_file(&path).unwrap();
+        let shown = texts(&output);
+        assert!(shown.iter().any(|t| t == "image set"), "{shown:?}");
+        let image = fills(&output)
+            .into_iter()
+            .find(|rect| rect.fill_texture_id() != egui::TextureId::default())
+            .expect("the image is drawn");
+        assert_eq!(image.rect.size(), SIZE);
+        assert_eq!(text_colors(&output, "TIMERS"), [HINT]);
+
+        // A file that is gone says so, and the colour is back.
+        h.app.settings.general.background = Some("Z:\\gone.png".into());
+        let output = h.frame(vec![]);
+        assert!(texts(&output).iter().any(|t| t.contains("Could not open")));
+        assert_eq!(fills(&output)[0].fill, Color32::WHITE);
+    }
+
+    #[test]
+    fn the_log_lists_changes_and_filters_by_port() {
+        use limiter_model::{LogCause, LogChange, LogRow, Port};
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Log);
+        let row = |port, name: &str, change, cause| LogRow {
+            time: "21:04:17.352".into(),
+            port,
+            name: name.into(),
+            change,
+            cause,
+        };
+        lock(&h.fake.snapshot).log = Arc::new(vec![
+            row(Some(Port::P3074), "3074 DL", LogChange::On, LogCause::Key),
+            row(None, "Game Pause", LogChange::Off, LogCause::Automatic),
+        ]);
+        h.frame(vec![]);
+        let shown = texts(&h.frame(vec![]));
+        for wanted in ["3074 DL", "on", "keybind", "Game Pause", "off", "automatic"] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+        // The 3074 filter.
+        h.click(188.0, 170.0);
+        let shown = texts(&h.frame(vec![]));
+        assert!(shown.iter().any(|t| t == "3074 DL"));
+        assert!(!shown.iter().any(|t| t == "Game Pause"), "{shown:?}");
+    }
+
+    /// Draws the overlay window. Returns its texts with their positions.
+    fn draw_overlay(h: &mut Harness) -> Vec<(String, Rect)> {
+        let output = h.frame(vec![]);
+        let draw = output.viewport_output[&overlay_viewport()]
+            .viewport_ui_cb
+            .clone()
+            .expect("the overlay is open");
+        let input = RawInput {
+            viewport_id: overlay_viewport(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1079.0))),
+            viewports: [ViewportId::ROOT, overlay_viewport()]
+                .map(|id| (id, ViewportInfo::default()))
+                .into_iter()
+                .collect(),
+            time: Some(h.time),
+            ..Default::default()
+        };
+        let mut output = h.ctx.run_ui(input, |ui| draw(ui));
+        output.textures_delta.clear();
+        let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
+        shapes
+            .filter_map(|shape| match shape {
+                Shape::Text(t) => Some((t.galley.job.text.clone(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_net_monitor_shows_only_over_the_game_and_the_page_says_so() {
+        use limiter_model::{Port, PortRate};
+        let mut settings = Settings::default();
+        // As the user had it: near the right edge, enlarged.
+        settings.overlay.net_monitor.enabled = true;
+        settings.overlay.net_monitor.scale = 1.49;
+        let mut h = Harness::new(settings);
+        h.app.open_page(Page::Overlay);
+        let rate = PortRate {
+            download: 1500.0,
+            upload: 0.0,
+        };
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            snapshot.rates.insert(Port::P3074, rate);
+        }
+        // Our own window is in front, so the overlay is empty.
+        assert_eq!(draw_overlay(&mut h), []);
+        let shown = texts(&h.frame(vec![]));
+        assert!(
+            shown.iter().any(|t| t.contains("is not in front. See")),
+            "{shown:?}"
+        );
+
+        for always in [false, true] {
+            lock(&h.fake.snapshot).game.focused = !always;
+            h.app.settings.overlay.always_visible = always;
+            let drawn = draw_overlay(&mut h);
+            for wanted in ["3074", "27K", "30K", "1.5 KB/s", "0 B/s"] {
+                let found = drawn.iter().find(|(text, _)| text == wanted);
+                let (_, rect) = found.unwrap_or_else(|| panic!("no {wanted}: {drawn:?}"));
+                assert!(rect.min.x > 0.0 && rect.max.x < 1920.0, "{rect:?}");
+            }
+            let shown = texts(&h.frame(vec![]));
+            assert!(!shown.iter().any(|t| t.contains("is not in front. See")));
+        }
+    }
+
+    #[test]
+    fn without_a_key_home_only_shows_the_connection_and_a_hint() {
+        let mut h = Harness::new(Settings::default());
+        let shown = texts(&h.frame(vec![]));
+        for wanted in ["INSTANCE", "not in one", "Activity and fireteam"] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+        assert!(shown.iter().any(|t| t.contains("bungie.net/developer")));
+        for hidden in ["BUNGIE", "Fireteam"] {
+            assert!(!shown.iter().any(|t| t == hidden), "{shown:?}");
+        }
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.instance.since = Instant::now().checked_sub(Duration::from_secs(75));
+            snapshot.instance.server = Some("1.2.3.4:30000".into());
+            let run = |secs, finished| limiter_model::RunTime {
+                time: Duration::from_secs(secs),
+                finished,
+            };
+            snapshot.recent_runs = vec![run(130, true), run(61, false)];
+        }
+        let shown = texts(&h.frame(vec![]));
+        for wanted in [
+            "in an instance",
+            "server 1.2.3.4:30000",
+            "1:15",
+            "2:10  1:01*",
+        ] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn with_a_key_home_shows_what_bungie_says() {
+        use limiter_model::{
+            BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunPlayer,
+            RunReport,
+        };
+        use std::time::SystemTime;
+        let ago = |secs| SystemTime::now().checked_sub(Duration::from_secs(secs));
+        let mut h = Harness::new(Settings::default());
+        let player = RunPlayer {
+            name: "Friend".into(),
+            class: "Titan".into(),
+            kills: 20,
+            deaths: 2,
+        };
+        let state = BungieState {
+            status: BungieStatus::Ready,
+            activity: BungieActivity::In {
+                name: Some("Last Wish".into()),
+                started: ago(600),
+            },
+            fireteam: Some(vec!["Me".into(), "Friend".into()]),
+            updated: ago(12),
+            history: HistoryState::Ready,
+            runs: vec![BungieRun {
+                id: 5,
+                name: Some("Control".into()),
+                started: ago(7200),
+                duration: Some(Duration::from_secs(605)),
+                result: Some("Victory".into()),
+                kills: Some(7),
+                deaths: Some(5),
+                report: RunReport::Players(Arc::new(vec![player])),
+            }],
+        };
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.bungie_key = true;
+            snapshot.game.running = true;
+            snapshot.instance.since = Some(Instant::now());
+            snapshot.bungie = Arc::new(state.clone());
+        }
+        let shown = texts(&h.frame(vec![]));
+        let source = "start of the activity, from Bungie";
+        for wanted in [
+            "BUNGIE",
+            "connected",
+            "Last Wish",
+            "Me, Friend",
+            "10:00",
+            source,
+            "Control",
+            "Victory",
+            "10:05",
+            "7 / 5",
+            "2 h ago",
+        ] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+        assert!(shown.iter().any(|t| t.starts_with("data 1")), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "20 / 2"));
+        h.app.state.open_run = Some(5);
+        assert!(texts(&h.frame(vec![])).iter().any(|t| t == "20 / 2"));
+
+        // Without the fireteam the activity stays. On errors the local clock is
+        // used and the reason shown.
+        lock(&h.fake.snapshot).bungie = Arc::new(BungieState {
+            status: BungieStatus::Maintenance,
+            fireteam: None,
+            ..state
+        });
+        let shown = texts(&h.frame(vec![]));
+        for wanted in ["Last Wish", "not available", "maintenance", "0:00"] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t == source));
+    }
+
+    #[test]
+    fn the_api_key_field_is_masked_and_keeps_nothing() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::General);
+        // Scrolls until the field is in view.
+        let mut field = None;
+        for _ in 0..60 {
+            let output = h.frame(vec![
+                Event::PointerMoved(pos2(400.0, 400.0)),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -20.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            let found = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(t) if t.galley.job.text == "paste it here" => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                });
+            field = found.filter(|at| at.y < 600.0);
+            if field.is_some() {
+                break;
+            }
+        }
+        for _ in 0..20 {
+            h.frame(vec![]);
+        }
+        let output = h.frame(vec![]);
+        let at = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(t) if t.galley.job.text == "paste it here" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+        let at = at.or(field).expect("the field is on the page");
+        h.click(at.x, at.y);
+        h.sent();
+        h.frame(vec![Event::Paste(KEY.into())]);
+        let shown = texts(&h.frame(vec![]));
+        assert!(!shown.iter().any(|t| t.contains("0123")), "{shown:?}");
+        let enter = |pressed| Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![enter(true)]);
+        h.frame(vec![enter(false)]);
+        let sent = h.sent();
+        let key = limiter_model::Secret::new(KEY);
+        assert_eq!(sent, [UiCommand::SetBungieKey(Some(key))]);
+        assert!(!format!("{sent:?} {:?}", h.app.settings).contains(KEY));
+    }
+
+    #[test]
+    fn swap_tabs_show_their_settings() {
+        use crate::pages::swaps::Tab;
+        let both = [SwapProfileId::Numbered(0), SwapProfileId::Skip];
+        for (tab, expected) in [
+            (Tab::Sequence, ["Watch point", "Watch point"]),
+            (
+                Tab::Ports,
+                ["27K DL", "The Skip profile never holds ports."],
+            ),
+            (Tab::QuickSwap, ["Quick open", "Quick open"]),
+            (Tab::Timing, ["Loadout menu key", "Equip confirm"]),
+        ] {
+            for (profile, expected) in both.into_iter().zip(expected) {
+                let mut h = Harness::new(Settings::default());
+                h.app.open_page(Page::Swaps);
+                h.app.state.swaps.tab = tab;
+                h.app.state.swaps.profile = profile;
+                h.frame(vec![]);
+                let shown = texts(&h.frame(vec![]));
+                assert!(shown.iter().any(|t| t == expected), "{tab:?} {profile:?}");
+                assert!(!shown.iter().any(|t| t.contains("use of")), "{tab:?}");
+                assert!(h.sent().is_empty());
+            }
+        }
+    }
+
+    /// All texts on the Modules page, scrolled from top to bottom.
+    fn modules_page(h: &mut Harness) -> Vec<String> {
+        h.app.open_page(Page::Modules);
+        let mut shown = texts(&h.frame(vec![]));
+        for _ in 0..40 {
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -200.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            };
+            h.frame(vec![Event::PointerMoved(pos2(400.0, 400.0)), wheel]);
+            for _ in 0..4 {
+                shown.extend(texts(&h.frame(vec![])));
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn the_new_macros_say_what_they_still_need() {
+        use limiter_model::{DestinyKeys, FoundKey, GameKey, Gun, GunPicture, GUN_PICTURE_SIZE};
+        let mut h = Harness::new(Settings::default());
+        let shown = modules_page(&mut h);
+        let has = |shown: &[String], wanted: &str| shown.iter().any(|t| t.contains(wanted));
+        for wanted in [
+            "Smooth release",
+            "Swap off sword",
+            "choose one first",
+            "aim at the top left symbol",
+            "picture of Duality and Lorentz Driver",
+            "press F2",
+            "not found in Destiny",
+        ] {
+            assert!(has(&shown, wanted), "{wanted}: {shown:?}");
+        }
+        assert!(!has(&shown, "INFINITE 30K") && !has(&shown, "Infinite 30K"));
+
+        h.app.settings.modules.wish_wall.wish = 7;
+        h.app
+            .settings
+            .set_chord(KeyTarget::Game(GameKey::Reload), Chord::new(["I"]));
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            let picture = GunPicture::new(&[90; GUN_PICTURE_SIZE * GUN_PICTURE_SIZE * 3]);
+            snapshot.guns.insert(Gun::Duality, picture.unwrap());
+            let keys = [
+                (GameKey::Jump, FoundKey::Key("Space".into())),
+                (
+                    GameKey::AirDive,
+                    FoundKey::Unusable("mouse wheel up".into()),
+                ),
+            ];
+            snapshot.destiny_keys = Arc::new(DestinyKeys {
+                keys: keys.into(),
+                problem: None,
+            });
+        }
+        h.app.open_page(Page::Home);
+        let mut h2 = Harness::new(h.app.settings.clone());
+        *lock(&h2.fake.snapshot) = lock(&h.fake.snapshot).clone();
+        let shown = modules_page(&mut h2);
+        for wanted in [
+            "Go to Riven",
+            "picture saved",
+            "Still needs a picture of Lorentz Driver.",
+            "from Destiny",
+            "set by you",
+            "\"mouse wheel up\", which cannot be pressed",
+        ] {
+            assert!(has(&shown, wanted), "{wanted}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn hide_in_menus_can_be_switched() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Crosshair);
+        let output = h.frame(vec![]);
+        assert!(texts(&output).iter().any(|t| t == "Hide in menus"));
+        assert!(h.app.settings.crosshair.hide_in_menus);
+        // The second row of the first card.
+        h.click(421.0, 168.0);
+        assert!(!h.app.settings.crosshair.hide_in_menus);
+    }
+
+    #[test]
+    fn idle_window_does_not_repaint() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Modules);
+        for _ in 0..10 {
+            h.frame(vec![]);
+        }
+        let output = h.frame(vec![]);
+        let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+        assert!(delay > Duration::from_secs(60), "repaints after {delay:?}");
+    }
+
+    #[test]
+    fn toggles_and_sidebar_react_to_clicks() {
+        let mut h = Harness::new(Settings::default());
+        h.click(28.0, 113.0);
+        assert_eq!(h.app.state.page, Page::Modules);
+        // 3074 > Buffering, at its place in the reference.
+        h.click(680.0, 106.0);
+        assert!(!h.app.settings.modules.p3074.hold.buffering);
+        let sent = h.sent();
+        assert!(
+            matches!(&sent[..], [UiCommand::SettingsChanged(s)] if !s.modules.p3074.hold.buffering)
+        );
+    }
+
+    #[test]
+    fn typed_values_are_clamped() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Modules);
+        h.frame(vec![]);
+        // 3074 > DL Slow gap.
+        h.click(644.0, 186.0);
+        let select_all = Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        h.frame(vec![select_all]);
+        h.frame(vec![Event::Text("90s".into())]);
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![enter]);
+        h.frame(vec![]);
+        assert_eq!(h.app.settings.modules.p3074.slow_dl_ms, 10_000);
+    }
+
+    #[test]
+    fn swap_bind_capture_round_trip() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Swaps);
+        h.frame(vec![]);
+        h.click(310.0, 228.0);
+        let target = KeyTarget::Swap(SwapProfileId::Numbered(0));
+        assert_eq!(h.sent(), [UiCommand::StartKeyCapture(target)]);
+        let chord = Chord::new(["F6"]);
+        lock(&h.fake.events).push(AppEvent::KeyCaptured {
+            target,
+            chord: chord.clone(),
+        });
+        h.frame(vec![]);
+        assert_eq!(h.app.settings.chord(target), Some(&chord));
+        assert_eq!(h.app.state.capture, None);
+    }
+
+    #[test]
+    fn quick_swap_cells_have_a_switch_and_a_bind() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Swaps);
+        h.app.state.swaps.tab = crate::pages::swaps::Tab::QuickSwap;
+        h.frame(vec![]);
+        // Loadout 6: second row, second column.
+        h.click(265.0, 452.0);
+        assert!(h.app.settings.swaps.quick_swap.slots[5].enabled);
+        h.sent();
+        h.click(350.0, 452.0);
+        assert_eq!(
+            h.sent(),
+            [UiCommand::StartKeyCapture(KeyTarget::QuickSwap(5))]
+        );
+    }
+
+    #[test]
+    fn quit_closes_the_window() {
+        let mut h = Harness::new(Settings::default());
+        lock(&h.fake.events).push(AppEvent::Quit);
+        let output = h.frame(vec![]);
+        let root = &output.viewport_output[&ViewportId::ROOT];
+        assert!(root.commands.contains(&ViewportCommand::Close));
+    }
+
+    #[test]
+    fn leaving_the_page_cancels_a_capture() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Keybinds);
+        h.app.state.capture = Some(Capture::Key(KeyTarget::Bind(BindAction::ArmTimer)));
+        h.click(28.0, 71.0);
+        assert_eq!(h.app.state.page, Page::Home);
+        assert_eq!(h.sent(), [UiCommand::CancelCapture]);
+    }
+
+    #[test]
+    fn errors_can_be_dismissed() {
+        let mut h = Harness::new(Settings::default());
+        lock(&h.fake.snapshot).errors.push(AppError {
+            id: 7,
+            message: "broken".into(),
+        });
+        h.click(694.0, 767.0);
+        assert_eq!(h.sent(), [UiCommand::DismissError(7)]);
+    }
+
+    #[test]
+    fn overlay_windows_are_click_through_and_draw() {
+        let mut settings = Settings::default();
+        settings.crosshair.enabled = true;
+        settings.overlay.hide_from_recordings = true;
+        let mut h = Harness::new(settings);
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            // Not focused, but paused: the overlay must stay up.
+            snapshot.modules.insert(
+                ModuleId::GamePause,
+                ModuleState {
+                    active_since: Some(Instant::now() - Duration::from_secs(75)),
+                    ..Default::default()
+                },
+            );
+        }
+        let output = h.frame(vec![]);
+        for id in [overlay_viewport(), crosshair_viewport()] {
+            let builder = &output.viewport_output[&id].builder;
+            assert_eq!(builder.mouse_passthrough, Some(true));
+            assert_eq!(builder.transparent, Some(true));
+            assert_eq!(
+                builder.window_level,
+                Some(egui::viewport::WindowLevel::AlwaysOnTop)
+            );
+        }
+
+        let draw = output.viewport_output[&overlay_viewport()]
+            .viewport_ui_cb
+            .clone()
+            .expect("the overlay is a deferred viewport");
+        let mut commands = Vec::new();
+        let mut shown = Vec::new();
+        let mut delay = Duration::ZERO;
+        // The first frames of a window always repaint.
+        for i in 1..=5 {
+            let input = RawInput {
+                viewport_id: overlay_viewport(),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1079.0))),
+                viewports: [ViewportId::ROOT, overlay_viewport()]
+                    .map(|id| (id, ViewportInfo::default()))
+                    .into_iter()
+                    .collect(),
+                time: Some(h.time + 0.1 * f64::from(i)),
+                ..Default::default()
+            };
+            let mut output = h.ctx.run_ui(input, |ui| draw(ui));
+            output.textures_delta.clear();
+            shown = texts(&output);
+            let overlay = &output.viewport_output[&overlay_viewport()];
+            commands.extend(overlay.commands.iter().cloned());
+            delay = overlay.repaint_delay;
+        }
+        assert!(shown.iter().any(|t| t == "Pause"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "1:15"), "{shown:?}");
+        // Sent once, not on every frame.
+        commands.retain(|c| matches!(c, ViewportCommand::ContentProtected(_)));
+        assert_eq!(commands, [ViewportCommand::ContentProtected(true)]);
+        // Redraws when the shown second changes, not continuously.
+        assert!(delay > Duration::ZERO, "{delay:?}");
+        assert!(delay <= Duration::from_millis(1001), "{delay:?}");
+    }
+
+    #[test]
+    fn cover_crops_the_longer_side() {
+        let uv = cover_uv(vec2(200.0, 100.0), vec2(100.0, 100.0));
+        assert_eq!(uv, Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
+    }
+}

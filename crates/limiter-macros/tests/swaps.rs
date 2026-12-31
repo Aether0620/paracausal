@@ -1,0 +1,504 @@
+mod common;
+
+use common::*;
+use limiter_macros::*;
+
+const F1: Input = Input::Key(0x70);
+const LEFT: Input = Input::Key(0x25);
+
+/// 100 + 5 * 15 + 150 ms with the default timing.
+const FIRST_CLICK: u64 = 325;
+
+fn counted(count: u32) -> SwapProfile {
+    SwapProfile {
+        end_on: EndOn::Swaps { count },
+        watch_point: Some(Point { x: 1, y: 1 }),
+        ..profile()
+    }
+}
+
+fn run(profile: SwapProfile, screen: Screen, until: u64) -> (SwapMacro, World) {
+    let mut world = World::new();
+    world.screen = screen;
+    let mut m = SwapMacro::new(profile);
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.run_to(&mut m, until);
+    (m, world)
+}
+
+#[test]
+fn timed_run_from_menu_to_release() {
+    let settings = SwapProfile {
+        close_inventory: true,
+        ports: SwapPorts {
+            down_3074: true,
+            auto_disable_buffering: true,
+            down_extra_delay: ms(200),
+            ..SwapPorts::default()
+        },
+        ..profile()
+    };
+    let (m, world) = run(settings, Screen::Silent, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    world.assert_clean(&m);
+
+    assert_eq!(world.times(|a| *a == Action::Press(LEFT)).len(), 5);
+    let clicks = world.times(|a| matches!(a, Action::Click(_)));
+    assert_eq!(clicks[0], FIRST_CLICK);
+    assert_eq!(clicks[1], FIRST_CLICK + 60);
+    let slots = world.clicked();
+    assert_eq!(slots[..5], [2, 3, 4, 2, 3]);
+    // 2000 ms at one click per 60 ms, then the ending clicks.
+    assert_eq!(slots.len(), 34 + 8);
+    assert_eq!(slots[34..], [1; 8]);
+    let ending: Vec<u64> = clicks[34..].windows(2).map(|w| w[1] - w[0]).collect();
+    assert_eq!(clicks[34], FIRST_CLICK + 2000 + 200);
+    assert_eq!(ending, [50, 50, 10, 10, 10, 10, 10]);
+
+    // Inventory key opens at the start and closes at the end.
+    let inventory = world.times(|a| *a == Action::Release(F1));
+    assert_eq!(inventory.len(), 2);
+    let closed = inventory[1];
+    assert_eq!(world.set_times(BLOCK_3074_UL, true), [0]);
+    assert_eq!(world.set_times(BLOCK_3074_UL, false), [closed + 500]);
+    assert_eq!(world.set_times(BLOCK_3074_DL, false), [closed + 700]);
+    let buffering = Module::Buffering(Port::P3074);
+    assert_eq!(world.set_times(buffering, false), [0]);
+    assert_eq!(world.set_times(buffering, true), [closed + 700]);
+}
+
+#[test]
+fn counts_swaps_at_the_watch_point() {
+    let (m, world) = run(counted(5), Screen::PerSwap, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    let progress = m.progress(world.now);
+    assert_eq!((progress.confirmed, progress.target), (5, Some(5)));
+    assert_eq!(world.clicked(), [2, 3, 4, 2, 3, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert!(world
+        .log
+        .iter()
+        .any(|(_, a)| matches!(a, Action::Status(t) if t.starts_with("Swaps 3 / 5"))));
+    world.assert_clean(&m);
+}
+
+#[test]
+fn swap_counter_can_be_hidden() {
+    let settings = SwapProfile {
+        swap_counter: false,
+        ..counted(5)
+    };
+    let (_, world) = run(settings, Screen::PerSwap, 20_000);
+    assert!(!world
+        .log
+        .iter()
+        .any(|(_, a)| matches!(a, Action::Status(t) if t.starts_with("Swaps"))));
+}
+
+#[test]
+fn reserved_ending_is_the_last_counted_swap() {
+    let mut settings = counted(4);
+    settings.reserve_ending = true;
+    settings.order = SwapOrder::Custom(vec![2, 3, 1]);
+    let (m, world) = run(settings, Screen::PerSwap, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    // Slot 1 is skipped as the last regular swap, so ending on it is a new swap.
+    assert_eq!(world.clicked(), [2, 3, 2, 1]);
+    world.assert_clean(&m);
+
+    let mut single = counted(1);
+    single.reserve_ending = true;
+    let (m, world) = run(single, Screen::PerSwap, 20_000);
+    assert_eq!(world.clicked(), [1]);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn counting_gives_up_after_the_safety_time() {
+    for screen in [Screen::Silent, Screen::Fixed(WHITE)] {
+        for reserve_ending in [false, true] {
+            let mut settings = counted(4);
+            settings.reserve_ending = reserve_ending;
+            let (m, world) = run(settings, screen, 20_000);
+            assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
+            let clicks = world.times(|a| matches!(a, Action::Click(_)));
+            // 4 x 500 ms, then the ending clicks.
+            assert!(*clicks.last().unwrap() < FIRST_CLICK + 2000 + 400);
+            assert_eq!(world.clicked().last(), Some(&1));
+            world.assert_clean(&m);
+        }
+    }
+}
+
+#[test]
+fn until_sent_counts_outgoing_7500_packets() {
+    let settings = SwapProfile {
+        end_on: EndOn::Sent {
+            count: 3,
+            at_most: ms(2000),
+        },
+        ..profile()
+    };
+    let (mut m, mut world) = run(settings.clone(), Screen::Silent, FIRST_CLICK + 100);
+    for _ in 0..3 {
+        world.packet(&mut m, Port::P7500, Direction::Down, 400);
+        assert_ne!(m.progress(world.now).sent, 3);
+        world.item_swap(&mut m);
+    }
+    world.run_to(&mut m, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(world.clicked(), [2, 3, 1, 1, 1, 1, 1, 1, 1, 1]);
+    world.assert_clean(&m);
+
+    let (m, world) = run(settings, Screen::Silent, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
+    world.assert_clean(&m);
+}
+
+#[test]
+fn advanced_delay_waits_for_the_swap_to_register() {
+    let settings = SwapProfile {
+        advanced_delay: true,
+        ..counted(3)
+    };
+    let gaps = |screen| {
+        let (_, world) = run(settings.clone(), screen, 20_000);
+        let clicks = world.times(|a| matches!(a, Action::Click(_)));
+        clicks[2] - clicks[1]
+    };
+    assert_eq!(gaps(Screen::PerSwap), 60);
+    assert_eq!(gaps(Screen::Fixed(WHITE)), 110);
+}
+
+#[test]
+fn a_fade_counts_once_per_click() {
+    let (mut m, mut world) = run(counted(5), Screen::Silent, FIRST_CLICK + 70);
+    let ids: Vec<u64> = world
+        .log
+        .iter()
+        .filter_map(|(_, a)| match a {
+            Action::RequestSample { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let clicks = m.progress(world.now).clicks;
+    assert!(ids.len() > 4);
+    for (id, level) in ids.iter().zip([0, 50, 100, 150, 200]) {
+        let color = Rgb {
+            r: level,
+            g: level,
+            b: level,
+        };
+        world.send(&mut m, Event::PixelSample { id: *id, color });
+        // An old answer is ignored.
+        world.send(
+            &mut m,
+            Event::PixelSample {
+                id: *id,
+                color: BLACK,
+            },
+        );
+    }
+    assert_eq!(m.progress(world.now).confirmed, clicks);
+}
+
+/// Runs with a screen that shows the slots.
+fn confirmed(settings: SwapProfile, flash_after: Option<u32>, until: u64) -> (SwapMacro, World) {
+    let mut world = World::new();
+    world.screen = Screen::PerSwap;
+    world.flash_after = flash_after;
+    let mut m = SwapMacro::new(settings);
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.run_to(&mut m, until);
+    (m, world)
+}
+
+fn both_confirms() -> SwapProfile {
+    SwapProfile {
+        hover_confirm: true,
+        equip_confirm: true,
+        close_inventory: true,
+        ..counted(4)
+    }
+}
+
+#[test]
+fn hover_confirm_clicks_once_the_border_is_white() {
+    let settings = SwapProfile {
+        equip_confirm: false,
+        ..both_confirms()
+    };
+    let (m, world) = confirmed(settings.clone(), Some(1), 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(world.clicked(), [2, 3, 4, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
+    let moves = world.times(|a| matches!(a, Action::MoveMouse(_)));
+    let clicks = world.times(|a| matches!(a, Action::Click(_)));
+    assert_eq!(moves[0], FIRST_CLICK);
+    // The first reading afterwards, 1 ms later.
+    assert_eq!(clicks[0], FIRST_CLICK + 1);
+    world.assert_clean(&m);
+
+    // No answer: it moves and clicks after 60 ms anyway.
+    let (m, world) = confirmed(settings, None, 20_000);
+    let clicks = world.times(|a| matches!(a, Action::Click(_)));
+    assert_eq!(clicks[0], FIRST_CLICK + 60);
+    assert_eq!(world.clicked()[..2], [2, 3]);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn equip_confirm_clicks_again_until_the_flash() {
+    let settings = SwapProfile {
+        hover_confirm: false,
+        end_on: EndOn::Time { duration: ms(1000) },
+        ending_loadout: None,
+        ..both_confirms()
+    };
+    let gaps = |flash_after| {
+        let (m, world) = confirmed(settings.clone(), flash_after, 20_000);
+        world.assert_clean(&m);
+        let moves = world.times(|a| matches!(a, Action::MoveMouse(_)));
+        let clicks = world.times(|a| matches!(a, Action::Click(_)));
+        let first = clicks.iter().filter(|time| **time < moves[1]).count();
+        (first, moves[1] - moves[0])
+    };
+    // The third click, after 120 ms, is the one that flashes.
+    assert_eq!(gaps(Some(3)), (2, 120));
+    // It gives up after 300 ms, with the slot flashing never or already.
+    assert_eq!(gaps(Some(99)).1, 300);
+    assert_eq!(gaps(None).1, 300);
+}
+
+#[test]
+fn clicks_can_be_held() {
+    let settings = SwapProfile {
+        click_hold: ms(20),
+        ..counted(3)
+    };
+    let (m, world) = run(settings, Screen::PerSwap, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    let down = world.times(|a| *a == Action::Press(LMB));
+    let up = world.times(|a| *a == Action::Release(LMB));
+    assert_eq!(down.len(), 3 + 8);
+    assert!(down.iter().zip(&up).all(|(down, up)| up - down == 20));
+    assert!(world.times(|a| matches!(a, Action::Click(_))).is_empty());
+    world.assert_clean(&m);
+}
+
+#[test]
+fn stopping_anywhere_with_confirms_cleans_up() {
+    for flash_after in [None, Some(3)] {
+        for click_hold in [ms(0), ms(20)] {
+            let settings = SwapProfile {
+                click_hold,
+                ..both_confirms()
+            };
+            stop_everywhere(1500, 3, |until| {
+                confirmed(settings.clone(), flash_after, until)
+            });
+        }
+    }
+}
+
+/// Runs QuickSwap on a screen where the inventory opens after some time.
+fn quick(opens: Option<u64>, until: u64) -> (SwapMacro, World) {
+    let mut world = World::new();
+    world.inventory_opens = opens;
+    let mut m = SwapMacro::new(SwapProfile::quick_swap(7, point(7), ms(500)));
+    world.send(&mut m, Event::Focus(true));
+    world.start(&mut m);
+    world.run_to(&mut m, until);
+    (m, world)
+}
+
+#[test]
+fn quick_swap_equips_one_loadout_and_closes() {
+    // It looks every 6 ms, for up to 2 s. The 500 ms come on top either way.
+    for (opens, seen) in [
+        (Some(0), 0),
+        (Some(301), 306),
+        (Some(9999), 2000),
+        (None, 2000),
+    ] {
+        let (m, world) = quick(opens, 20_000);
+        assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+        assert_eq!(world.clicked(), [7; 5]);
+        assert_eq!(world.times(|a| *a == Action::Press(LEFT)), [seen + 500; 5]);
+        let clicks = world.times(|a| matches!(a, Action::Click(_)));
+        let first = seen + 700;
+        assert_eq!(clicks, [0, 30, 60, 90, 120].map(|time| first + time));
+        assert_eq!(
+            world.times(|a| *a == Action::Press(F1)),
+            [0, first + 120 + 150]
+        );
+        assert!(world.modules.is_empty());
+        world.assert_clean(&m);
+        stop_everywhere(first + 300, 11, |until| quick(opens, until));
+    }
+
+    let bad = SwapProfile::quick_swap(21, point(7), ms(500));
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn quick_swap_ignores_answers_it_did_not_ask_for() {
+    let (mut m, mut world) = quick(None, 100);
+    let requests = world.times(|a| matches!(a, Action::RequestSample { .. }));
+    // One at a time: it waits for the answer.
+    assert_eq!(requests, [0]);
+    for id in [0, 99] {
+        world.send(&mut m, Event::BorderSample { id, white: 10 });
+    }
+    world.run_to(&mut m, 1900);
+    assert!(world.times(|a| *a == Action::Press(LEFT)).is_empty());
+    world.cancel(&mut m);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn inventory_points_and_colours_match_the_original() {
+    let points = SampleArea::inventory_points(1920, 1080);
+    assert_eq!(points[0], Point { x: 192, y: 1042 });
+    assert_eq!(points[9], Point { x: 806, y: 1060 });
+    assert!(SampleArea::inventory_points(i32::MAX, i32::MIN)[9].x > 0);
+    let grey = |r, g, b| Rgb { r, g, b }.is_inventory_grey();
+    assert!(grey(34, 34, 34) && grey(92, 68, 80));
+    assert!(!grey(33, 33, 33) && !grey(93, 93, 93) && !grey(92, 67, 80));
+}
+
+#[test]
+fn default_slots_match_the_original() {
+    let slot = |width, height, number: usize| {
+        let points = default_slot_points(width, height).unwrap();
+        (points[number - 1].x, points[number - 1].y)
+    };
+    assert_eq!(slot(1920, 1080, 1), (140, 340));
+    assert_eq!(slot(1920, 1080, 12), (240, 830));
+    assert_eq!(slot(2560, 1440, 4), (320, 570));
+    assert_eq!(slot(2560, 1080, 1), (460, 340));
+    // 21:9 at 1440p: a centred 2560 pixels wide area, scaled by 4/3.
+    assert_eq!(slot(3440, 1440, 1), (440 + 187, 453));
+    // 16:10 scales with the width.
+    assert_eq!(slot(2560, 1600, 1), (187, 600));
+    assert_eq!(default_slot_points(0, 1080), None);
+    assert!(default_slot_points(i32::MAX, i32::MAX).is_some());
+}
+
+#[test]
+fn slot_points_scale_with_the_screen() {
+    let center = Point { x: 500, y: 600 };
+    let border = SampleArea::SlotBorder(center);
+    let reach = |height| {
+        let points = border.points(height);
+        points.iter().map(|p| p.x - center.x).max().unwrap()
+    };
+    assert_eq!((reach(1080), reach(2160)), (48, 96));
+    assert!(border.points(1080).iter().all(|p| {
+        let half = (p.x - center.x).abs().max((p.y - center.y).abs());
+        (28..=48).contains(&half)
+    }));
+    let inside = SampleArea::SlotCenter(center).points(1080);
+    assert_eq!(inside.len(), 49);
+    assert!(inside.contains(&center));
+    for height in [i32::MIN, 0, i32::MAX] {
+        assert!(border.points(height).len() < 10_000_000);
+    }
+}
+
+#[test]
+fn stopping_anywhere_cleans_up() {
+    let mut settings = counted(6);
+    settings.close_inventory = true;
+    settings.reserve_ending = true;
+    settings.ports = SwapPorts {
+        up_27k: true,
+        down_3074: true,
+        down_27k: true,
+        auto_disable_buffering: true,
+        down_extra_delay: ms(200),
+        ..SwapPorts::default()
+    };
+    stop_everywhere(2200, 7, |until| {
+        run(settings.clone(), Screen::PerSwap, until)
+    });
+}
+
+#[test]
+fn leaves_ports_it_did_not_change_alone() {
+    let mut world = World::new();
+    let mut m = SwapMacro::new(profile());
+    world.user_sets(&mut m, BLOCK_3074_UL, true);
+    world.start(&mut m);
+    world.run_to(&mut m, 20_000);
+    assert!(world.set_times(BLOCK_3074_UL, false).is_empty());
+    world.assert_clean(&m);
+
+    // The user takes the port over in the middle of a run.
+    let (mut m, mut world) = run(profile(), Screen::Silent, 1000);
+    assert_eq!(m.status().state, RunState::Running);
+    world.user_sets(&mut m, BLOCK_3074_UL, false);
+    world.user_sets(&mut m, BLOCK_3074_UL, true);
+    world.cancel(&mut m);
+    world.assert_clean(&m);
+    assert!(world.is_on(BLOCK_3074_UL));
+}
+
+#[test]
+fn refuses_bad_settings_and_background_starts() {
+    let mut nothing = profile();
+    nothing.slots = [LoadoutSlot::default(); SLOT_COUNT];
+    let mut no_point = profile();
+    no_point.slots[2].point = None;
+    let mut out_of_range = profile();
+    out_of_range.order = SwapOrder::Custom(vec![2, 21]);
+    let mut zero = profile();
+    zero.order = SwapOrder::Custom(vec![0]);
+    let mut no_watch = counted(3);
+    no_watch.watch_point = None;
+    let mut only_ending = counted(3);
+    only_ending.reserve_ending = true;
+    only_ending.order = SwapOrder::Custom(vec![1]);
+    for bad in [nothing, no_point, out_of_range, zero, no_watch, only_ending] {
+        let (m, world) = run(bad, Screen::Silent, 100);
+        assert_eq!(m.status().state, RunState::Ended(EndReason::NotConfigured));
+        assert!(matches!(world.log[..], [(0, Action::Status(_))]));
+        world.assert_clean(&m);
+    }
+
+    let mut world = World::new();
+    let mut m = SwapMacro::new(profile());
+    world.send(&mut m, Event::Focus(false));
+    world.start(&mut m);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::FocusLost));
+    world.assert_clean(&m);
+}
+
+#[test]
+fn zero_and_huge_durations_are_safe() {
+    let mut settings = profile();
+    settings.click_delay = ms(0);
+    settings.end_on = EndOn::Time { duration: ms(50) };
+    let (m, world) = run(settings.clone(), Screen::Silent, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    world.assert_clean(&m);
+
+    settings.menu.inventory_settle = std::time::Duration::MAX;
+    let (mut m, mut world) = run(settings, Screen::Silent, 100);
+    assert!(m.next_deadline().unwrap() <= world.now + MAX_WAIT);
+    world.cancel(&mut m);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn can_run_again() {
+    let (mut m, mut world) = run(counted(5), Screen::PerSwap, 20_000);
+    assert!(m.set_profile(counted(2)));
+    world.start(&mut m);
+    assert!(!m.set_profile(counted(3)));
+    assert_eq!(m.progress(world.now).clicks, 0);
+    world.run_to(&mut m, 40_000);
+    assert_eq!(m.progress(world.now).confirmed, 2);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    world.assert_clean(&m);
+}

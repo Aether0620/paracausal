@@ -1,0 +1,623 @@
+//! The tracker with hand-made answers. Nothing here uses the network.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use limiter_bungie::{
+    parse_key, parse_name, Command, Method, Now, Request, Response, Tracker, Transport,
+    Unreachable, Worker,
+};
+use limiter_model::{BungieActivity, BungieState, BungieStatus, HistoryState, RunReport, Secret};
+use serde_json::{json, Value};
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+type Answer = Result<Response, Unreachable>;
+
+#[derive(Default)]
+struct Bungie {
+    /// Newest rule first: part of a path and what to answer.
+    rules: Vec<(&'static str, Answer)>,
+    asked: Vec<Request>,
+    keys: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<Bungie>>);
+
+impl Transport for Fake {
+    fn send(&mut self, request: &Request, key: &Secret) -> Answer {
+        let mut bungie = self.0.lock().unwrap();
+        bungie.asked.push(request.clone());
+        bungie.keys.push(key.expose().to_owned());
+        let rule = bungie.rules.iter().find(|(p, _)| request.path.contains(p));
+        rule.map_or_else(|| error(500, 1618, 0), |(_, answer)| answer.clone())
+    }
+}
+
+fn ok(response: Value) -> Answer {
+    let body = json!({ "Response": response, "ErrorCode": 1, "ThrottleSeconds": 0 });
+    Ok(Response {
+        status: 200,
+        body: body.to_string().into_bytes(),
+    })
+}
+
+fn error(status: u16, code: i64, throttle: u64) -> Answer {
+    let body = json!({ "ErrorCode": code, "ThrottleSeconds": throttle, "Message": "no" });
+    Ok(Response {
+        status,
+        body: body.to_string().into_bytes(),
+    })
+}
+
+fn stat(value: f64) -> Value {
+    json!({ "basic": { "value": value, "displayValue": value.to_string() } })
+}
+
+fn past(id: i64, activity: u32, period: &str, completed: f64) -> Value {
+    json!({
+        "period": period,
+        "activityDetails": { "instanceId": id.to_string(), "referenceId": activity },
+        "values": {
+            "completed": stat(completed), "completionReason": stat(0.0),
+            "activityDurationSeconds": stat(600.0), "kills": stat(3.0), "deaths": stat(1.0),
+        },
+    })
+}
+
+fn live(hash: u32, started: &str) -> Answer {
+    ok(json!({
+        "responseMintedTimestamp": "2026-12-31T08:00:00Z",
+        "secondaryComponentsMintedTimestamp": "2026-12-31T07:59:50.123Z",
+        "characterActivities": { "privacy": 1, "data": {
+            "11": { "dateActivityStarted": "2026-12-30T00:00:00Z", "currentActivityHash": 9 },
+            "12": { "dateActivityStarted": started, "currentActivityHash": hash },
+        }},
+        "profileTransitoryData": { "data": { "partyMembers": [
+            { "membershipId": "77", "displayName": "Me" },
+            { "membershipId": "78", "displayName": "Friend" },
+        ]}},
+    }))
+}
+
+fn name(name: &str) -> Answer {
+    ok(json!({ "originalDisplayProperties": { "name": name } }))
+}
+
+struct Test {
+    tracker: Tracker,
+    bungie: Fake,
+    now: Instant,
+}
+
+impl Test {
+    /// Bungie works, the user is in activity 500, and Destiny runs.
+    fn new() -> Self {
+        let bungie = Fake::default();
+        bungie.0.lock().unwrap().rules = vec![
+            (
+                "/SearchDestinyPlayerByBungieName/",
+                ok(json!([{ "membershipType": 3, "membershipId": "77" }])),
+            ),
+            (
+                "components=100",
+                ok(json!({ "profile": { "data": {
+                    "characterIds": ["11", "12"], "dateLastPlayed": "2026-12-31T07:00:00Z",
+                }}})),
+            ),
+            ("components=204", live(500, "2026-12-31T07:30:38Z")),
+            ("DestinyActivityDefinition/500/", name("Last Wish")),
+            ("DestinyActivityDefinition/600/", name("Control")),
+            ("DestinyActivityDefinition/1/", name("")),
+            (
+                "Character/11/",
+                ok(json!({ "activities": [past(1, 500, "2026-12-30T10:00:00Z", 1.0)] })),
+            ),
+            (
+                "Character/12/",
+                ok(json!({ "activities": [
+                    past(3, 600, "2026-12-31T06:00:00Z", 0.0),
+                    past(2, 500, "2026-12-30T12:00:00Z", 1.0),
+                ]})),
+            ),
+            (
+                "PostGameCarnageReport/",
+                ok(json!({ "entries": [
+                    { "player": { "destinyUserInfo": {
+                        "membershipId": "78", "bungieGlobalDisplayName": "Friend" },
+                        "characterClass": "Titan" },
+                      "values": { "kills": stat(20.0), "deaths": stat(2.0) } },
+                    { "player": { "destinyUserInfo": {
+                        "membershipId": "77", "displayName": "Me" } },
+                      "values": { "kills": stat(5.0), "deaths": stat(1.0),
+                        "activityDurationSeconds": stat(1234.0) } },
+                    { "player": { "destinyUserInfo": { "membershipId": "77" } },
+                      "values": { "kills": stat(2.0), "deaths": stat(4.0) } },
+                ]})),
+            ),
+        ];
+        let mut test = Self {
+            tracker: Tracker::new(Box::new(bungie.clone())),
+            bungie,
+            now: Instant::now(),
+        };
+        test.tracker.command(Command::Playing(true));
+        test.account(Some(KEY), "Me#0042");
+        test
+    }
+
+    fn account(&mut self, key: Option<&str>, name: &str) {
+        self.tracker.command(Command::Account {
+            key: key.map(Secret::new),
+            name: name.into(),
+        });
+    }
+
+    fn rule(&self, path: &'static str, answer: Answer) {
+        self.bungie
+            .0
+            .lock()
+            .unwrap()
+            .rules
+            .insert(0, (path, answer));
+    }
+
+    /// Takes the last rule back.
+    fn unrule(&self) {
+        drop(self.bungie.0.lock().unwrap().rules.remove(0));
+    }
+
+    fn step(&mut self) -> Option<Instant> {
+        self.tracker.step(Now {
+            instant: self.now,
+            time: SystemTime::now(),
+        })
+    }
+
+    /// Does everything that is due within this time.
+    fn wait(&mut self, time: Duration) {
+        let end = self.now + time;
+        while let Some(due) = self.step().filter(|due| *due <= end) {
+            self.now = self.now.max(due);
+        }
+        self.now = end;
+    }
+
+    /// The paths asked for since the last call.
+    fn asked(&self) -> Vec<String> {
+        let asked = std::mem::take(&mut self.bungie.0.lock().unwrap().asked);
+        asked.into_iter().map(|request| request.path).collect()
+    }
+
+    fn state(&self) -> &BungieState {
+        self.tracker.state()
+    }
+}
+
+fn at(text: &str) -> SystemTime {
+    // Seconds since 1970 for the times used here.
+    let seconds = match text {
+        "2026-12-31T07:30:38Z" => 1_798_702_238,
+        "2026-12-31T07:59:50Z" => 1_798_703_990,
+        _ => panic!("add {text}"),
+    };
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+#[test]
+fn without_a_key_or_name_nothing_is_asked() {
+    for (key, name, status) in [
+        (None, "Me#0042", BungieStatus::NoKey),
+        (Some(KEY), "", BungieStatus::NoName),
+        (Some(KEY), "Me", BungieStatus::BadName),
+    ] {
+        let mut test = Test::new();
+        test.account(key, name);
+        test.wait(Duration::from_secs(3600));
+        test.tracker.command(Command::Refresh);
+        test.tracker.command(Command::Playing(false));
+        test.tracker.command(Command::Playing(true));
+        test.wait(Duration::from_secs(3600));
+        assert_eq!(test.asked(), Vec::<String>::new());
+        assert_eq!(test.state().status, status);
+    }
+}
+
+#[test]
+fn everything_is_looked_up_once() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    {
+        let bungie = test.bungie.0.lock().unwrap();
+        assert_eq!(bungie.asked[0].method, Method::Post);
+        let body: Value = serde_json::from_str(bungie.asked[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body, json!({ "displayName": "Me", "displayNameCode": 42 }));
+        assert!(bungie.asked[1..].iter().all(|r| r.method == Method::Get));
+        assert!(bungie.keys.iter().all(|key| key == KEY));
+    }
+    let base = "/Platform/Destiny2";
+    assert_eq!(
+        test.asked(),
+        [
+            format!("{base}/SearchDestinyPlayerByBungieName/All/"),
+            format!("{base}/3/Profile/77/?components=100"),
+            format!("{base}/3/Profile/77/?components=204,1000"),
+            format!("{base}/Manifest/DestinyActivityDefinition/500/"),
+            format!("{base}/3/Account/77/Character/11/Stats/Activities/?count=5&page=0"),
+            format!("{base}/3/Account/77/Character/12/Stats/Activities/?count=5&page=0"),
+            format!("{base}/Manifest/DestinyActivityDefinition/600/"),
+            format!("{base}/Stats/PostGameCarnageReport/3/"),
+            format!("{base}/Stats/PostGameCarnageReport/2/"),
+            format!("{base}/Stats/PostGameCarnageReport/1/"),
+        ]
+    );
+    let state = test.state();
+    assert_eq!(state.status, BungieStatus::Ready);
+    assert_eq!(
+        state.activity,
+        BungieActivity::In {
+            name: Some("Last Wish".into()),
+            started: Some(at("2026-12-31T07:30:38Z")),
+        }
+    );
+    assert_eq!(state.fireteam, Some(vec!["Me".into(), "Friend".into()]));
+    assert_eq!(state.updated, Some(at("2026-12-31T07:59:50Z")));
+    let shown: Vec<_> = state
+        .runs
+        .iter()
+        .map(|r| (r.id, r.name.as_deref()))
+        .collect();
+    let expected = [(3, "Control"), (2, "Last Wish"), (1, "Last Wish")];
+    assert_eq!(shown, expected.map(|(id, name)| (id, Some(name))));
+    assert_eq!(state.runs[0].result.as_deref(), Some("Not completed"));
+    assert_eq!(state.runs[1].result.as_deref(), Some("Completed"));
+    // From the report, with both parts of the user's run.
+    assert_eq!(state.runs[0].duration, Some(Duration::from_secs(1234)));
+    assert_eq!(
+        (state.runs[0].kills, state.runs[0].deaths),
+        (Some(7), Some(5))
+    );
+    let RunReport::Players(players) = &state.runs[0].report else {
+        panic!("no players");
+    };
+    let players: Vec<_> = players.iter().map(|p| (p.name.as_str(), p.kills)).collect();
+    assert_eq!(players, [("Me", 7), ("Friend", 20)]);
+
+    // From now on only the live data, every 5 seconds.
+    test.wait(Duration::from_secs(60));
+    let asked = test.asked();
+    assert_eq!(asked.len(), 12, "{asked:?}");
+    assert!(asked
+        .iter()
+        .all(|path| path.contains("components=204,1000")));
+}
+
+#[test]
+fn the_history_follows_the_end_of_an_activity() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.asked();
+    // Back to orbit, which has a hash but no name.
+    test.rule("components=204", live(1, "2026-12-31T08:10:00Z"));
+    test.wait(Duration::from_secs(6));
+    assert_eq!(test.state().activity, BungieActivity::None);
+    let histories = |asked: &[String]| asked.iter().filter(|p| p.contains("/Stats/Act")).count();
+    assert_eq!(histories(&test.asked()), 2, "one for each character");
+    // The run was not in it yet, so it looks once more, and then no more.
+    let late = json!({ "activities": [past(4, 500, "2026-12-31T07:30:38Z", 1.0)] });
+    test.rule("Character/12/", ok(late));
+    test.wait(Duration::from_secs(40));
+    let asked = test.asked();
+    assert_eq!(histories(&asked), 2);
+    // Only the new report is asked for, and no name again.
+    let reports = asked.iter().filter(|p| p.contains("CarnageReport"));
+    assert_eq!(reports.count(), 1);
+    assert!(!asked.iter().any(|p| p.contains("Definition")), "{asked:?}");
+    assert_eq!(test.state().runs[0].id, 4);
+    test.wait(Duration::from_secs(300));
+    assert_eq!(histories(&test.asked()), 0);
+}
+
+#[test]
+fn nothing_is_polled_while_destiny_is_closed() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.asked();
+    test.tracker.command(Command::Playing(false));
+    test.wait(Duration::from_secs(3600));
+    let asked = test.asked();
+    assert!(!asked.iter().any(|p| p.contains("components")), "{asked:?}");
+    assert_eq!(asked.len(), 4, "the history, and once more: {asked:?}");
+    assert_eq!(test.state().activity, BungieActivity::Unknown);
+    assert_eq!(test.state().fireteam, None);
+
+    // Never started, only the button works, and not many times in a row.
+    let mut test = Test::new();
+    test.tracker.command(Command::Playing(false));
+    test.wait(Duration::from_secs(3600));
+    assert!(test.asked().is_empty());
+    assert_eq!(test.state().status, BungieStatus::Waiting);
+    test.tracker.command(Command::Refresh);
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.asked().len(), 9);
+    assert_eq!(test.state().status, BungieStatus::Ready);
+    test.tracker.command(Command::Refresh);
+    test.wait(Duration::from_secs(1));
+    assert!(test.asked().is_empty());
+}
+
+#[test]
+fn a_wrong_key_or_name_stops_until_something_changes() {
+    let cases = [
+        (error(401, 2101, 0), BungieStatus::WrongKey),
+        (error(500, 2102, 0), BungieStatus::WrongKey),
+        (ok(json!([])), BungieStatus::NameNotFound),
+        (error(404, 1601, 0), BungieStatus::NameNotFound),
+    ];
+    for (answer, status) in cases {
+        let mut test = Test::new();
+        test.rule("/Search", answer);
+        test.wait(Duration::from_secs(3600));
+        assert_eq!(test.state().status, status);
+        assert_eq!(test.asked().len(), 1);
+        test.unrule();
+        test.account(Some(&KEY.replace('0', "f")), "Me#0042");
+        test.wait(Duration::from_secs(1));
+        assert_eq!(test.state().status, BungieStatus::Ready);
+    }
+}
+
+#[test]
+fn errors_are_shown_and_waited_out_longer_each_time() {
+    let page = |status, body: &str| {
+        Ok(Response {
+            status,
+            body: body.into(),
+        })
+    };
+    let cases = [
+        (Err(Unreachable), BungieStatus::Offline),
+        (error(503, 5, 0), BungieStatus::Maintenance),
+        (page(503, "<html>"), BungieStatus::Maintenance),
+        (page(302, ""), BungieStatus::Failed),
+        (error(500, 1626, 0), BungieStatus::Failed),
+        (error(200, 36, 0), BungieStatus::RateLimited),
+        (page(429, ""), BungieStatus::RateLimited),
+        (ok(Value::Null), BungieStatus::Ready),
+    ];
+    for (answer, status) in cases {
+        let mut test = Test::new();
+        test.wait(Duration::from_secs(1));
+        test.asked();
+        test.rule("components=204", answer);
+        test.wait(Duration::from_secs(600));
+        assert_eq!(test.state().status, status);
+        let asked = test.asked().len();
+        assert!((1..=11).contains(&asked), "{status:?}: {asked}");
+        // What was known before stays.
+        assert_eq!(test.state().runs.len(), 3);
+        // It recovers by itself.
+        test.unrule();
+        test.wait(Duration::from_secs(301));
+        assert_eq!(test.state().status, BungieStatus::Ready);
+        assert!(test.state().fireteam.is_some());
+    }
+}
+
+#[test]
+fn a_requested_wait_is_kept_even_on_refresh() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.rule("components=204", error(200, 36, 900));
+    test.wait(Duration::from_secs(10));
+    test.asked();
+    for _ in 0..8 {
+        test.wait(Duration::from_secs(100));
+        test.tracker.command(Command::Refresh);
+    }
+    assert!(test.asked().is_empty());
+    test.wait(Duration::from_secs(200));
+    assert!(!test.asked().is_empty());
+
+    // Also if the answer itself was fine.
+    let mut test = Test::new();
+    let slow = json!({ "Response": [{ "membershipType": 3, "membershipId": "77" }],
+        "ErrorCode": 1, "ThrottleSeconds": 50 });
+    let body = slow.to_string().into_bytes();
+    test.rule("/Search", Ok(Response { status: 200, body }));
+    test.wait(Duration::from_secs(49));
+    assert_eq!(test.asked().len(), 1);
+    test.wait(Duration::from_secs(2));
+    assert_eq!(test.state().status, BungieStatus::Ready);
+}
+
+#[test]
+fn missing_and_private_data_leaves_the_rest_alone() {
+    // No transitory data: the activity stays.
+    let mut test = Test::new();
+    let started = "2026-12-31T07:30:38Z";
+    let only_activity = json!({ "characterActivities": { "data": {
+        "12": { "dateActivityStarted": started, "currentActivityHash": 500 } } } });
+    test.rule("components=204", ok(only_activity));
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.state().fireteam, None);
+    let BungieActivity::In { name, .. } = &test.state().activity else {
+        panic!("{:?}", test.state().activity);
+    };
+    assert_eq!(name.as_deref(), Some("Last Wish"));
+
+    // Hidden activities, histories and reports, and an unknown name.
+    let mut test = Test::new();
+    let hidden = json!({ "characterActivities": { "privacy": 2 },
+        "profileTransitoryData": { "privacy": 2, "data": { "partyMembers": [] } } });
+    test.rule("components=204", ok(hidden));
+    test.rule("Character/11/", error(500, 1665, 0));
+    test.rule("CarnageReport", error(404, 1653, 0));
+    test.rule("Definition/600/", ok(Value::Null));
+    test.wait(Duration::from_secs(1));
+    let state = test.state();
+    assert_eq!(state.status, BungieStatus::Ready);
+    assert_eq!(state.activity, BungieActivity::Unavailable);
+    assert_eq!(state.fireteam, None);
+    assert_eq!(state.history, HistoryState::Ready);
+    assert_eq!(state.runs.len(), 2);
+    assert_eq!(state.runs[0].name.as_deref(), Some("Unknown activity"));
+    assert_eq!(state.runs[0].report, RunReport::Unavailable);
+    assert_eq!(state.runs[0].kills, Some(3));
+
+    let mut test = Test::new();
+    test.rule("/Stats/Activities/", error(500, 1665, 0));
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.state().history, HistoryState::Unavailable);
+    assert!(test.state().runs.is_empty());
+
+    // The whole profile.
+    for answer in [
+        error(500, 1665, 0),
+        ok(json!({ "profile": { "privacy": 2 } })),
+    ] {
+        let mut test = Test::new();
+        test.rule("components=100", answer);
+        test.wait(Duration::from_secs(1));
+        assert_eq!(test.state().status, BungieStatus::Private);
+    }
+
+    // Entries without anything useful in them.
+    let mut test = Test::new();
+    let odd = json!({ "activities": [{}, 5, null, { "activityDetails": {} },
+        { "activityDetails": { "instanceId": "9", "referenceId": 500 } }] });
+    test.rule("Character/12/", ok(odd));
+    test.rule("CarnageReport", ok(json!({ "entries": [{}, null] })));
+    test.wait(Duration::from_secs(1));
+    let run = test.state().runs.iter().find(|run| run.id == 9).unwrap();
+    assert_eq!((run.duration, &run.result), (None, &None));
+}
+
+#[test]
+fn of_several_accounts_the_one_played_last_is_used() {
+    let mut test = Test::new();
+    let found = json!([
+        { "membershipType": 1, "membershipId": "71", "crossSaveOverride": 0 },
+        { "membershipType": 2, "membershipId": "72", "crossSaveOverride": 3 },
+        { "membershipType": 3, "membershipId": "77", "crossSaveOverride": 3 },
+    ]);
+    test.rule("/Search", ok(found));
+    let old = json!({ "profile": { "data": {
+        "characterIds": ["5"], "dateLastPlayed": "2019-01-01T00:00:00Z" } } });
+    test.rule("/1/Profile/71/", ok(old));
+    test.wait(Duration::from_secs(1));
+    let asked = test.asked();
+    assert!(
+        !asked.iter().any(|p| p.contains("/72/")),
+        "replaced by cross save"
+    );
+    assert!(asked.iter().any(|p| p.contains("/1/Profile/71/")));
+    assert!(asked.iter().any(|p| p.contains("/3/Account/77/")));
+    assert!(!asked.iter().any(|p| p.contains("/Account/71/")));
+}
+
+#[test]
+fn a_match_between_players_shows_victory_or_defeat() {
+    let mut test = Test::new();
+    let mut run = past(8, 600, "2026-12-31T07:00:00Z", 1.0);
+    run["values"]["standing"] = json!({ "basic": { "value": 1.0, "displayValue": "Defeat" } });
+    test.rule("Character/12/", ok(json!({ "activities": [run] })));
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.state().runs[0].result.as_deref(), Some("Defeat"));
+}
+
+#[test]
+fn a_new_key_or_name_forgets_the_old_player() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.state().runs.len(), 3);
+    test.account(None, "Me#0042");
+    test.step();
+    assert_eq!(*test.state(), BungieState::default());
+    test.asked();
+    test.wait(Duration::from_secs(600));
+    assert!(test.asked().is_empty(), "the key was removed");
+}
+
+#[test]
+fn keys_and_names_are_checked() {
+    assert_eq!(parse_key(&format!(" {KEY}\n")), Some(Secret::new(KEY)));
+    for bad in [
+        "",
+        "short",
+        "0123456789abcdef\r\nX: 1",
+        "0123456789 abcdef0123",
+    ] {
+        assert_eq!(parse_key(bad), None);
+    }
+    assert_eq!(parse_name(" A # B#0042 "), Some(("A # B", 42)));
+    for bad in [
+        "",
+        "Name",
+        "#1234",
+        "Name#",
+        "Name#12345",
+        "Name#12a4",
+        "Name#+123",
+    ] {
+        assert_eq!(parse_name(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn the_key_is_in_no_debug_output() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    let command = Command::Account {
+        key: parse_key(KEY),
+        name: "Me#0042".into(),
+    };
+    let asked = &test.bungie.0.lock().unwrap().asked;
+    for output in [
+        format!("{command:?}"),
+        format!("{:?}", test.tracker.state()),
+        format!("{asked:?}"),
+    ] {
+        assert!(!output.contains(KEY), "{output}");
+    }
+}
+
+#[test]
+fn the_worker_publishes_and_stops() {
+    struct Counted {
+        fake: Fake,
+        _alive: Arc<()>,
+    }
+    impl Transport for Counted {
+        fn send(&mut self, request: &Request, key: &Secret) -> Answer {
+            self.fake.send(request, key)
+        }
+    }
+    let fake = Test::new().bungie;
+    let alive = Arc::new(());
+    let (sender, states) = std::sync::mpsc::channel();
+    let transport = Counted {
+        fake,
+        _alive: alive.clone(),
+    };
+    let worker = Worker::start(Box::new(transport), move |state| {
+        let _ = sender.send(state);
+    })
+    .unwrap();
+    worker.send(Command::Playing(true));
+    worker.send(Command::Account {
+        key: parse_key(KEY),
+        name: "Me#0042".into(),
+    });
+    let wait = Duration::from_secs(10);
+    let ready = std::iter::from_fn(|| states.recv_timeout(wait).ok())
+        .find(|state| state.runs.len() == 3 && state.status == BungieStatus::Ready);
+    assert!(ready.is_some());
+    drop(worker);
+    let started = Instant::now();
+    while Arc::strong_count(&alive) > 1 {
+        assert!(started.elapsed() < Duration::from_secs(2), "still running");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

@@ -1,0 +1,428 @@
+//! The matcher on made-up pictures. Nothing here reads the screen.
+
+use super::*;
+
+/// Repeatable random numbers.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, limit: usize) -> usize {
+        usize::try_from(self.next() % limit as u64).unwrap()
+    }
+
+    fn byte(&mut self) -> u8 {
+        u8::try_from(self.next() % 256).unwrap()
+    }
+}
+
+/// Side of the drawings the test icons are made from.
+const DRAWING: usize = 384;
+
+/// A drawing of coloured ellipses and boxes, different for each seed.
+fn drawing(seed: u64) -> Vec<u8> {
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut pixels: Vec<[u8; 3]> = vec![[random.byte() / 2; 3]; DRAWING * DRAWING];
+    for shape in 0..14 {
+        let color = [random.byte(), random.byte(), random.byte()];
+        let (cx, cy) = (random.below(DRAWING), random.below(DRAWING));
+        let (rx, ry) = (20 + random.below(90), 20 + random.below(90));
+        for (index, pixel) in pixels.iter_mut().enumerate() {
+            let dx = (index % DRAWING).abs_diff(cx) as f64 / rx as f64;
+            let dy = (index / DRAWING).abs_diff(cy) as f64 / ry as f64;
+            let inside = if shape % 2 == 0 {
+                dx * dx + dy * dy < 1.0
+            } else {
+                dx.max(dy) < 0.8
+            };
+            if inside {
+                *pixel = color;
+            }
+        }
+    }
+    pixels.concat()
+}
+
+fn icon(seed: u64) -> GunIcon {
+    GunIcon::new(DRAWING, DRAWING, &drawing(seed)).unwrap()
+}
+
+const DUALITY: u64 = 11;
+const LORENTZ: u64 = 22;
+
+fn game(width: i32, height: i32) -> Area {
+    Area {
+        x: -100,
+        y: 50,
+        width,
+        height,
+    }
+}
+
+struct Scene {
+    part: ImageArea,
+    area: Area,
+    game: Area,
+    rgb: Vec<u8>,
+}
+
+impl Scene {
+    /// A dark background with a slow colour change.
+    fn new(part: ImageArea, game: Area) -> Self {
+        let area = part.area(game).unwrap();
+        let mut rgb = Vec::new();
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let value = |v: i32| u8::try_from(v.rem_euclid(256)).unwrap();
+                rgb.extend([
+                    value(30 + x * 20 / area.width),
+                    value(35 + y * 25 / area.height),
+                    value(45),
+                ]);
+            }
+        }
+        Self {
+            part,
+            area,
+            game,
+            rgb,
+        }
+    }
+
+    /// Draws an icon as the game would, at a reference position.
+    fn draw(mut self, seed: u64, x: f64, y: f64) -> Self {
+        let scale = Scale::of(self.game).unwrap();
+        let (left, top) = scale.place(x, y);
+        let (left, top) = (
+            (left - f64::from(self.area.x)).round() as i32,
+            (top - f64::from(self.area.y)).round() as i32,
+        );
+        let size = (128.0 * scale.factor).round() as usize;
+        let step = DRAWING as f64 / size as f64;
+        let small = Picture::shrink(&drawing(seed), DRAWING, (step, step), (size, size));
+        let [red, green, blue] = &small.channels;
+        for (index, ((r, g), b)) in red.iter().zip(green).zip(blue).enumerate() {
+            let x = left + i32::try_from(index % size).unwrap();
+            let y = top + i32::try_from(index / size).unwrap();
+            self.set(x, y, [r, g, b].map(|value| value.round() as u8));
+        }
+        self
+    }
+
+    fn set(&mut self, x: i32, y: i32, pixel: [u8; 3]) {
+        if (0..self.area.width).contains(&x) && (0..self.area.height).contains(&y) {
+            let at = usize::try_from((y * self.area.width + x) * 3).unwrap();
+            self.rgb[at..at + 3].copy_from_slice(&pixel);
+        }
+    }
+
+    /// Paints a box over it, in reference pixels.
+    fn cover(mut self, [left, top, right, bottom]: [f64; 4]) -> Self {
+        let scale = Scale::of(self.game).unwrap();
+        let ((left, top), (right, bottom)) = (scale.place(left, top), scale.place(right, bottom));
+        for y in top as i32..bottom as i32 {
+            for x in left as i32..right as i32 {
+                self.set(x - self.area.x, y - self.area.y, [18, 20, 24]);
+            }
+        }
+        self
+    }
+
+    fn noise(mut self, strength: i32) -> Self {
+        let mut random = Random(77);
+        for value in &mut self.rgb {
+            let change = i32::from(random.byte()) * 2 * strength / 255 - strength;
+            *value = u8::try_from((i32::from(*value) + change).clamp(0, 255)).unwrap();
+        }
+        self
+    }
+
+    fn search(&self) -> GunSearch {
+        let image = ScreenImage::new(self.area, self.game, self.rgb.clone()).unwrap();
+        GunSearch {
+            image: Arc::new(image),
+            part: self.part,
+            icons: [icon(DUALITY), icon(LORENTZ)],
+            only: None,
+            near: None,
+            only_near: false,
+            covered: false,
+        }
+    }
+
+    fn run(&self) -> GunsSeen {
+        self.search().run()
+    }
+
+    fn covered(&self) -> GunsSeen {
+        GunSearch {
+            covered: true,
+            ..self.search()
+        }
+        .run()
+    }
+
+    /// Whether the place is right, to within one fine pixel.
+    fn is_at(&self, seen: GunSeen, x: f64, y: f64) -> bool {
+        let scale = Scale::of(self.game).unwrap();
+        let (x, y) = scale.place(x + 64.0, y + 64.0);
+        let limit = (FINE * scale.factor + 1.5).ceil();
+        seen.area.is_some_and(|area| {
+            let center = area.center();
+            (f64::from(center.x) - x).abs() <= limit && (f64::from(center.y) - y).abs() <= limit
+        })
+    }
+}
+
+const SCREENS: [(i32, i32); 6] = [
+    (1920, 1080),
+    (2560, 1440),
+    (3840, 2160),
+    (1366, 768),
+    (3440, 1440),
+    (1920, 1200),
+];
+
+#[test]
+fn finds_both_guns_on_every_screen() {
+    for (width, height) in SCREENS {
+        let game = game(width, height);
+        let slot = Scene::new(ImageArea::EnergySlot, game).draw(DUALITY, 628.0, 628.0);
+        let seen = slot.run();
+        assert!(slot.is_at(seen.duality, 628.0, 628.0), "{width}: {seen:?}");
+        assert!(seen.duality.score > 860, "{width}: {seen:?}");
+        assert_eq!(seen.lorentz.area, None, "{width}: {seen:?}");
+        assert!(!seen.covered);
+
+        let guns = Scene::new(ImageArea::EnergyGuns, game)
+            .draw(3, 485.0, 628.0)
+            .draw(4, 350.0, 628.0)
+            .draw(LORENTZ, 215.0, 763.5)
+            .draw(DUALITY, 628.0, 628.0);
+        let seen = guns.run();
+        assert!(guns.is_at(seen.lorentz, 215.0, 763.5), "{width}: {seen:?}");
+        assert!(guns.is_at(seen.duality, 628.0, 628.0), "{width}: {seen:?}");
+    }
+}
+
+#[test]
+fn finds_a_gun_wherever_it_is() {
+    // Every offset within one coarse pixel, so between the pixels it looks at.
+    for offset in 0..8 {
+        let (x, y) = (300.0 + f64::from(offset), 700.0 + f64::from(offset * 3 % 8));
+        let guns = Scene::new(ImageArea::EnergyGuns, game(1920, 1080)).draw(LORENTZ, x, y);
+        let seen = guns.run();
+        assert!(guns.is_at(seen.lorentz, x, y), "{offset}: {seen:?}");
+        assert_eq!(seen.duality.area, None);
+    }
+}
+
+#[test]
+fn other_guns_noise_and_flat_pictures_are_not_matches() {
+    let empty = Scene::new(ImageArea::EnergyGuns, game(1920, 1080));
+    let mut others = Scene::new(ImageArea::EnergyGuns, game(1920, 1080));
+    for (seed, place) in (100..).zip(0..9) {
+        others = others.draw(seed, PLACES_X[place % 3], PLACES_Y[place / 3]);
+    }
+    let noise = Scene::new(ImageArea::EnergyGuns, game(1920, 1080)).noise(127);
+    let mut flat = Scene::new(ImageArea::EnergyGuns, game(1920, 1080));
+    flat.rgb.fill(0);
+    for scene in [empty, others, noise, flat] {
+        let seen = scene.covered();
+        assert_eq!(
+            (seen.duality.area, seen.lorentz.area),
+            (None, None),
+            "{seen:?}"
+        );
+        assert!(
+            seen.duality.score < 650 && seen.lorentz.score < 650,
+            "{seen:?}"
+        );
+    }
+}
+
+#[test]
+fn noise_and_brightness_on_a_gun_do_not_hide_it() {
+    let scene = || Scene::new(ImageArea::EnergySlot, game(1920, 1080)).draw(LORENTZ, 628.0, 628.0);
+    let mut dark = scene();
+    for value in &mut dark.rgb {
+        *value = *value / 2 + 10;
+    }
+    for scene in [scene().noise(40), dark] {
+        let seen = scene.run();
+        assert!(scene.is_at(seen.lorentz, 628.0, 628.0), "{seen:?}");
+        assert_eq!(seen.duality.area, None);
+    }
+}
+
+#[test]
+fn a_partly_covered_gun_is_found_by_what_is_visible() {
+    let mut by_parts = 0;
+    let duality = (DUALITY, 485.0, 628.0);
+    let lorentz = (LORENTZ, 350.0, 763.5);
+    for (width, height, guns) in [
+        (1920, 1080, vec![duality, lorentz]),
+        (3840, 2160, vec![lorentz]),
+    ] {
+        for (seed, x, y) in guns {
+            // Half of it.
+            for cover in [
+                [x + 64.0, y - 20.0, x + 200.0, y + 200.0],
+                [x - 20.0, y + 64.0, x + 200.0, y + 200.0],
+                [x - 20.0, y - 20.0, x + 200.0, y + 64.0],
+            ] {
+                let scene = Scene::new(ImageArea::EnergyGuns, game(width, height))
+                    .draw(3, 215.0, 899.0)
+                    .draw(seed, x, y)
+                    .cover(cover);
+
+                let seen = scene.covered();
+                let (right, wrong) = if seed == DUALITY {
+                    (seen.duality, seen.lorentz)
+                } else {
+                    (seen.lorentz, seen.duality)
+                };
+                by_parts += u32::from(seen.covered);
+                assert!(scene.is_at(right, x, y), "{seen:?}");
+                assert_eq!(wrong.area, None, "{seen:?}");
+            }
+            // All of it.
+            let scene = Scene::new(ImageArea::EnergyGuns, game(width, height))
+                .draw(seed, x, y)
+                .cover([x, y, x + 129.0, y + 129.0]);
+            let seen = scene.covered();
+            assert_eq!((seen.duality.area, seen.lorentz.area), (None, None));
+        }
+    }
+    // Some halves are enough for the whole icon to match.
+    assert!(by_parts >= 5, "{by_parts} of 9");
+}
+
+#[test]
+fn a_search_can_be_limited() {
+    let game = game(1920, 1080);
+    let guns = Scene::new(ImageArea::EnergyGuns, game)
+        .draw(LORENTZ, 485.0, 628.0)
+        .draw(DUALITY, 350.0, 628.0);
+    let at = guns.run();
+    let only = |only, near| {
+        let search = guns.search();
+        GunSearch {
+            only: Some(only),
+            near,
+            only_near: near.is_some(),
+            covered: true,
+            ..search
+        }
+        .run()
+    };
+    assert_eq!(only(Gun::Duality, None).duality, at.duality);
+    assert_eq!(only(Gun::Duality, None).lorentz, GunSeen::default());
+    assert_eq!(only(Gun::Duality, at.duality.area).duality, at.duality);
+    // Duality is not where Lorentz Driver is.
+    assert_eq!(only(Gun::Duality, at.lorentz.area).duality.area, None);
+    // A wrong idea of where it is does no harm.
+    let search = GunSearch {
+        near: at.lorentz.area,
+        only: Some(Gun::Duality),
+        ..guns.search()
+    };
+    assert_eq!(search.run().duality, at.duality);
+}
+
+#[test]
+fn icons_are_checked_and_kept_as_they_are() {
+    let icon = icon(DUALITY);
+    assert_eq!(icon.rgb().len(), 96 * 96 * 3);
+    assert_eq!(GunIcon::new(96, 96, icon.rgb()), Ok(icon.clone()));
+    assert_eq!(
+        GunIcon::new(96, 95, icon.rgb()),
+        Err(IconError::WrongLength)
+    );
+    assert_eq!(
+        GunIcon::new(usize::MAX, 9, &[]),
+        Err(IconError::WrongLength)
+    );
+    assert_eq!(
+        GunIcon::new(31, 31, &[0; 31 * 31 * 3]),
+        Err(IconError::TooSmall)
+    );
+    assert_eq!(
+        GunIcon::new(96, 96, &[200; 96 * 96 * 3]),
+        Err(IconError::NoDetail)
+    );
+}
+
+#[test]
+fn an_icon_copied_from_the_slot_matches() {
+    for (width, height) in SCREENS {
+        let game = game(width, height);
+        let slot = Scene::new(ImageArea::EnergyIcon, game).draw(DUALITY, 628.0, 628.0);
+        let size = |v: i32| usize::try_from(v).unwrap();
+        let own = GunIcon::new(size(slot.area.width), size(slot.area.height), &slot.rgb).unwrap();
+        let guns = Scene::new(ImageArea::EnergyGuns, game).draw(DUALITY, 350.0, 899.0);
+        let search = GunSearch {
+            icons: [own, icon(LORENTZ)],
+            ..guns.search()
+        };
+        let seen = search.run();
+        assert!(guns.is_at(seen.duality, 350.0, 899.0), "{width}: {seen:?}");
+        assert!(seen.duality.score > 860, "{width}: {seen:?}");
+    }
+}
+
+#[test]
+fn tiny_windows_are_safe() {
+    for (width, height) in [(1, 1), (40, 30), (200, 5000), (5000, 60)] {
+        let game = game(width, height);
+        for part in [ImageArea::EnergySlot, ImageArea::EnergyGuns] {
+            if part.area(game).is_some() {
+                Scene::new(part, game).covered();
+            }
+        }
+    }
+    assert_eq!(ImageArea::EnergySlot.area(game(0, 10)), None);
+}
+
+/// Run with `cargo test --release -p limiter-macros -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time"]
+fn how_long_the_largest_search_takes() {
+    for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160)] {
+        // No gun anywhere, so that every size is tried.
+        let mut scene = Scene::new(ImageArea::EnergyGuns, game(width, height));
+        for (seed, place) in (100..).zip(0..9) {
+            scene = scene.draw(seed, PLACES_X[place % 3], PLACES_Y[place / 3]);
+        }
+        let found = Scene::new(ImageArea::EnergyGuns, game(width, height));
+        let found = found.draw(LORENTZ, 215.0, 899.0);
+        let time = |name: &str, search: GunSearch| {
+            let mut times: Vec<_> = (0..15)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    std::hint::black_box(search.run());
+                    start.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!(
+                "{width}x{height} {name}: median {:?}, worst {:?}",
+                times[7], times[14]
+            );
+        };
+        let one = |scene: &Scene, covered| GunSearch {
+            only: Some(Gun::Lorentz),
+            covered,
+            ..scene.search()
+        };
+        time("one gun, found", one(&found, false));
+        time("one gun, not found", one(&scene, false));
+        time("one gun, not found, covered as well", one(&scene, true));
+    }
+}

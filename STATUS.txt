@@ -1,0 +1,297 @@
+Limiter build status
+Last updated: 2026-12-31
+
+fmt and clippy clean, 383 tests pass. Items 1 to 8 of the next version are
+written but not reviewed, and not in the release build, which is older.
+The user has tried the release build; the problems found are listed first.
+
+NEXT VERSION
+Every item is "to do" until it is verified. "Written" = code and tests are done,
+but nobody has seen it work in the running app.
+
+Reported by the user
+ 1. [to do] Remove the FPS cap option (the Frame Limit module). Written.
+ 2. [to do] Remove the Style option for module badges; keep the Legacy pills.
+    Written.
+ 3. [to do] Keybinds cannot be set: the field stays on waiting and no key
+    registers. Numpad and normal keys must be different binds (Num 4 is not
+    Left Arrow). A numpad bind works whether Num Lock is on or off.
+    Written. Cause: the window library asks for raw keyboard input, and Windows
+    then gives the app's key hook nothing while its own window is in front.
+ 4. [to do] Net monitor: turned on, but nothing shows on the overlay.
+    Written. Likely cause: the overlay is hidden while Destiny is not in front,
+    such as while using Limiter. The Overlay page now says so. Not confirmed:
+    the overlay has not been seen over the game.
+ 5. [to do] Log: record which port or module was ticked and unticked, instead
+    of a constantly updating list of all traffic. Written.
+
+New
+ 6. [to do] Home, under Live traffic: instance display. Design approved.
+    Local part, always works, no key or internet: in an instance or not, time
+    in it, server address, 30K speed, recent run times of the run timer. Goes
+    by the 30K connection: a new connection is a new instance, except a
+    reconnect as far as it can be told. The address is only shown, never
+    logged or saved.
+    Bungie part, only with the user's own API key and Bungie name: current
+    activity, its start time and the fireteam (GetProfile, components 204 and
+    1000), recent runs (activity history) and their results and players
+    (PGCR). Lookups over HTTPS to Bungie only: no uploads, no sign-in, no
+    request without a key. Live data about every 5 s while Destiny runs,
+    history when an activity ends or on refresh. The key is stored encrypted
+    for the Windows user and never in settings, backups, logs or errors.
+    This is an exception to the no-cloud rule, for this feature only.
+    Written. Never tried with a real key.
+ 7. [to do] App background colour, besides the accent colour. Written. The
+    background image is next to it on the General page, under Appearance.
+ 8. [to do] MP3 tick sounds as well as WAV. Written.
+ 9. [to do] Crosshair: hide in menus. Recover how BobLimt.exe detects menus.
+
+Dark modules, to be built
+10. [to do] 75 Damage. The user sees: opens the inventory, hovers the energy
+    slot to expand its weapons, finds Lorentz Driver, ticks 7500, swaps to it,
+    closes the inventory, holds right mouse to aim, unticks 7500. Exact
+    workings to come.
+11. [to do] GroundSkate.
+12. [to do] Wish Wall (reference macro: wall_menu4.ahk).
+13. [to do] 7500 Smooth release.
+14. [to do] Real times for 30K Timed block, Infinite 30K and 4th Deploy.
+15. [to do] 27K auto-resync end packet: check how BobLimt and Dark handle it
+    and copy them.
+
+Dropped by the user
+    Damage UL Slow
+    the unknown sidebar page (sidebar item 9)
+
+1. IMPLEMENTED (code written, reviewed, tests passing)
+Only things that do not need the game.
+
+checked by tests
+  config load/save, with recovery of a damaged settings file
+  config backups: create, list, restore
+  best run times: saving and loading
+  crash logs: writing and listing
+  local stats and size limit of the change log
+
+checked once by hand (as administrator, Destiny closed, all blocks off)
+  the app starts and its window opens
+  the WinDivert driver opens (see section 4 about which driver file)
+  the app closes cleanly, exit code 0
+
+2. IMPLEMENTED, NEEDS IN-GAME CHECK
+The code exists and its logic is tested where that is possible without the
+game. No block on real traffic, hotkey, sent input, sound, AHK script, file
+dialog or administrator restart has been tried live. "timing to tune" = a
+duration is a guess, see section 4.
+
+3074
+  3074 DL block
+  3074 UL block
+  3074 Alt DL block (no buffering)
+  3074 Alt UL block (no buffering)
+  3074 Slow DL (delays about a second instead of blocking)
+  3074 Slow UL (delays about a second instead of blocking)
+  3074 Perma
+  3074 Motes (stays on until turned off)
+  3074 Buffering toggle
+  3074 Auto-resync
+  Reinject (sends every held 3074 packet at once, without unticking)
+
+27K
+  27K DL block
+  27K UL block
+  27K Alt DL block (second, separate block)
+  27K Alt UL block (second, separate block)
+  27K Buffering toggle
+  27K Auto-resync
+  Revive 27K
+  Solo 27K
+
+30K
+  30K block, holds inbound updates
+  30K slow (6 seconds late by default instead of blocked, keepalives pass)
+  replay held packets on untick
+  30K auto untick
+  Super 30K
+  RON 30K
+  Auto Join
+  30K rate limit
+  30K timed block (timing to tune)
+  Infinite 30K (timing to tune)
+  4th Deploy (timing to tune)
+  30K reconnect
+
+7500
+  7500 block (API block)
+  7500 auto untick
+  release before error (unticks when the server resets the connection)
+  7500 Reset (one press resets the connection so the game opens a fresh one)
+  7500 Release Shot (blocks 3074 UL, holds left mouse, unticks 7500, releases both)
+
+all ports
+  size filters (delay packets of chosen sizes by a random time)
+
+macros
+  game pauser
+  dialogue skip
+  load manipulation (delays 30000 traffic for a set duration, not a game freeze)
+  swap trigger: Shot Sync
+  swap trigger: Drip Flush
+  AHK script manager
+  background binds
+
+swaps
+  swap profiles 1-5, and the Skip profile
+  loadout pixel capture, 20 slots
+  sequence / custom order
+  ending loadout, reserve ending, close inventory
+  swap count, click delay, advanced delay, swap counter
+  watch point capture
+  swaps Ports tab (per-port holds during the swap)
+  swaps Timing tab (settle delays and click confirms)
+  QuickSwap binds
+  Quick Open (goes on to the loadouts after the inventory key)
+
+overlay
+  module badges
+  net monitor (reported as not showing, item 4)
+  key display (keys and mouse buttons)
+  widget position editing
+  overlay panels: notifications, macro status, port speeds, mouse/keyboard
+  hide-from-recordings
+  per-panel opacity
+  crash log viewer
+
+timers
+  activity timer
+  run timer (personal best)
+  first input timer
+
+crosshair
+  crosshair overlay, dot / plus / custom styles
+  colour swatches + custom colour
+  outline
+  size, thickness, gap, opacity
+  dark/light preview
+  custom image, drag and drop or browse
+  toggle bind
+
+UI
+  borderless window shell with sidebar
+  Home page
+  Modules page
+  Swaps page
+  Keybinds page
+  Overlay page
+  Crosshair page
+  General page
+  keybind profiles (keys cannot be set, item 3)
+  accent colour picker, tints the app
+  change log / local stats (item 5)
+  instance display, with optional Bungie lookups (item 6)
+
+general
+  WinDivert packet engine: capture, hold/replay queues, safe release
+  restart as administrator
+  tick sound (WAV or MP3) and volume
+  window background colour, or an image with image fit
+  badge icon per module
+
+3. NOT IMPLEMENTED YET
+crosshair "hide in menus"
+  saved in the settings but has no effect and is not shown, because the app
+  cannot detect the game's menus yet (item 9).
+overlay panel "main"
+  no panel with this name was found in the code. The module badges and the
+  activity timer may already cover it.
+
+4. NEEDS ATTENTION
+Behaviour still to be worked out (items 10 to 13)
+
+75 Damage (config key "Damage 75")
+  known: Dark module, keybind Num 6, disabled.
+  missing: what it does; no help text found.
+GroundSkate
+  known: Dark macro, keybind F7, settings SwapToSword, SwapOffSword,
+  SwapOffToKinetic, status text "Ticking 30k...".
+  missing: the exact sequence and what it is for.
+Wish Wall
+  known: Dark macro with sensitivity and step-on-plate settings.
+  missing: the exact sequence and what it is for.
+7500 Smooth release (config key GoodReleaseEnabled)
+  known: changes how 7500 releases while the right mouse button is held;
+  can briefly affect 3074 UL; disabled.
+  missing: the details of what changes.
+note on Weasel
+  not a separate feature: it is the same action as 7500 Reset.
+
+Check in game
+
+27K auto-resync
+  the packet that ends it looks inverted in the Stopwatch source: it is held
+  when its direction is not blocked. Ported as written.
+guessed times
+  30K timed block 10 s; Infinite 30K 10 s hold and 1 s release; 4th Deploy
+  10 s, 1 s and 10 s.
+size filter delays
+  200 to 800 ms, taken from one DarkLimiter settings file. Not tested.
+held 3074 packets
+  unticking sends them only once all four 3074 switches (DL, UL, Slow DL,
+  Slow UL) are off. Until then they leave when their own time is up (35 s for
+  a block), or with Reinject.
+start of a load
+  a new 30K connection is taken as the start of a load.
+instance display (item 6)
+  a new 30K connection counts as a new instance. A connection to the same
+  server within 20 s of its last packet, or any within 20 s of 30K Reconnect,
+  counts as a reconnect. So a new instance on the same server right away is
+  missed, and a reconnect to another server looks like a new instance.
+  an instance is over after 30 s without a 30K packet. Unknown: whether orbit
+  has a 30K connection, and how quiet one can be.
+Bungie lookups, with a real key
+  whether the fireteam and the activity come without sign-in, what a private
+  profile hides, how old the data is, how soon a run is in the history, and
+  the names of the statistics, which Bungie does not document.
+Quick Open
+  cannot tell opening the inventory from closing it.
+acknowledgements of replayed TCP packets
+  a packet keeps its own number when that is newer than the highest seen.
+  BobLimt always writes the highest.
+order of replayed TCP packets
+  held segments are sent in the order they arrived.
+bundled WinDivert driver
+  the first launch used a WinDivert service entry left by DarkLimiter, so
+  loading the bundled driver is unproven.
+
+Known limits
+
+Game Pause and Task Manager
+  End task may also end the helper that unfreezes the game. Turn Game Pause off
+  first.
+packet worker crash
+  trying again restarts all four port groups and turns other blocks off.
+size filters after a driver failure
+  a filter can still read on in the settings. The error bar and the Home page
+  show the failure.
+hotkeys and macros on the same key
+  holding a hotkey while a macro taps the same key can fire it again.
+AHK scripts that use Reload
+  cannot be stopped from the app after they reload.
+WinDivert driver
+  was still loaded after the app closed.
+
+5. LEFT OUT ON PURPOSE
+Bungie account sign-in - cloud, needs an account
+tracker and stats upload - cloud
+leaderboards - cloud
+clears counter and raid clear popup - not part of item 6
+27K clears gate with whitelist and blacklist - not part of item 6
+session host - cloud
+chat - cloud
+TikTok integration - cloud
+Spotify integration - cloud
+Reels and Shorts scrolling - cloud
+auto-update check - cloud
+Kick - not required by the user
+TK Multishot - excluded by the user
+Damage UL Slow - dropped by the user
+unknown sidebar page (item 9) - dropped by the user

@@ -1,0 +1,15 @@
+[package]
+name = "limiter-bungie"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Optional read-only lookups at the Bungie API for the instance display"
+
+[dependencies]
+crossbeam-channel = "0.5"
+limiter-model = { path = "../limiter-model" }
+serde_json = "1.0"
+windows = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
