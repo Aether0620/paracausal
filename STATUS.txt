@@ -20,15 +20,15 @@ Reported by the user
  1. [to do] Remove the FPS cap option (the Frame Limit module). Written.
  2. [to do] Remove the Style option for module badges; keep the Legacy pills.
     Written.
- 3. [to do] Keybinds cannot be set: the field stays on waiting and no key
-    registers. Numpad and normal keys must be different binds (Num 4 is not
+ 3. [confirmed by the user] Keybinds cannot be set: the field stays on waiting
+    and no key registers. Numpad and normal keys must be different binds (Num 4 is not
     Left Arrow). A numpad bind works whether Num Lock is on or off.
-    Written. Cause: the window library asks for raw keyboard input, and Windows
+    The user confirmed that keybinds work, not the numpad in particular.
+    Cause: the window library asks for raw keyboard input, and Windows
     then gives the app's key hook nothing while its own window is in front.
- 4. [to do] Net monitor: turned on, but nothing shows on the overlay.
-    Written. Likely cause: the overlay is hidden while Destiny is not in front,
-    such as while using Limiter. The Overlay page now says so. Not confirmed:
-    the overlay has not been seen over the game.
+ 4. [confirmed by the user] Net monitor: turned on, but nothing shows on the
+    overlay. Likely cause: the overlay is hidden while Destiny is not in front,
+    such as while using Limiter. The Overlay page now says so.
  5. [to do] Log: record which port or module was ticked and unticked, instead
     of a constantly updating list of all traffic. Written.
 
@@ -47,8 +47,8 @@ New
     history when an activity ends or on refresh. The key is stored encrypted
     for the Windows user and never in settings, backups, logs or errors.
     This is an exception to the no-cloud rule, for this feature only.
-    Written. Never tried with a real key.
- 7. [to do] App background colour, besides the accent colour. Written. The
+    Written. The user has confirmed what is listed above, and nothing else.
+ 7. [confirmed by the user] App background colour, besides the accent colour. The
     background image is next to it on the General page, under Appearance.
  8. [to do] MP3 tick sounds as well as WAV. Written.
  9. [to do] Crosshair: hide in menus. Written: hidden while Windows shows a
@@ -145,6 +145,9 @@ all ports
   size filters (delay packets of chosen sizes by a random time)
 
 macros
+  Only one macro that sends keys or mouse input runs at a time: loadout swap,
+  7500 Release Shot, Dialogue Skip (also while it waits for a load's dialogue),
+  GroundSkate, Wish Wall, 75 Damage. Quick Open gives way to them.
   game pauser
   dialogue skip
   load manipulation (delays 30000 traffic for a set duration, not a game freeze)

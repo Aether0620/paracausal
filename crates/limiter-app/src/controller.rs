@@ -56,8 +56,9 @@ const NOTE_TIME: Duration = Duration::from_secs(4);
 const MAX_MESSAGES: usize = 20;
 
 /// They press keys or move the mouse in the game, so only one may run.
-const ONE_AT_A_TIME: [(MacroId, &str); 5] = [
+const ONE_AT_A_TIME: [(MacroId, &str); 6] = [
     (MacroId::Swap, "a loadout swap"),
+    (MacroId::ReleaseShot, "7500 Release Shot"),
     (MacroId::Dialogue, "Dialogue Skip"),
     (MacroId::GroundSkate, "GroundSkate"),
     (MacroId::WishWall, "Wish Wall"),
@@ -372,6 +373,16 @@ impl Controller {
             cursor,
         };
         self.broadcast(event, None, now);
+        // It starts by itself, but not while another macro runs.
+        if self.macros.running(MacroId::QuickOpen) && self.input_macro_runs() {
+            self.cancel(MacroId::QuickOpen, now);
+        }
+    }
+
+    /// Whether one of [`ONE_AT_A_TIME`] is running.
+    fn input_macro_runs(&self) -> bool {
+        let mut all = ONE_AT_A_TIME.iter();
+        all.any(|(id, _)| self.macros.running(*id))
     }
 
     fn fire(&mut self, target: KeyTarget, now: Instant) {
@@ -487,6 +498,14 @@ impl Controller {
                 self.note(text, Level::Warning, now);
                 return false;
             }
+            // The user wants this now, so what Quick Open still has to press is
+            // called off.
+            self.cancel(MacroId::QuickOpen, now);
+            if id != MacroId::Damage75 {
+                // It can hold the inventory key for a moment after its end.
+                self.cancel(MacroId::Damage75, now);
+            }
+            self.run_queue(now);
         }
         if id == MacroId::WishWall && self.macros.throttle.pauser() {
             let text = "Wish Wall not started: Game Pause is on";

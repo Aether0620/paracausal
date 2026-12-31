@@ -1474,13 +1474,15 @@ fn every_refused_start_tells_the_user() {
 }
 
 /// Puts the controller in a busy state: the game is frozen by the pauser, a
-/// swap holds input in the middle of its run, a Release Shot is running, and
+/// swap holds input in the middle of its run or a Release Shot is running, and
 /// several blocks are on. Returns the switches that were on.
-fn busy(test: &mut Test) -> Vec<Switch> {
-    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
-    test.wait(Duration::from_millis(1500));
-    while test.world.get().held.is_empty() {
-        test.wait(Duration::from_millis(10));
+fn busy(test: &mut Test, with: MacroId) -> Vec<Switch> {
+    if with == MacroId::Swap {
+        test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+        test.wait(Duration::from_millis(1500));
+        while test.world.get().held.is_empty() {
+            test.wait(Duration::from_millis(10));
+        }
     }
     for module in [
         ModuleId::Dl3074,
@@ -1493,13 +1495,14 @@ fn busy(test: &mut Test) -> Vec<Switch> {
         test.set(module, true);
     }
     test.set(ModuleId::GamePause, true);
-    test.fire(bind(ModuleId::ReleaseShot7500));
+    if with == MacroId::ReleaseShot {
+        test.fire(bind(ModuleId::ReleaseShot7500));
+    }
 
-    assert!(test.controller.macros.running(MacroId::Swap));
-    assert!(test.controller.macros.running(MacroId::ReleaseShot));
+    assert!(test.controller.macros.running(with));
     assert!(test.controller.is_on(ModuleId::GamePause));
     assert!(test.world.get().frozen);
-    assert!(!test.world.get().held.is_empty());
+    assert_eq!(test.world.get().held.is_empty(), with != MacroId::Swap);
 
     let on: Vec<Switch> = test
         .controller
@@ -1557,33 +1560,87 @@ fn assert_put_back(test: &Test, on: &[Switch], extra_off: &[Switch]) {
 
 #[test]
 fn shutdown_with_pauser_swap_release_shot_and_blocks_on_puts_everything_back() {
-    let mut test = Test::new(swap_settings());
-    let on = busy(&mut test);
-    test.forget();
-    test.controller.shutdown(test.now);
+    for with in [MacroId::Swap, MacroId::ReleaseShot] {
+        let mut test = Test::new(swap_settings());
+        let on = busy(&mut test, with);
+        test.forget();
+        test.controller.shutdown(test.now);
 
-    assert_put_back(&test, &on, &[]);
-    assert!(test.controller.queue.is_empty());
-    assert!(test.controller.frozen_by.is_empty());
-    assert!(!test.controller.engine.running);
-    for id in MacroId::ALL {
-        assert!(
-            !test.controller.macros.running(id),
-            "{id:?} is still running"
-        );
+        assert_put_back(&test, &on, &[]);
+        assert!(test.controller.queue.is_empty());
+        assert!(test.controller.frozen_by.is_empty());
+        assert!(!test.controller.engine.running);
+        for id in MacroId::ALL {
+            assert!(
+                !test.controller.macros.running(id),
+                "{id:?} is still running"
+            );
+        }
+        assert!(!test.controller.is_on(ModuleId::GamePause));
+        assert!(!test.controller.is_on(ModuleId::ReleaseShot7500));
     }
-    assert!(!test.controller.is_on(ModuleId::GamePause));
-    assert!(!test.controller.is_on(ModuleId::ReleaseShot7500));
 }
 
 #[test]
 fn quitting_and_a_panic_during_shutdown_while_busy_puts_everything_back() {
-    for panic in [None, Some("stop scripts"), Some("resume"), Some("save")] {
-        let mut test = Test::new(swap_settings());
-        let on = busy(&mut test);
-        if let Some(step) = panic {
-            test.world.get().panic.push(step);
+    for with in [MacroId::Swap, MacroId::ReleaseShot] {
+        for panic in [None, Some("stop scripts"), Some("resume"), Some("save")] {
+            let mut test = Test::new(swap_settings());
+            let on = busy(&mut test, with);
+            if let Some(step) = panic {
+                test.world.get().panic.push(step);
+            }
+            test.forget();
+            let Test {
+                controller,
+                world,
+                shared,
+                now: _,
+            } = test;
+            let (sender, messages) = crossbeam_channel::unbounded();
+            sender.send(Message::Quit).unwrap();
+            assert!(run(controller, &messages, never()), "{panic:?}");
+
+            let state = world.get();
+            let calls = state.calls.clone();
+            let commands = state.commands.clone();
+            let held = state.held.clone();
+            let frozen = state.frozen;
+            let saved = state.saved.is_some();
+            drop(state);
+            for switch in &on {
+                assert!(
+                    commands.contains(&Command::Set(*switch, false)),
+                    "{panic:?}: {switch:?} was not turned off: {commands:?}"
+                );
+            }
+            for step in ["stop engine", "save"] {
+                assert!(
+                    calls.iter().any(|call| call == step),
+                    "{panic:?}: {step} was not done: {calls:?}"
+                );
+            }
+            // A panic in one step does not stop the steps after it from undoing
+            // what they can. Only "resume" and "save" themselves are allowed to
+            // leave their own effect undone.
+            if panic != Some("resume") {
+                assert!(!frozen, "{panic:?}: the game is still frozen");
+            }
+            assert!(held.is_empty(), "{panic:?}: input is still held: {held:?}");
+            if panic != Some("save") {
+                assert!(saved, "{panic:?}: settings were not saved");
+            }
+            assert_eq!(shared.take_events(), [AppEvent::Quit], "{panic:?}");
         }
+    }
+}
+
+#[test]
+fn a_panic_while_busy_still_puts_everything_back() {
+    for with in [MacroId::Swap, MacroId::ReleaseShot] {
+        let mut test = Test::new(swap_settings());
+        let on = busy(&mut test, with);
+        test.world.get().panic.push("play sound");
         test.forget();
         let Test {
             controller,
@@ -1592,8 +1649,12 @@ fn quitting_and_a_panic_during_shutdown_while_busy_puts_everything_back() {
             now: _,
         } = test;
         let (sender, messages) = crossbeam_channel::unbounded();
-        sender.send(Message::Quit).unwrap();
-        assert!(run(controller, &messages, never()), "{panic:?}");
+        let command = UiCommand::SetModule {
+            module: ModuleId::Ul27k,
+            on: true,
+        };
+        sender.send(Message::Ui(command)).unwrap();
+        assert!(!run(controller, &messages, never()));
 
         let state = world.get();
         let calls = state.calls.clone();
@@ -1602,77 +1663,25 @@ fn quitting_and_a_panic_during_shutdown_while_busy_puts_everything_back() {
         let frozen = state.frozen;
         let saved = state.saved.is_some();
         drop(state);
-        for switch in &on {
+        // The switch that was being ticked when the panic happened is turned off
+        // too.
+        for switch in on.iter().chain(&[Switch::PvpOutbound]) {
             assert!(
                 commands.contains(&Command::Set(*switch, false)),
-                "{panic:?}: {switch:?} was not turned off: {commands:?}"
+                "{switch:?} was not turned off: {commands:?}"
             );
         }
-        for step in ["stop engine", "save"] {
+        for step in ["resume", "release all", "stop engine", "save"] {
             assert!(
                 calls.iter().any(|call| call == step),
-                "{panic:?}: {step} was not done: {calls:?}"
+                "{step} was not done: {calls:?}"
             );
         }
-        // A panic in one step does not stop the steps after it from undoing
-        // what they can. Only "resume" and "save" themselves are allowed to
-        // leave their own effect undone.
-        if panic != Some("resume") {
-            assert!(!frozen, "{panic:?}: the game is still frozen");
-        }
-        assert!(held.is_empty(), "{panic:?}: input is still held: {held:?}");
-        if panic != Some("save") {
-            assert!(saved, "{panic:?}: settings were not saved");
-        }
-        assert_eq!(shared.take_events(), [AppEvent::Quit], "{panic:?}");
+        assert!(!frozen, "the game is still frozen");
+        assert!(held.is_empty(), "input is still held: {held:?}");
+        assert!(saved, "settings were not saved");
+        assert_eq!(shared.take_events(), [AppEvent::Quit]);
     }
-}
-
-#[test]
-fn a_panic_while_busy_still_puts_everything_back() {
-    let mut test = Test::new(swap_settings());
-    let on = busy(&mut test);
-    test.world.get().panic.push("play sound");
-    test.forget();
-    let Test {
-        controller,
-        world,
-        shared,
-        now: _,
-    } = test;
-    let (sender, messages) = crossbeam_channel::unbounded();
-    let command = UiCommand::SetModule {
-        module: ModuleId::Ul27k,
-        on: true,
-    };
-    sender.send(Message::Ui(command)).unwrap();
-    assert!(!run(controller, &messages, never()));
-
-    let state = world.get();
-    let calls = state.calls.clone();
-    let commands = state.commands.clone();
-    let held = state.held.clone();
-    let frozen = state.frozen;
-    let saved = state.saved.is_some();
-    drop(state);
-    // The switch that was being ticked when the panic happened is turned off
-    // too.
-    for switch in on.iter().chain(&[Switch::PvpOutbound]) {
-        assert!(
-            commands.contains(&Command::Set(*switch, false)),
-            "{switch:?} was not turned off: {commands:?}"
-        );
-    }
-    for step in ["resume", "release all", "stop engine", "save"] {
-        assert!(
-            calls.iter().any(|call| call == step),
-            "{step} was not done: {calls:?}"
-        );
-    }
-    assert!(!frozen, "the game is still frozen");
-    assert!(held.is_empty(), "input is still held: {held:?}");
-    assert!(saved, "settings were not saved");
-    assert_eq!(shared.take_events(), [AppEvent::Quit]);
 }
 
 // ---- Macros that press keys ----
@@ -1908,14 +1917,25 @@ fn damage_75_holds(test: &mut Test) {
 
 #[test]
 fn damage_75_needs_both_pictures_and_swaps_between_the_guns() {
-    let mut test = Test::with(ready_settings(), true, |fake| {
-        prepare(fake);
-        fake.guns.remove(&Gun::Lorentz);
-    });
-    test.fire(bind(ModuleId::Damage75));
-    assert!(!test.running(MacroId::Damage75));
-    let error = test.snapshot().errors[0].message.clone();
-    assert!(error.contains("Lorentz Driver"), "{error}");
+    for missing in [&Gun::ALL[..], &[Gun::Duality], &[Gun::Lorentz]] {
+        let mut test = Test::with(ready_settings(), true, prepare);
+        for gun in missing {
+            test.ui(UiCommand::ClearGunPicture(*gun));
+        }
+        test.forget();
+        test.fire(bind(ModuleId::Damage75));
+        test.wait(Duration::from_millis(100));
+        assert!(!test.running(MacroId::Damage75));
+        assert_eq!(test.commands(), [], "7500 is not touched");
+        // In the window and over the game.
+        let error = test.snapshot().errors[0].message.clone();
+        assert!(error.starts_with("75 Damage needs a picture of"), "{error}");
+        assert_eq!(test.last_note(), error);
+        for gun in Gun::ALL {
+            let named = error.contains(gun.label());
+            assert_eq!(named, missing.contains(&gun), "{error}");
+        }
+    }
 
     let mut test = ready();
     damage_75_holds(&mut test);
@@ -1992,10 +2012,7 @@ fn shutdown_and_a_crash_during_each_new_macro_put_everything_back() {
                 let state = world.get();
                 let what = format!("{id:?} after {time} ms, crash: {crash}");
                 assert!(state.held.is_empty(), "{what}: {:?}", state.held);
-                for switch in on {
-                    let off = Command::Set(switch, false);
-                    assert!(state.commands.contains(&off), "{what}: {switch:?}");
-                }
+                assert_eq!(left_on(on, &state.commands), [], "{what}");
                 assert!(state.calls.contains(&"release all".to_owned()), "{what}");
                 assert!(state.calls.contains(&"stop engine".to_owned()), "{what}");
             }
@@ -2003,7 +2020,244 @@ fn shutdown_and_a_crash_during_each_new_macro_put_everything_back() {
     }
 }
 
+/// The switches that are on after these commands.
+fn left_on(on: Vec<Switch>, commands: &[Command]) -> Vec<Switch> {
+    let mut on: BTreeSet<Switch> = on.into_iter().collect();
+    for command in commands {
+        match command {
+            Command::Set(switch, true) => {
+                on.insert(*switch);
+            }
+            Command::Set(switch, false) => {
+                on.remove(switch);
+            }
+            _ => {}
+        }
+    }
+    on.into_iter().collect()
+}
+
+#[test]
+fn a_crash_while_a_new_macro_sends_input_puts_everything_back() {
+    for (id, module, _) in ALONE {
+        for step in ["press", "move", "turn"] {
+            let mut test = ready();
+            test.world.get().panic.push(step);
+            let run = AssertUnwindSafe(|| {
+                test.tap(module);
+                test.wait(Duration::from_secs(8));
+            });
+            let crashed = catch_unwind(run).is_err();
+            let used = match step {
+                "press" => id != MacroId::Dialogue,
+                "move" => id == MacroId::Damage75,
+                _ => id == MacroId::WishWall,
+            };
+            assert_eq!(crashed, used, "{id:?}: {step}");
+            test.controller.shutdown(test.now);
+            let state = test.world.get();
+            assert!(state.held.is_empty(), "{id:?}: {step}");
+            assert_eq!(left_on(Vec::new(), &state.commands), [], "{id:?}: {step}");
+        }
+    }
+}
+
+#[test]
+fn a_crash_during_a_smooth_release_or_release_shot_frees_the_uploads() {
+    for shot in [false, true] {
+        let mut settings = Settings::default();
+        settings.modules.p7500.smooth_release = true;
+        let mut test = Test::new(settings);
+        test.world.get().user_holds.push("MouseRight".into());
+        test.set(ModuleId::Block7500, true);
+        if shot {
+            test.fire(bind(ModuleId::ReleaseShot7500));
+        } else {
+            test.set(ModuleId::Block7500, false);
+        }
+        assert!(test.controller.is_on(ModuleId::Ul3074));
+        let world = test.world.clone();
+        world.get().panic.push("play sound");
+        let (sender, messages) = crossbeam_channel::unbounded();
+        let (module, on) = (ModuleId::Dl27k, true);
+        let command = UiCommand::SetModule { module, on };
+        sender.send(Message::Ui(command)).unwrap();
+        assert!(!run(test.controller, &messages, never()));
+        let state = world.get();
+        assert!(state.held.is_empty());
+        assert_eq!(left_on(Vec::new(), &state.commands), [], "shot: {shot}");
+    }
+}
+
+#[test]
+fn a_release_shot_and_the_other_input_macros_exclude_each_other() {
+    let shot = bind(ModuleId::ReleaseShot7500);
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    let others = ALONE.map(|(id, module, _)| (id, bind(module)));
+    for (id, target) in others.into_iter().chain([(MacroId::Swap, swap)]) {
+        let mut test = ready();
+        test.set(ModuleId::Block7500, true);
+        test.fire(target);
+        assert!(test.running(id), "{id:?}");
+        test.fire(shot);
+        assert!(!test.running(MacroId::ReleaseShot), "during {id:?}");
+        let note = test.last_note();
+        assert!(note.starts_with("7500 Release Shot not started"), "{note}");
+
+        let mut test = ready();
+        test.set(ModuleId::Block7500, true);
+        test.fire(shot);
+        assert!(test.running(MacroId::ReleaseShot));
+        test.fire(target);
+        assert!(!test.running(id), "{id:?} during a release shot");
+    }
+}
+
+#[test]
+fn quick_open_gives_way_to_the_other_input_macros() {
+    let mut settings = ready_settings();
+    settings.swaps.quick_open.enabled = true;
+    let inventory = |test: &mut Test| {
+        let event = HotkeyEvent::Input {
+            key: Key::from_name("F1").unwrap(),
+            down: true,
+            cursor: (0, 0),
+        };
+        test.controller.hotkey(event, test.now);
+    };
+    let mut test = Test::with(settings.clone(), true, prepare);
+    inventory(&mut test);
+    assert!(test.running(MacroId::QuickOpen));
+    for (id, module, _) in ALONE {
+        // It is about to press something.
+        let mut test = Test::with(settings.clone(), true, prepare);
+        inventory(&mut test);
+        test.fire(bind(module));
+        assert!(test.running(id));
+        assert!(!test.running(MacroId::QuickOpen), "before {id:?}");
+        // The user opens the inventory during the other one.
+        inventory(&mut test);
+        assert!(!test.running(MacroId::QuickOpen), "during {id:?}");
+    }
+}
+
+/// Runs 75 Damage until the inventory is open, and stops it.
+fn stopped_damage_75() -> Test {
+    let mut test = ready();
+    test.tap(ModuleId::Damage75);
+    test.wait(Duration::from_millis(600));
+    assert!(test.world.get().inventory.open);
+    assert!(test.world.get().held.is_empty());
+    test.fire(bind(ModuleId::Damage75));
+    assert!(!test.running(MacroId::Damage75));
+    assert_eq!(test.world.get().held, [Input::Key(0x70)], "closing it");
+    assert!(!test.controller.is_on(ModuleId::Block7500));
+    test
+}
+
+#[test]
+fn damage_75_lets_go_of_the_inventory_key_30_ms_after_its_end() {
+    let mut test = stopped_damage_75();
+    assert!(test.controller.needs_precision());
+    test.wait(Duration::from_millis(29));
+    assert_eq!(test.world.get().held.len(), 1);
+    test.wait(Duration::from_millis(1));
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.controller.needs_precision());
+
+    // Another macro or the end of the app does not wait for that.
+    let mut test = stopped_damage_75();
+    test.fire(bind(ModuleId::WishWall));
+    assert!(test.running(MacroId::WishWall));
+    assert!(test.world.get().held.is_empty());
+    let mut test = stopped_damage_75();
+    test.controller.shutdown(test.now);
+    assert!(test.world.get().held.is_empty());
+}
+
+#[test]
+fn late_looks_at_the_screen_are_ignored() {
+    // An answer with a copy of the screen, and one of a search in it.
+    for searched in [false, true] {
+        let mut test = ready();
+        test.tap(ModuleId::Damage75);
+        let late = loop {
+            let end = test.controller.deadline();
+            test.now = end.max(test.now);
+            test.controller.tick(test.now);
+            let answers = std::mem::take(&mut test.world.get().answers);
+            let Some((owner, event)) = answers.into_iter().next() else {
+                continue;
+            };
+            if matches!(event, Event::GunsSeen { .. }) == searched {
+                break (owner, event);
+            }
+            test.controller
+                .message(Message::Sample(owner, event), test.now);
+        };
+        let deliver = |test: &mut Test| {
+            let message = Message::Sample(late.0, late.1.clone());
+            test.controller.message(message, test.now);
+        };
+        test.wait(Duration::from_millis(500));
+        test.fire(bind(ModuleId::Damage75));
+        test.wait(Duration::from_secs(1));
+        assert!(!test.running(MacroId::Damage75));
+        test.world.get().answers.clear();
+        test.calls();
+        deliver(&mut test);
+        assert_eq!(test.calls(), [] as [&str; 0], "after the end");
+
+        test.tap(ModuleId::Damage75);
+        test.wait(Duration::from_millis(35));
+        assert!(test.running(MacroId::Damage75));
+        test.world.get().answers.clear();
+        test.calls();
+        deliver(&mut test);
+        assert_eq!(test.calls(), [] as [&str; 0], "in the next run");
+        assert!(test.world.get().answers.is_empty(), "no search either");
+    }
+}
+
 // ---- 7500 ----
+
+#[test]
+fn macros_never_untick_7500_through_the_smooth_release() {
+    let start = || {
+        let mut settings = ready_settings();
+        settings.modules.p7500.smooth_release = true;
+        let test = Test::with(settings, true, prepare);
+        test.world.get().user_holds.push("MouseRight".into());
+        test
+    };
+    // Until 7500 is off again.
+    let watch = |test: &mut Test| {
+        assert!(test.controller.is_on(ModuleId::Block7500));
+        for _ in 0..8000 {
+            test.wait(Duration::from_millis(5));
+            assert!(!test.running(MacroId::SmoothRelease));
+            if !test.controller.is_on(ModuleId::Block7500) {
+                return;
+            }
+        }
+        panic!("7500 stayed on");
+    };
+    let mut test = start();
+    test.set(ModuleId::Block7500, true);
+    test.fire(bind(ModuleId::ReleaseShot7500));
+    watch(&mut test);
+
+    let mut test = start();
+    test.fire(bind(ModuleId::Damage75));
+    test.world.get().user_holds = vec!["MouseRight".into()];
+    watch(&mut test);
+
+    let mut test = start();
+    test.fire(bind(ModuleId::ShotSync));
+    let swap = packet(false, 300, PacketOutcome::Passed);
+    test.engine(ProviderId::Tcp7500, swap);
+    watch(&mut test);
+}
 
 #[test]
 fn every_way_of_unticking_7500_can_release_it_smoothly() {

@@ -544,9 +544,9 @@ mod tests {
         }
     }
 
-    /// Whether a clock shows this many seconds, or a few more on a busy PC.
-    fn shows_clock(shown: &[String], seconds: u64) -> bool {
-        (seconds..seconds + 5).any(|s| {
+    /// Whether a clock shows this many seconds, plus the time since the test began.
+    fn shows_clock(shown: &[String], seconds: u64, began: Instant) -> bool {
+        (seconds..=seconds + began.elapsed().as_secs() + 1).any(|s| {
             let clock = crate::widgets::clock(Duration::from_secs(s));
             shown.contains(&clock)
         })
@@ -794,6 +794,7 @@ mod tests {
 
     #[test]
     fn with_a_key_home_shows_what_bungie_says() {
+        let began = Instant::now();
         use limiter_model::{
             BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunPlayer,
             RunReport,
@@ -856,7 +857,7 @@ mod tests {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         assert!(shown.iter().any(|t| t.starts_with("data 1")), "{shown:?}");
-        assert!(shows_clock(&shown, 600), "{shown:?}");
+        assert!(shows_clock(&shown, 600, began), "{shown:?}");
         let names = shown.iter().filter(|t| *t == "Last Wish");
         assert_eq!(names.count(), 1, "only once: {shown:?}");
         assert!(!shown.iter().any(|t| t == "20 / 2"));
@@ -875,7 +876,7 @@ mod tests {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         assert!(!shown.iter().any(|t| t == source));
-        assert!(shows_clock(&shown, 590), "{shown:?}");
+        assert!(shows_clock(&shown, 590, began), "{shown:?}");
     }
 
     /// Where a text is, on the page that is open.
@@ -1268,6 +1269,7 @@ mod tests {
 
     #[test]
     fn overlay_windows_are_click_through_and_draw() {
+        let began = Instant::now();
         let mut settings = Settings::default();
         settings.crosshair.enabled = true;
         settings.overlay.hide_from_recordings = true;
@@ -1322,7 +1324,7 @@ mod tests {
             delay = overlay.repaint_delay;
         }
         assert!(shown.iter().any(|t| t == "Pause"), "{shown:?}");
-        assert!(shows_clock(&shown, 75), "{shown:?}");
+        assert!(shows_clock(&shown, 75, began), "{shown:?}");
         // Sent once, not on every frame.
         commands.retain(|c| matches!(c, ViewportCommand::ContentProtected(_)));
         assert_eq!(commands, [ViewportCommand::ContentProtected(true)]);

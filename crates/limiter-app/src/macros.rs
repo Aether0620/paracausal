@@ -244,7 +244,10 @@ impl Macros {
             Damage75,
             QuickOpen,
         ];
-        self.needs_packets() || timed.into_iter().any(|id| self.running(id))
+        self.needs_packets()
+            || timed.into_iter().any(|id| self.running(id))
+            // After its end it still has to let go of the inventory key.
+            || self.damage_75.next_deadline().is_some()
     }
 }
 

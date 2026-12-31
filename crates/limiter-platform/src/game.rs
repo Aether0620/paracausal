@@ -298,10 +298,9 @@ mod tests {
         let own_exe = std::env::current_exe().unwrap();
         let name = own_exe.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(exe_name(std::process::id()), Some(name.clone()));
-        assert_eq!(
-            find_process(&name.to_uppercase()).unwrap(),
-            std::process::id()
-        );
+        // These tests may run twice at once, for example from two build folders.
+        let found = find_process(&name.to_uppercase()).unwrap();
+        assert!(found == std::process::id() || exe_name(found) == Some(name));
         assert!(matches!(
             find_process("no-such-program.exe"),
             Err(GameError::NotRunning)

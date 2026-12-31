@@ -333,12 +333,19 @@ impl Drop for Canvas {
 /// These read a bitmap in memory, never the screen.
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
     use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
 
     use super::*;
 
+    /// Held by every test that makes a canvas: one of them counts the graphics
+    /// objects of the whole process.
+    static CANVAS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn averages_an_area_without_leaking() {
+        let _turn = CANVAS.lock().unwrap_or_else(PoisonError::into_inner);
         let source = Canvas::new(200, 100).unwrap();
         // Left half red, right half blue.
         for i in 0..200 * 100 {
@@ -381,6 +388,7 @@ mod tests {
 
     #[test]
     fn a_region_is_copied_at_full_size_and_black_outside_the_game() {
+        let _turn = CANVAS.lock().unwrap_or_else(PoisonError::into_inner);
         let source = Canvas::new(40, 30).unwrap();
         for i in 0..40 * 30 {
             // SAFETY: inside the bitmap, and nothing holds a reference to it.
