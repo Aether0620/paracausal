@@ -1494,6 +1494,603 @@ fn the_key_is_in_no_debug_output() {
     }
 }
 
+/// A small seeded generator, so that a failure can be repeated by its seed.
+struct Seed(u64);
+
+impl Seed {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        assert!(n > 0);
+        self.next() % n
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// The tracker with both clocks fixed, so no test depends on real time.
+struct Fixed {
+    tracker: Tracker,
+    now: Instant,
+    time: SystemTime,
+}
+
+impl Fixed {
+    fn new(rules: Vec<(&'static str, Answer)>) -> Self {
+        let bungie = Fake::default();
+        bungie.0.lock().unwrap().rules = rules;
+        Self {
+            tracker: Tracker::new(Box::new(bungie)),
+            now: Instant::now(),
+            time: SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_703_990),
+        }
+    }
+
+    fn step(&mut self) -> Option<Instant> {
+        self.tracker.step(Now {
+            instant: self.now,
+            time: self.time,
+        })
+    }
+
+    fn wait(&mut self, time: Duration) {
+        let end = self.now + time;
+        while let Some(due) = self.step().filter(|due| *due <= end) {
+            self.now = self.now.max(due);
+        }
+        self.now = end;
+    }
+
+    fn open(&mut self, id: i64) {
+        self.tracker.command(Command::OpenRun(Some(id)));
+        self.wait(Duration::from_secs(1));
+    }
+}
+
+fn object(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn random_scalar(rng: &mut Seed) -> Value {
+    match rng.below(14) {
+        0 => Value::Null,
+        1 => json!(rng.chance(50)),
+        2 => json!(0),
+        3 => json!(-1),
+        4 => json!(rng.below(1000)),
+        5 => json!(-(rng.below(1000) as i64)),
+        6 => json!(1e308),
+        7 => json!(-1e308),
+        8 => json!(0.5),
+        9 => json!(""),
+        10 => json!(" "),
+        11 => json!("NaN"),
+        12 => json!("12"),
+        _ => json!(u32::MAX),
+    }
+}
+
+fn random_stat(rng: &mut Seed) -> Value {
+    if rng.chance(60) {
+        object(vec![(
+            "basic",
+            object(vec![
+                ("value", random_scalar(rng)),
+                ("displayValue", random_scalar(rng)),
+            ]),
+        )])
+    } else {
+        random_scalar(rng)
+    }
+}
+
+fn random_weapon(rng: &mut Seed) -> Value {
+    if rng.chance(25) {
+        return random_scalar(rng);
+    }
+    let mut pairs = Vec::new();
+    if rng.chance(85) {
+        let reference = match rng.below(5) {
+            0 => json!("0"),
+            1 => json!(rng.below(100_000)),
+            2 => json!(format!("{}", rng.below(100_000))),
+            3 => json!(-(rng.below(1000) as i64)),
+            _ => random_scalar(rng),
+        };
+        pairs.push(("referenceId", reference));
+    }
+    if rng.chance(85) {
+        let mut values = Vec::new();
+        for name in ["uniqueWeaponKills", "uniqueWeaponPrecisionKills"] {
+            if rng.chance(70) {
+                values.push((name, random_stat(rng)));
+            }
+        }
+        pairs.push(("values", object(values)));
+    }
+    if rng.chance(25) {
+        pairs.push(("junk", random_scalar(rng)));
+    }
+    object(pairs)
+}
+
+fn random_entry(rng: &mut Seed) -> Value {
+    if rng.chance(15) {
+        return random_scalar(rng);
+    }
+    let mut entry = Vec::new();
+    if rng.chance(85) {
+        let player = if rng.chance(80) {
+            let mut card = Vec::new();
+            if rng.chance(85) {
+                let id = match rng.below(6) {
+                    0 => json!("77"),
+                    1 => json!("78"),
+                    2 => json!(""),
+                    3 => json!(77),
+                    4 => json!(1e308),
+                    _ => random_scalar(rng),
+                };
+                card.push(("membershipId", id));
+            }
+            for name in ["displayName", "bungieGlobalDisplayName"] {
+                if rng.chance(60) {
+                    card.push((name, random_scalar(rng)));
+                }
+            }
+            let mut player = vec![("destinyUserInfo", object(card))];
+            if rng.chance(60) {
+                player.push(("characterClass", random_scalar(rng)));
+            }
+            object(player)
+        } else {
+            random_scalar(rng)
+        };
+        entry.push(("player", player));
+    }
+    if rng.chance(85) {
+        let names = [
+            "kills",
+            "deaths",
+            "completed",
+            "completionReason",
+            "activityDurationSeconds",
+            "timePlayedSeconds",
+            "assists",
+            "standing",
+        ];
+        let values = if rng.chance(85) {
+            let mut pairs = Vec::new();
+            for name in names {
+                if rng.chance(60) {
+                    pairs.push((name, random_stat(rng)));
+                }
+            }
+            object(pairs)
+        } else {
+            random_scalar(rng)
+        };
+        entry.push(("values", values));
+    }
+    if rng.chance(60) {
+        let extended = if rng.chance(85) {
+            let mut pairs = Vec::new();
+            if rng.chance(70) {
+                let mut more = Vec::new();
+                for name in [
+                    "precisionKills",
+                    "weaponKillsGrenade",
+                    "weaponKillsMelee",
+                    "weaponKillsSuper",
+                ] {
+                    if rng.chance(60) {
+                        more.push((name, random_stat(rng)));
+                    }
+                }
+                pairs.push(("values", object(more)));
+            }
+            if rng.chance(80) {
+                let count = rng.below(4);
+                let weapons = (0..count).map(|_| random_weapon(rng)).collect();
+                pairs.push(("weapons", Value::Array(weapons)));
+            }
+            object(pairs)
+        } else {
+            random_scalar(rng)
+        };
+        entry.push(("extended", extended));
+    }
+    if rng.chance(30) {
+        entry.push(("other", random_scalar(rng)));
+    }
+    object(entry)
+}
+
+fn random_report(rng: &mut Seed) -> Value {
+    if rng.chance(10) {
+        return random_scalar(rng);
+    }
+    let mut report = Vec::new();
+    if rng.chance(90) {
+        let entries = if rng.chance(90) {
+            let count = rng.below(4);
+            Value::Array((0..count).map(|_| random_entry(rng)).collect())
+        } else {
+            random_scalar(rng)
+        };
+        report.push(("entries", entries));
+    }
+    if rng.chance(60) {
+        let period = match rng.below(5) {
+            0 => json!("2026-12-31T06:00:00Z"),
+            1 => json!("2021-05-22T17:00:00Z"),
+            2 => json!(""),
+            _ => random_scalar(rng),
+        };
+        report.push(("period", period));
+    }
+    if rng.chance(50) {
+        let mut details = Vec::new();
+        if rng.chance(70) {
+            let count = rng.below(3);
+            details.push((
+                "modes",
+                Value::Array((0..count).map(|_| random_scalar(rng)).collect()),
+            ));
+        }
+        if rng.chance(50) {
+            details.push(("junk", random_scalar(rng)));
+        }
+        report.push(("activityDetails", object(details)));
+    }
+    if rng.chance(50) {
+        report.push(("activityWasStartedFromBeginning", random_scalar(rng)));
+    }
+    object(report)
+}
+
+#[test]
+fn random_malformed_reports_never_break_the_tracker() {
+    for seed in 1..=60u64 {
+        let mut rng = Seed::new(seed);
+        let report = random_report(&mut rng);
+        let rules = vec![
+            (
+                "/SearchDestinyPlayerByBungieName/",
+                ok(json!([{ "membershipType": 3, "membershipId": "77" }])),
+            ),
+            (
+                "components=100",
+                ok(json!({ "profile": { "data": {
+                    "characterIds": ["11"], "dateLastPlayed": "2026-12-31T07:00:00Z",
+                }}})),
+            ),
+            (
+                "Character/11/",
+                ok(json!({ "activities": [
+                    past(3, 500, "2026-12-30T10:00:00Z", 1.0),
+                ]})),
+            ),
+            ("DestinyActivityDefinition/500/", name("Place")),
+            ("PostGameCarnageReport/", ok(report.clone())),
+        ];
+        let mut test = Fixed::new(rules);
+        test.tracker.command(Command::Account {
+            key: Some(Secret::new(KEY)),
+            name: "Me#0042".into(),
+        });
+        test.tracker.command(Command::Refresh);
+        test.wait(Duration::from_secs(1));
+        assert_eq!(
+            test.tracker
+                .state()
+                .runs
+                .iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>(),
+            [3],
+            "seed {seed}: setup did not load the run"
+        );
+        test.open(3);
+        let run = test
+            .tracker
+            .state()
+            .runs
+            .iter()
+            .find(|run| run.id == 3)
+            .expect("run 3");
+        let has_entries = report["entries"].as_array().is_some_and(|a| !a.is_empty());
+        match &run.report {
+            RunReport::Ready(details) => {
+                assert!(has_entries, "seed {seed}: ready without entries: {report}");
+                assert!(!details.players.is_empty(), "seed {seed}");
+                for player in &details.players {
+                    let mut hashes = std::collections::BTreeSet::new();
+                    for weapon in &player.weapons {
+                        assert_ne!(weapon.hash, 0, "seed {seed}");
+                        assert!(hashes.insert(weapon.hash), "seed {seed}");
+                    }
+                    let sorted = player.weapons.windows(2).all(|pair| {
+                        let key = |w: &RunWeapon| {
+                            (std::cmp::Reverse((w.kills, w.precision_kills)), w.hash)
+                        };
+                        key(&pair[0]) <= key(&pair[1])
+                    });
+                    assert!(sorted, "seed {seed}: weapons out of order");
+                }
+            }
+            RunReport::Failed(why) => {
+                assert!(!has_entries, "seed {seed}: failed with entries: {report}");
+                assert!(!why.is_empty(), "seed {seed}");
+            }
+            other => panic!("seed {seed}: unexpected report state {other:?}"),
+        }
+    }
+}
+
+const KEY2: &str = "fedcba9876543210fedcba9876543210";
+
+struct CheckedState {
+    expected_key: Option<String>,
+    can_send: bool,
+    moved: bool,
+    now: Instant,
+    blocked: Option<Instant>,
+    rng: Seed,
+    asked: Vec<Request>,
+    keys: Vec<String>,
+}
+
+impl CheckedState {
+    fn roll(&mut self, n: u64) -> u64 {
+        self.rng.below(n)
+    }
+}
+
+#[derive(Clone)]
+struct Checked(Arc<Mutex<CheckedState>>);
+
+fn response_for(path: &str) -> Value {
+    if path.contains("SearchDestinyPlayerByBungieName/") {
+        json!([{ "membershipType": 3, "membershipId": "77" }])
+    } else if path.contains("components=100") {
+        json!({ "profile": { "data": {
+            "characterIds": ["11", "12"], "dateLastPlayed": "2026-12-31T07:00:00Z",
+        }}})
+    } else if path.contains("components=204") {
+        json!({
+            "responseMintedTimestamp": "2026-12-31T08:00:00Z",
+            "secondaryComponentsMintedTimestamp": "2026-12-31T07:59:50.123Z",
+            "characterActivities": { "privacy": 1, "data": {
+                "11": { "dateActivityStarted": "2026-12-30T00:00:00Z", "currentActivityHash": 9 },
+                "12": { "dateActivityStarted": "2026-12-31T07:30:38Z", "currentActivityHash": 500 },
+            }},
+            "profileTransitoryData": { "data": { "partyMembers": [
+                { "membershipId": "77", "displayName": "Me" },
+                { "membershipId": "78", "displayName": "Friend" },
+            ]}},
+        })
+    } else if path.contains("DestinyActivityDefinition/") {
+        json!({ "originalDisplayProperties": { "name": "Last Wish" } })
+    } else if path.contains("InventoryItemDefinition/") {
+        json!({ "displayProperties": { "name": "Some Gun" } })
+    } else if path.contains("/Stats/Activities/") {
+        json!({ "activities": [
+            past(1, 500, "2026-12-30T10:00:00Z", 1.0),
+            past(2, 600, "2026-12-31T06:00:00Z", 0.0),
+        ]})
+    } else if path.contains("PostGameCarnageReport/") {
+        json!({ "entries": [
+            { "player": { "destinyUserInfo": { "membershipId": "77", "displayName": "Me" } },
+              "values": { "kills": stat(5.0), "deaths": stat(1.0) },
+              "extended": { "values": { "precisionKills": stat(1.0) },
+                "weapons": [{ "referenceId": 11,
+                    "values": { "uniqueWeaponKills": stat(3.0) } }] } },
+            { "player": { "destinyUserInfo": { "membershipId": "78", "displayName": "Friend" } },
+              "values": { "kills": stat(2.0), "deaths": stat(0.0) } },
+        ]})
+    } else {
+        Value::Null
+    }
+}
+
+impl Transport for Checked {
+    fn send(&mut self, request: &Request, key: &Secret) -> Answer {
+        let mut state = self.0.lock().unwrap();
+        assert!(
+            state.can_send,
+            "a request without a usable key or name: {request:?}"
+        );
+        assert_eq!(
+            state.expected_key.as_deref(),
+            Some(key.expose()),
+            "a request with another key than the account's: {request:?}"
+        );
+        if let Some(blocked) = state.blocked {
+            assert!(
+                state.now >= blocked,
+                "a request before Bungie's wait is over: {:?} at {:?}, blocked until {:?}",
+                request.path,
+                state.now,
+                blocked
+            );
+        }
+        match request.host {
+            Host::Www => {}
+            Host::Stats => assert!(
+                state.moved && request.path.contains("/PostGameCarnageReport/"),
+                "a request to the second host for {:?}",
+                request.path
+            ),
+        }
+        state.asked.push(request.clone());
+        state.keys.push(key.expose().to_owned());
+
+        if request.host == Host::Www
+            && request.path.contains("/PostGameCarnageReport/")
+            && !state.moved
+            && state.roll(100) < 35
+        {
+            state.moved = true;
+            return Ok(Response {
+                status: 302,
+                body: Vec::new(),
+            });
+        }
+        let roll = state.roll(100);
+        if roll < 18 {
+            let waits = [60u64, 300, 5000];
+            let wait = waits[state.roll(3) as usize];
+            state.blocked = Some(state.now + Duration::from_secs(wait.min(3600)));
+            let body = json!({ "ErrorCode": 36, "ThrottleSeconds": wait, "Message": "SECRET" });
+            return Ok(Response {
+                status: 200,
+                body: body.to_string().into_bytes(),
+            });
+        }
+        let throttle = if roll < 35 {
+            let waits = [0u64, 1, 5, 50, 5000];
+            waits[state.roll(5) as usize]
+        } else {
+            0
+        };
+        if throttle > 0 {
+            state.blocked = Some(state.now + Duration::from_secs(throttle.min(3600)));
+        }
+        let body = json!({
+            "Response": response_for(&request.path),
+            "ErrorCode": 1,
+            "ThrottleSeconds": throttle,
+        });
+        Ok(Response {
+            status: 200,
+            body: body.to_string().into_bytes(),
+        })
+    }
+}
+
+#[test]
+fn random_commands_keep_hosts_keys_and_waits() {
+    let fixed_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_703_990);
+    for seed in 1..=12u64 {
+        let base = Instant::now();
+        let shared = Arc::new(Mutex::new(CheckedState {
+            expected_key: Some(KEY.into()),
+            can_send: true,
+            moved: false,
+            now: base,
+            blocked: None,
+            rng: Seed::new(seed.wrapping_add(0x5EED)),
+            asked: Vec::new(),
+            keys: Vec::new(),
+        }));
+        let mut tracker = Tracker::new(Box::new(Checked(shared.clone())));
+        tracker.command(Command::Account {
+            key: Some(Secret::new(KEY)),
+            name: "Me#0042".into(),
+        });
+        tracker.command(Command::Refresh);
+        let mut rng = Seed::new(seed);
+        let mut now = base;
+        for round in 0..120 {
+            if rng.chance(85) {
+                match rng.below(100) {
+                    0..=24 => {
+                        let key = match rng.below(3) {
+                            0 => None,
+                            1 => Some(KEY),
+                            _ => Some(KEY2),
+                        };
+                        let name =
+                            ["Me#0042", "Other#1", "", "Bad", "Me#12345"][rng.below(5) as usize];
+                        {
+                            let mut state = shared.lock().unwrap();
+                            state.expected_key = key.map(str::to_owned);
+                            state.can_send = key.is_some() && parse_name(name).is_some();
+                        }
+                        tracker.command(Command::Account {
+                            key: key.and_then(parse_key),
+                            name: name.into(),
+                        });
+                    }
+                    25..=39 => tracker.command(Command::Playing(rng.below(2) == 0)),
+                    40..=54 => tracker.command(Command::Refresh),
+                    55..=74 => {
+                        let id = [Some(1), Some(2), Some(999), None][rng.below(4) as usize];
+                        tracker.command(Command::OpenRun(id));
+                    }
+                    _ => {
+                        let player =
+                            [Some(0), Some(1), Some(2), Some(99), None][rng.below(5) as usize];
+                        tracker.command(Command::OpenPlayer(player));
+                    }
+                }
+            }
+            let advance = if rng.chance(70) {
+                rng.below(1000)
+            } else {
+                rng.below(120_000)
+            };
+            now += Duration::from_millis(advance);
+            shared.lock().unwrap().now = now;
+            let mut ran = 0;
+            loop {
+                shared.lock().unwrap().now = now;
+                match tracker.step(Now {
+                    instant: now,
+                    time: fixed_time,
+                }) {
+                    Some(due) if due <= now => {
+                        ran += 1;
+                        assert!(ran <= 100, "seed {seed} round {round}: step never settles");
+                    }
+                    _ => break,
+                }
+            }
+            let state = tracker.state();
+            assert!(
+                state.runs.len() <= MAX_RUNS + 1,
+                "seed {seed} round {round}"
+            );
+            let mut ids = std::collections::BTreeSet::new();
+            for run in &state.runs {
+                assert!(ids.insert(run.id), "seed {seed}: run {} twice", run.id);
+                if let RunReport::Ready(details) = &run.report {
+                    assert!(!details.players.is_empty(), "seed {seed}");
+                    for player in &details.players {
+                        let mut hashes = std::collections::BTreeSet::new();
+                        for weapon in &player.weapons {
+                            assert_ne!(weapon.hash, 0, "seed {seed}");
+                            assert!(hashes.insert(weapon.hash), "seed {seed}");
+                        }
+                    }
+                }
+            }
+        }
+        let state = shared.lock().unwrap();
+        assert!(!state.asked.is_empty(), "seed {seed}: nothing was asked");
+        assert!(state
+            .asked
+            .iter()
+            .all(|request| request.host == Host::Www
+                || request.path.contains("/PostGameCarnageReport/")));
+        assert_eq!(state.asked.len(), state.keys.len());
+    }
+}
+
 #[test]
 fn the_worker_publishes_and_stops() {
     struct Counted {

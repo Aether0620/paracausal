@@ -2943,6 +2943,225 @@ fn a_search_ends_a_capture_and_tells_the_window() {
     assert_eq!(test.shared.take_events(), [AppEvent::CaptureEnded]);
 }
 
+#[test]
+fn a_failed_search_keeps_the_found_slots_that_were_saved_before() {
+    let mut test = before_search();
+    test.ui(UiCommand::FindSlots);
+    test.wait(Duration::from_secs(40));
+    let found = found_slots(test.shared.take_events());
+    let [found] = &found[..] else {
+        panic!("not one result: {found:?}");
+    };
+    let mut settings = test.controller.settings.clone();
+    settings.swaps.found_slots = Some(found.clone());
+    settings.sanitize();
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    let saved = test.world.get().saved.clone().unwrap();
+    assert_eq!(saved.swaps.found_slots.as_ref(), Some(found));
+
+    // A search without a window fails and leaves the saved result alone.
+    test.world.get().game.window = None;
+    test.ui(UiCommand::FindSlots);
+    test.wait(Duration::from_secs(10));
+    let search = test.snapshot().slot_search.clone().unwrap();
+    assert!(search.failed && !search.running, "{search:?}");
+    assert_eq!(found_slots(test.shared.take_events()), []);
+    assert_eq!(
+        test.controller.settings.swaps.found_slots.as_ref(),
+        Some(found)
+    );
+    let saved = test.world.get().saved.clone().unwrap();
+    assert_eq!(saved.swaps.found_slots.as_ref(), Some(found));
+    assert!(!test.running(MacroId::SlotFinder));
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.world.get().watching);
+}
+
+#[test]
+fn a_search_ends_a_key_capture_but_not_when_it_cannot_start() {
+    let mut test = before_search();
+    test.calls();
+    test.ui(UiCommand::StartKeyCapture(bind(ModuleId::Dl3074)));
+    assert!(test.controller.key_capture.is_some());
+    assert!(test.calls().contains(&"capture keys true".to_owned()));
+
+    // A search that cannot start leaves the capture going.
+    test.set(ModuleId::GamePause, true);
+    test.ui(UiCommand::FindSlots);
+    assert!(!test.running(MacroId::SlotFinder));
+    assert!(test.controller.key_capture.is_some());
+    assert!(!test.calls().contains(&"capture keys false".to_owned()));
+    assert_eq!(test.shared.take_events(), []);
+
+    test.set(ModuleId::GamePause, false);
+    test.calls();
+    test.ui(UiCommand::FindSlots);
+    assert!(test.running(MacroId::SlotFinder));
+    assert!(test.controller.key_capture.is_none());
+    let calls = test.calls();
+    assert!(
+        calls.contains(&"capture keys false".to_owned()),
+        "{calls:?}"
+    );
+    assert_eq!(test.shared.take_events(), [AppEvent::CaptureEnded]);
+}
+
+#[test]
+fn a_search_with_blocks_on_shuts_down_cleanly_even_with_panics() {
+    let steps = ["stop scripts", "resume", "release all", "save"];
+    for panic in std::iter::once(None).chain(steps.into_iter().map(Some)) {
+        let mut test = before_search();
+        for module in [
+            ModuleId::Dl3074,
+            ModuleId::Ul27k,
+            ModuleId::Block30k,
+            ModuleId::Block7500,
+        ] {
+            test.set(module, true);
+        }
+        test.ui(UiCommand::FindSlots);
+        test.wait(Duration::from_millis(700));
+        assert!(test.running(MacroId::SlotFinder));
+        let on: Vec<Switch> = test
+            .controller
+            .switches
+            .iter()
+            .filter(|(_, state)| state.since.is_some())
+            .map(|(switch, _)| *switch)
+            .collect();
+        assert!(!on.is_empty());
+        if let Some(step) = panic {
+            test.world.get().panic.push(step);
+        }
+        test.forget();
+        test.controller.shutdown(test.now);
+
+        let state = test.world.get();
+        let commands = state.commands.clone();
+        let calls = state.calls.clone();
+        let held = state.held.clone();
+        let frozen = state.frozen;
+        let saved = state.saved.is_some();
+        drop(state);
+        for switch in &on {
+            assert!(
+                commands.contains(&Command::Set(*switch, false)),
+                "{panic:?}: {switch:?} was not turned off: {commands:?}"
+            );
+        }
+        for step in ["release all", "stop scripts", "stop engine", "save"] {
+            assert!(
+                calls.iter().any(|call| call == step),
+                "{panic:?}: {step} was not done: {calls:?}"
+            );
+        }
+        assert!(held.is_empty(), "{panic:?}: input is still held: {held:?}");
+        if panic != Some("resume") {
+            assert!(!frozen, "{panic:?}: the game is still frozen");
+        }
+        if panic != Some("save") {
+            assert!(saved, "{panic:?}: settings were not saved");
+        }
+        assert_eq!(found_slots(test.shared.take_events()), [], "{panic:?}");
+        assert!(!test.running(MacroId::SlotFinder), "{panic:?}");
+        assert_eq!(
+            test.controller.settings.swaps.found_slots,
+            Some(old_slots()),
+            "{panic:?}"
+        );
+    }
+}
+
+#[test]
+fn found_slots_are_used_by_every_profile_and_by_quick_swap() {
+    let found = limiter_model::FoundSlots {
+        version: limiter_model::FoundSlots::VERSION,
+        width: 1280,
+        height: 720,
+        points: (0..12)
+            .map(|index| limiter_model::WindowPoint {
+                x: 30 + index,
+                y: 40 + index * 2,
+            })
+            .collect(),
+        open_mark: None,
+    };
+    let mut settings = ready_settings();
+    settings.swaps.found_slots = Some(found.clone());
+    // The second profile uses loadout 3 only.
+    settings.swaps.profiles[1] = settings.swaps.profiles[0].clone();
+    settings.swaps.profiles[1].slots[1].enabled = false;
+    settings.swaps.profiles[1].slots[2].enabled = true;
+    // QuickSwap to loadout 2.
+    settings.swaps.quick_swap.slots[1].enabled = true;
+    settings.swaps.quick_swap.slots[1].bind = Chord::new(["F5"]);
+    let mut test = Test::with(settings, true, |fake| {
+        prepare(fake);
+        fake.game.window = Some(HALF);
+    });
+    let at = |index: usize| {
+        let point = found.points[index];
+        format!("move {} {}", point.x + HALF.x, point.y + HALF.y)
+    };
+
+    let swap1 = KeyTarget::Swap(SwapProfileId::Numbered(1));
+    test.fire(swap1);
+    test.wait(Duration::from_secs(2));
+    let calls = test.calls();
+    assert!(calls.contains(&at(2)), "{:?} is not {}", calls, at(2));
+    assert!(!calls.contains(&at(0)), "the defaults were used: {calls:?}");
+    test.fire(swap1);
+    assert!(!test.running(MacroId::Swap));
+    test.wait(Duration::from_millis(100));
+    assert!(test.world.get().held.is_empty());
+
+    let quick = KeyTarget::QuickSwap(1);
+    test.fire(quick);
+    test.wait(Duration::from_millis(20));
+    let request = *test.world.get().samples.last().unwrap();
+    assert_eq!(request.area, SampleArea::Inventory);
+    let event = Event::BorderSample {
+        id: request.id,
+        white: 10,
+    };
+    test.controller
+        .message(Message::Sample(request.owner, event), test.now);
+    test.calls();
+    test.wait(Duration::from_millis(1200));
+    let calls = test.calls();
+    assert!(calls.contains(&at(1)), "{:?} is not {}", calls, at(1));
+    test.wait(Duration::from_secs(1));
+    assert!(!test.running(MacroId::Swap));
+    assert!(test.world.get().held.is_empty());
+}
+
+#[test]
+fn a_settings_change_during_a_search_does_not_stop_it() {
+    let mut test = before_search();
+    test.ui(UiCommand::FindSlots);
+    test.wait(Duration::from_secs(2));
+    assert!(test.running(MacroId::SlotFinder));
+    let mut settings = test.controller.settings.clone();
+    settings.swaps.found_slots = None;
+    settings.general.volume = 0;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    assert!(test.running(MacroId::SlotFinder));
+    test.wait(Duration::from_secs(40));
+    let found = found_slots(test.shared.take_events());
+    let [found] = &found[..] else {
+        panic!("not one result: {found:?}");
+    };
+    assert_eq!((found.width, found.height), (1280, 720));
+    assert_eq!(found.points.len(), 12);
+    assert!(!test.running(MacroId::SlotFinder));
+    assert!(test.world.get().held.is_empty());
+    // What the user changed stays changed until the window saves the result.
+    assert_eq!(test.controller.settings.swaps.found_slots, None);
+    assert_eq!(test.controller.settings.general.volume, 0);
+    let saved = test.world.get().saved.clone().unwrap();
+    assert_eq!(saved.general.volume, 0);
+}
+
 // ---- The pace of a swap ----
 
 /// A 30K connection that sends every loadout the user clicks.

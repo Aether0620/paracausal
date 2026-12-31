@@ -103,9 +103,37 @@ pub fn tcp(port: u16, segment: Segment) -> RawPacket {
 }
 
 pub fn tcp_with(port: u16, segment: Segment, id: u16, fill: &[u8]) -> RawPacket {
-    let (source, target, _, _) = ends(PEER, port, segment.inbound);
+    tcp_on(LOCAL_PORT, PEER, port, segment, id, fill)
+}
+
+pub fn tcp_on(
+    local_port: u16,
+    peer: [u8; 4],
+    port: u16,
+    segment: Segment,
+    id: u16,
+    fill: &[u8],
+) -> RawPacket {
+    let (source, target) = if segment.inbound {
+        (peer, LOCAL)
+    } else {
+        (LOCAL, peer)
+    };
+    let (from, to) = if segment.inbound {
+        (port, local_port)
+    } else {
+        (local_port, port)
+    };
+    let mut body = Vec::new();
+    body.extend(from.to_be_bytes());
+    body.extend(to.to_be_bytes());
+    body.extend(segment.seq.to_be_bytes());
+    body.extend(segment.ack.to_be_bytes());
+    body.extend([5 << 4, segment.flags, 0x12, 0x34, 0, 0, 0, 0]);
+    body.extend(fill);
+    body.resize(20 + segment.length.max(fill.len()), 0x55);
     RawPacket {
-        data: ipv4(6, source, target, id, &tcp_body(port, segment, fill)),
+        data: ipv4(6, source, target, id, &body),
         addr: addr(segment.inbound),
     }
 }

@@ -20,7 +20,7 @@ const PITCH: i32 = 64;
 const SIZE: i32 = 58;
 
 /// Destiny with 12 loadout slots.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Destiny {
     slots: usize,
     /// Presses of the loadout key before the page opens. `None` = never.
@@ -369,6 +369,88 @@ fn captured_points_come_first_then_found_then_defaults() {
     assert_eq!(defaults[0].unwrap().x, table[0].x + 100);
     assert!(defaults[11].is_some() && defaults[12].is_none());
     assert_eq!(slot_points(&captured, Some(&found), None), captured);
+}
+
+fn random_game(rng: &mut Rng) -> Destiny {
+    let slots = [6usize, 8, 10, 12][rng.below(4) as usize];
+    let max_dull = slots * 40 / 100;
+    let count = rng.between(0, max_dull as u64) as usize;
+    let mut dull = Vec::new();
+    while dull.len() < count {
+        let index = 4 + rng.below((slots - 4) as u64) as usize;
+        if !dull.contains(&index) {
+            dull.push(index);
+        }
+    }
+    dull.sort_unstable();
+    let mut nudges: Vec<u64> = (0..rng.below(4)).map(|_| rng.between(100, 3000)).collect();
+    nudges.sort_unstable();
+    Destiny {
+        slots,
+        page_after: Some(rng.between(1, 8) as usize),
+        nudges,
+        ..Destiny::new()
+    }
+}
+
+#[test]
+fn random_destinies_either_find_the_slots_or_fail_cleanly() {
+    for seed in 1..=3u64 {
+        let mut rng = Rng::new(seed);
+        if seed % 3 != 0 {
+            let game = random_game(&mut rng);
+            let label = format!("seed {seed}: {game:?}");
+            let expected = game.slots;
+            let (mut m, world) = game.play(60_000);
+            let status = m.status();
+            assert_eq!(
+                status.state,
+                RunState::Ended(EndReason::Completed),
+                "{label}: {status:?}"
+            );
+            assert_eq!(m.failure(), None, "{label}");
+            let found = m.take_found().expect("no slots");
+            assert_eq!((found.width, found.height), (1280, 720), "{label}");
+            assert_eq!(found.points.len(), expected, "{label}");
+            for (index, point) in found.points.iter().enumerate() {
+                let real = Destiny::slot(index);
+                let off = (point.x + 100).abs_diff(real.x) + (point.y + 50).abs_diff(real.y);
+                assert!(off <= 2, "{label}: {point:?} is not {real:?}");
+            }
+            assert!(found.open_mark.is_some(), "{label}");
+            assert_eq!(world.times(|a| *a == Action::Press(F1)).len() % 2, 0);
+            world.assert_clean(&m);
+        } else {
+            let mut game = random_game(&mut rng);
+            let (text, expect_slots) = if seed == 3 {
+                game.moves_at = rng.between(2500, 3500);
+                ("moved or resized", None)
+            } else {
+                game.dull = (2..game.slots).collect();
+                ("only", Some(game.slots))
+            };
+            let label = format!("seed {seed}: {game:?}");
+            let (mut m, world) = game.play(120_000);
+            assert_eq!(
+                m.status().state,
+                RunState::Ended(EndReason::TimedOut),
+                "{label}: {:?}",
+                m.status()
+            );
+            let failure = m.failure().expect("no failure").to_owned();
+            assert!(failure.contains(text), "{label}: {failure}");
+            assert_eq!(m.status().text, failure, "{label}");
+            assert_eq!(m.take_found(), None, "{label}");
+            if let Some(slots) = expect_slots {
+                assert!(
+                    failure.contains(&format!("of {slots}")),
+                    "{label}: {failure}"
+                );
+            }
+            assert_eq!(world.times(|a| *a == Action::Press(F1)).len() % 2, 0);
+            world.assert_clean(&m);
+        }
+    }
 }
 
 #[test]

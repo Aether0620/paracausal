@@ -13,7 +13,7 @@ const FIRST_CLICK: u64 = 325;
 
 /// The game and its server: a click on a loadout that is not equipped sends
 /// 2400 bytes in two parts.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Link {
     /// From the click to the send.
     delay: u64,
@@ -521,6 +521,90 @@ fn stopping_anywhere_cleans_up() {
                 ..five(pace)
             };
             stop_everywhere(1800, 13, |time| link.play(settings.clone(), time));
+        }
+    }
+}
+
+#[test]
+fn random_links_settings_and_stops_always_clean_up() {
+    for seed in 1..=40u64 {
+        let mut rng = Rng::new(seed);
+        let pace = [Pace::Sent, Pace::Applied, Pace::Fixed][rng.below(3) as usize];
+        let end_on = if rng.chance(70) {
+            EndOn::Sent {
+                count: rng.between(1, 5) as u32,
+                at_most: ms(rng.between(400, 1500)),
+            }
+        } else {
+            EndOn::Time {
+                duration: ms(rng.between(100, 700)),
+            }
+        };
+        let settings = SwapProfile {
+            pace,
+            end_on,
+            click_delay: ms(rng.between(15, 80)),
+            click_hold: ms(rng.between(0, 15)),
+            close_inventory: rng.chance(50),
+            ports: SwapPorts {
+                up_3074: rng.chance(50),
+                up_27k: rng.chance(50),
+                down_3074: rng.chance(50),
+                down_27k: rng.chance(50),
+                auto_disable_buffering: rng.chance(50),
+                ..SwapPorts::default()
+            },
+            ..profile()
+        };
+        let mut deaf = BTreeSet::new();
+        for _ in 0..rng.below(3) {
+            deaf.insert(rng.below(8) as usize);
+        }
+        let link = Link {
+            delay: rng.between(0, 60),
+            answer: if rng.chance(75) {
+                Some(rng.between(0, 100))
+            } else {
+                None
+            },
+            deaf,
+            dead: if rng.chance(25) {
+                Some(rng.between(1, 6) as u8)
+            } else {
+                None
+            },
+            connected: rng.chance(80),
+        };
+        let label = format!("seed {seed}: {pace:?}, {end_on:?}, {link:?}");
+        if rng.chance(50) {
+            // The whole run ends by itself and leaves nothing behind.
+            let (m, world) = link.play(settings, 8000);
+            assert!(
+                matches!(m.status().state, RunState::Ended(_)),
+                "{label}: {:?}",
+                m.status()
+            );
+            world.assert_clean(&m);
+        } else {
+            // Stopped somewhere in the middle, by cancelling or losing focus.
+            let until = rng.between(0, 2000);
+            let (mut m, mut world) = link.play(settings, until);
+            let running = m.status().state == RunState::Running;
+            let reason = if rng.chance(50) {
+                world.cancel(&mut m);
+                EndReason::Cancelled
+            } else {
+                world.send(&mut m, Event::Focus(false));
+                EndReason::FocusLost
+            };
+            if running {
+                assert_eq!(m.status().state, RunState::Ended(reason), "{label}");
+            }
+            world.assert_clean(&m);
+            let count = world.log.len();
+            world.run_to(&mut m, world.elapsed() + 10_000);
+            assert!(m.cancel(world.now).is_empty(), "{label}");
+            assert_eq!(world.log.len(), count, "{label}: acted after stopping");
         }
     }
 }

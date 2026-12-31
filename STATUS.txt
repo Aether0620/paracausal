@@ -1,9 +1,9 @@
 Limiter build status
 Last updated: 2026-12-31
 
-Items 1 to 26 of the next version are written. Items 20 and 21 (finding the
-loadouts, and the pace of swaps) are the newest and have not been tried in the
-game. The user has tried two previews, both from before items 19 to 26.
+Items 1 to 26 of the next version are built and reviewed. Items 19 to 26 are
+waiting for the user's check: the two previews the user has tried were both from
+before them, so they have not been seen on screen or tried in the game.
 No block or macro has been confirmed in the game.
 
 Confirmed by the user in preview 1
@@ -24,7 +24,8 @@ off in that preview and are not confirmed.
 NEXT VERSION
 This is the only to-do list. Every item is "to do" until it is verified.
 "Written" = code and tests are done, but nobody has confirmed it in the running
-app. "Not started" = no code yet. For what the user has confirmed, see above.
+app. "Built and reviewed" = the same, and the code has been reviewed. For what
+the user has confirmed, see above.
 
 Reported by the user
  1. [to do] Remove the FPS cap option (the Frame Limit module). Written.
@@ -83,50 +84,55 @@ After the preview
 18. [confirmed by the user] Always start as administrator, after the normal
     Windows question.
 
-Requested after preview 2
+Requested after preview 2. Items 19 to 26 are all built and reviewed, and waiting
+for the user's check.
 19. [to do] Home > Instance: remove the 30K speed and run timer rows. Only from
-    Home: the port speeds and timers on the overlay stay. Written.
+    Home: the port speeds and timers on the overlay stay.
+    Built and reviewed.
 20. [to do] Swaps: detect the loadout positions automatically and save them, as
     DarkLimiter does, so that the user does not have to set coordinates for
-    each loadout. Written, not tried in the game: "Find my loadouts" on the
-    Swaps page. It opens the loadout page, looks for the slots, moves the mouse
-    over them to check, and never clicks. The result is saved once for all
-    profiles and only used while Destiny's window has the same size. Points
-    captured by hand go first; without either, slots 1 to 12 have defaults.
+    each loadout. Built and reviewed, not tried in the game: "Find my
+    loadouts" on the Swaps page. It opens the loadout page, looks for the
+    slots, moves the mouse over them to check, and never clicks. The result is
+    saved once for all profiles and only used while Destiny's window has the
+    same size. Points captured by hand go first; without either, slots 1 to 12
+    have defaults.
 21. [to do] Swaps: go to the next swap when the loadout has actually applied, as
-    DarkLimiter does, instead of after a fixed time. Written, not tried in the
-    game: Swaps > Timing > Next click, for each profile. "Sent" (the default)
-    waits until the game has sent the loadout, "Confirmed" until the server has
-    confirmed it, "Timer" only for the click delay. QuickSwap keeps its fixed
-    pace. The result with all its numbers stays on the Swaps page.
+    DarkLimiter does, instead of after a fixed time. Built and reviewed, not
+    tried in the game: Swaps > Timing > Next click, for each profile. "Sent"
+    (the default) waits until the game has sent the loadout, "Confirmed" until
+    the server has confirmed it, "Timer" only for the click delay. QuickSwap
+    keeps its fixed pace. The result with all its numbers stays on the Swaps
+    page.
     Note: Dark itself does not wait for each loadout. It clicks at a set pace,
     counts what the game sends, and checks only the ending loadout.
 22. [to do] Home: move the status items into a small, compact version on the
-    title bar. Written: Driver, Admin and Destiny, and a running swap with a
-    button to stop it. A problem is red, with the full text on hover and in a
-    card on Home.
+    title bar. Built and reviewed: Driver, Admin and Destiny, and a running swap
+    with a button to stop it. A problem is red, with the full text on hover and
+    in a card on Home.
 23. [to do] Home > Bungie: a switch between completed runs and all runs.
-    Written. Shows all at first.
+    Built and reviewed. Shows all at first.
     User feedback on preview 2: a list that scrolls instead of only 5 runs.
-    Written: the last 50 runs of all characters together, 7 rows at once.
-    "Completed" shows those of them that were completed.
+    Built and reviewed: the last 50 runs of all characters together, 7 rows at
+    once. "Completed" shows those of them that were completed.
 24. [to do] Home > Bungie: clicking a run opens a floating window with the run's
-    details, similar to https://raidhub.io/. Written: a panel inside Limiter's
-    window that can be moved, without pictures. Opening a player's row shows
-    their weapons with kills and precision kills, most kills first. The names of
-    the weapons are looked up only for that player. What Bungie does not say is a
-    dash.
+    details, similar to https://raidhub.io/. Built and reviewed: a panel inside
+    Limiter's window that can be moved, without pictures. Opening a player's row
+    shows their weapons with kills and precision kills, most kills first. The
+    names of the weapons are looked up only for that player. What Bungie does not
+    say is a dash.
     User feedback on preview 2: clicking a run said "Bungie has no report for
     this run". The cause is still unconfirmed: that preview showed the same text
-    for almost every failure. Written: each failure has a text of its own, with
-    the numbers of an unexpected error. If www.bungie.net redirects a report,
-    Limiter asks stats.bungie.net. That it does so is a guess so far.
+    for almost every failure. Built and reviewed: each failure has a text of its
+    own, with the numbers of an unexpected error. If www.bungie.net redirects a
+    report, Limiter asks stats.bungie.net. That it does so is a guess so far.
 25. [to do] Overlay: elements scale in size, with a lower and an upper limit, so
-    that they are never barely visible or too large. Written: the size follows
-    the height of the game, times the user's 75 to 175 %.
+    that they are never barely visible or too large. Built and reviewed: the size
+    follows the height of the game, times the user's 75 to 175 %.
 26. [to do] Overlay: the user can choose the colour and the background colour of
     overlay elements, separately from the accent and background colours of the
-    app. Written: one pair for the overlay, and one for each widget if wanted.
+    app. Built and reviewed: one pair for the overlay, and one for each widget if
+    wanted.
 
 Dropped by the user
     Damage UL Slow
@@ -301,6 +307,9 @@ pace of swaps (item 21)
   whether "confirmed" by the server really means equipped, also while 3074 or
   27K is blocked.
   please pass on the result on the Swaps page: clicks, sent, confirmed, missed.
+  whether the first click comes too early. A swap starts to click when a marker
+  point on the loadout page is bright, and bright scenery at that point can look
+  the same. Only with slots from Find my loadouts.
 75 Damage, GroundSkate, Wish Wall, 7500 Smooth release
   everything: the times, whether Destiny takes the sent keys and mouse
   movement, and whether the guns are found on the screen.
@@ -355,6 +364,15 @@ Known limits
 Game Pause and Task Manager
   End task may also end the helper that unfreezes the game. Turn Game Pause off
   first.
+Game Pause and macros
+  turning it on stops Wish Wall and Find my loadouts, but not a running swap.
+late send in a swap
+  if the game sends the loadout of a missed click late, it can be counted for the
+  next click.
+run reports after a redirect
+  once www.bungie.net has redirected one report, all come from stats.bungie.net
+  until Limiter is restarted. If that cannot be reached, "Try again" does not go
+  back to www.bungie.net.
 packet worker crash
   trying again restarts all four port groups and turns other blocks off.
 size filters after a driver failure

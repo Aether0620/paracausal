@@ -483,3 +483,219 @@ fn hotkeys_skip_timer_binds_while_the_timer_is_off() {
     s.general.first_input_timer = true;
     assert_eq!(s.hotkeys().len(), 2);
 }
+
+#[test]
+fn old_swap_fields_and_a_damaged_found_slots_keep_unrelated_settings() {
+    let mut file = json!({
+        "version": 2,
+        "swaps": {
+            "profiles": [{
+                "end_on": "sent", "sent_count": 3, "sent_size": 900,
+                "sent_tolerance": 12, "click_delay_ms": 33,
+            }],
+            "skip": { "sent_size": 7, "sent_tolerance": 7 },
+            "found_slots": {
+                "version": 1, "width": 2560, "height": 1440,
+                "points": [{ "x": -5, "y": 10 }],
+            },
+        },
+        "modules": { "ron_30k": { "trigger_size": 900 } },
+        "general": { "volume": 55 },
+        "overlay": { "net_monitor": { "x": 0.25 } },
+        "keybinds": { "profiles": [{ "name": "Mine" }] },
+    });
+    let loaded: Settings = serde_json::from_value(file.clone()).unwrap();
+    assert_eq!(loaded.swaps.found_slots, None);
+    let profile = &loaded.swaps.profiles[0];
+    assert_eq!(
+        (profile.end_on, profile.sent_count, profile.click_delay_ms),
+        (SwapEnd::Sent, 3, 33)
+    );
+    assert_eq!(loaded.modules.ron_30k.trigger_size, 900);
+    assert_eq!(loaded.general.volume, 55);
+    assert_eq!(loaded.overlay.net_monitor.x, 0.25);
+    assert_eq!(loaded.keybinds.profiles[0].name, "Mine");
+    let saved = serde_json::to_string(&loaded).unwrap();
+    assert!(!saved.contains("sent_size") && !saved.contains("sent_tolerance"));
+    assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), loaded);
+    let mut sanitized = loaded.clone();
+    sanitized.sanitize();
+    assert_eq!(sanitized, loaded, "loading then sanitizing changes nothing");
+
+    // With good found slots the old fields are still dropped and the rest kept.
+    file["swaps"]["found_slots"] = serde_json::to_value(found_slots()).unwrap();
+    let kept: Settings = serde_json::from_value(file).unwrap();
+    assert_eq!(kept.swaps.found_slots, Some(found_slots()));
+    assert_eq!(kept.modules.ron_30k.trigger_size, 900);
+    assert_eq!(kept.general.volume, 55);
+    assert_eq!(kept.overlay.net_monitor.x, 0.25);
+    let saved = serde_json::to_string(&kept).unwrap();
+    assert!(!saved.contains("sent_size") && !saved.contains("sent_tolerance"));
+    let mut sanitized = kept.clone();
+    sanitized.sanitize();
+    assert_eq!(sanitized, kept);
+}
+
+#[test]
+fn only_found_slots_that_fit_the_rules_are_kept() {
+    fn point(x: i32, y: i32) -> WindowPoint {
+        WindowPoint { x, y }
+    }
+    let mut smallest = FoundSlots {
+        version: FoundSlots::VERSION,
+        width: 200,
+        height: 200,
+        points: vec![point(0, 0), point(199, 199)],
+        open_mark: Some(point(199, 0)),
+    };
+    let largest = FoundSlots {
+        version: FoundSlots::VERSION,
+        width: 16_384,
+        height: 16_384,
+        points: (0..20).map(|n| point(16_383 - n, n * 800)).collect(),
+        open_mark: Some(point(0, 16_383)),
+    };
+    for found in [smallest.clone(), largest.clone()] {
+        let mut s = Settings::default();
+        s.swaps.found_slots = Some(found.clone());
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Settings>(&text)
+                .unwrap()
+                .swaps
+                .found_slots,
+            Some(found.clone())
+        );
+        let mut loaded: Settings = serde_json::from_str(&text).unwrap();
+        loaded.sanitize();
+        assert_eq!(loaded.swaps.found_slots, Some(found));
+    }
+
+    type Damage = (&'static str, fn(&mut FoundSlots));
+    let bad: Vec<Damage> = vec![
+        ("version 0", |f| f.version = 0),
+        ("version 2", |f| f.version = 2),
+        ("version max", |f| f.version = u32::MAX),
+        ("width too small", |f| f.width = 199),
+        ("width too large", |f| f.width = 16_385),
+        ("height too small", |f| f.height = 199),
+        ("height too large", |f| f.height = 16_385),
+        ("width zero", |f| f.width = 0),
+        ("height max", |f| f.height = u32::MAX),
+        ("no points", |f| f.points.clear()),
+        ("too many points", |f| f.points = vec![point(1, 1); 21]),
+        ("x below zero", |f| f.points[1].x = -1),
+        ("y below zero", |f| f.points[1].y = -1),
+        ("x min", |f| f.points[1].x = i32::MIN),
+        ("y max", |f| f.points[1].y = i32::MAX),
+        ("mark x outside", |f| f.open_mark = Some(point(200, 5))),
+        ("mark y outside", |f| f.open_mark = Some(point(5, 200))),
+    ];
+    for (name, damage) in bad {
+        let mut found = smallest.clone();
+        damage(&mut found);
+        let mut s = Settings::default();
+        s.swaps.found_slots = Some(found.clone());
+        let text = serde_json::to_string(&s).unwrap();
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.swaps.found_slots, None, "{name}");
+        let mut sanitized = s;
+        sanitized.sanitize();
+        assert_eq!(sanitized.swaps.found_slots, None, "{name}");
+    }
+    // A mark is optional, and the edge pixels are inside.
+    smallest.open_mark = None;
+    let mut s = Settings::default();
+    s.swaps.found_slots = Some(smallest);
+    s.sanitize();
+    assert!(s.swaps.found_slots.is_some());
+    let mut edge = largest;
+    edge.points = vec![point(0, 0), point(16_383, 16_383)];
+    edge.open_mark = None;
+    let mut s = Settings::default();
+    s.swaps.found_slots = Some(edge.clone());
+    s.sanitize();
+    assert_eq!(s.swaps.found_slots, Some(edge));
+}
+
+#[test]
+fn overlay_widget_values_are_clamped_for_every_widget() {
+    let names = [
+        "badges",
+        "activity_timer",
+        "run_timer",
+        "first_input_timer",
+        "net_monitor",
+        "key_display",
+        "macro_status",
+        "notifications",
+    ];
+    let extremes = [
+        (-5.0, 9.0, 0.0, -3.0),
+        (5.0, -9.0, 1e30, 9.0),
+        (-1e30, 1e30, -1e30, 1e30),
+    ];
+    for (name, id) in names.into_iter().zip(WidgetId::ALL) {
+        for (x, y, scale, opacity) in extremes {
+            let mut widgets = serde_json::Map::new();
+            widgets.insert(
+                name.into(),
+                json!({ "x": x, "y": y, "scale": scale, "opacity": opacity }),
+            );
+            let loaded: Settings = serde_json::from_value(json!({ "overlay": widgets })).unwrap();
+            let w = loaded.overlay.widget(id);
+            assert!((0.0..=1.0).contains(&w.x), "{name}: x {}", w.x);
+            assert!((0.0..=1.0).contains(&w.y), "{name}: y {}", w.y);
+            assert!(
+                (WIDGET_SCALE.0..=WIDGET_SCALE.1).contains(&w.scale),
+                "{name}: scale {}",
+                w.scale
+            );
+            assert!(
+                (0.1..=1.0).contains(&w.opacity),
+                "{name}: opacity {}",
+                w.opacity
+            );
+        }
+        // Not-a-number and infinities cannot be saved, and sanitize must fix them.
+        let mut s = Settings::default();
+        let w = s.overlay.widget_mut(id);
+        w.x = f32::NAN;
+        w.y = f32::INFINITY;
+        w.scale = f32::NEG_INFINITY;
+        w.opacity = f32::NAN;
+        s.sanitize();
+        let w = s.overlay.widget(id);
+        assert!(w.x.is_finite() && (0.0..=1.0).contains(&w.x), "{name}");
+        assert!(w.y.is_finite() && (0.0..=1.0).contains(&w.y), "{name}");
+        assert!(
+            w.scale.is_finite() && (WIDGET_SCALE.0..=WIDGET_SCALE.1).contains(&w.scale),
+            "{name}"
+        );
+        assert!(
+            w.opacity.is_finite() && (0.1..=1.0).contains(&w.opacity),
+            "{name}"
+        );
+    }
+
+    // Values at the edges stay as they are, also after saving and loading.
+    for (x, y, scale, opacity) in [
+        (0.0, 0.0, WIDGET_SCALE.0, 0.1),
+        (1.0, 1.0, WIDGET_SCALE.1, 1.0),
+    ] {
+        let mut s = Settings::default();
+        for id in WidgetId::ALL {
+            let w = s.overlay.widget_mut(id);
+            w.x = x;
+            w.y = y;
+            w.scale = scale;
+            w.opacity = opacity;
+        }
+        let text = serde_json::to_string(&s).unwrap();
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded, s);
+        let mut sanitized = s.clone();
+        sanitized.sanitize();
+        assert_eq!(sanitized, s);
+    }
+}
