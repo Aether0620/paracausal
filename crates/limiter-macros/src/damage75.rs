@@ -193,10 +193,9 @@ pub struct Damage75 {
     step: Step,
     started: Option<Instant>,
     shots: u32,
+    /// After an opening press and whenever a gun shows. Not after a second press
+    /// for the same opening: that may just as well have closed it.
     inventory_open: bool,
-    /// The inventory key can be pressed again if no gun shows up. Only once it is
-    /// known to work: else it could close a menu with an unknown gun in it.
-    may_press_again: bool,
     /// The equipped gun and where it is.
     equipped: Option<(Gun, Area)>,
     /// Since when the slot shows Duality although it should not.
@@ -232,7 +231,6 @@ impl Damage75 {
             started: None,
             shots: 0,
             inventory_open: false,
-            may_press_again: false,
             equipped: None,
             doubt: None,
             look: None,
@@ -294,7 +292,6 @@ impl Damage75 {
             self.step = Step::KeyUp;
             self.started = Some(now);
             self.shots = 0;
-            self.may_press_again = false;
             self.equipped = None;
             self.doubt = None;
             self.beside = None;
@@ -365,7 +362,7 @@ impl Damage75 {
     /// Presses the inventory key. `since` is for a second try.
     fn open(&mut self, since: Option<Instant>, now: Instant) {
         self.core.press_if_up(self.config.inventory);
-        self.inventory_open = true;
+        self.inventory_open = since.is_none();
         self.look = None;
         let until = after(now, KEY_HOLD);
         self.step = Step::Opening { until, since };
@@ -388,7 +385,12 @@ impl Damage75 {
 
     fn hovered(&mut self, at: Area, then: Then, now: Instant) {
         match then {
-            Then::Find => self.look_for(Step::Guns { since: now }, now),
+            Then::Find => {
+                if self.equipped.is_some_and(|(gun, _)| gun == Gun::Duality) {
+                    self.tick();
+                }
+                self.look_for(Step::Guns { since: now }, now);
+            }
             Then::Click(click) => {
                 self.core.push(Action::MoveMouse(at.center()));
                 let until = after(now, BEFORE_CLICK);
@@ -424,11 +426,10 @@ impl Damage75 {
     /// The slot shows this gun.
     fn equipped(&mut self, gun: Gun, at: Area, now: Instant) {
         self.doubt = None;
-        self.may_press_again = true;
+        self.inventory_open = true;
         self.equipped = Some((gun, at));
-        match gun {
-            Gun::Duality => self.tick(),
-            Gun::Lorentz => self.untick(),
+        if gun == Gun::Lorentz {
+            self.untick();
         }
         self.hover(at, ON_SLOT, Then::Find, now);
     }
@@ -588,10 +589,9 @@ impl Damage75 {
             let text = format!("75 Damage stopped: {what}.");
             self.finish(EndReason::TimedOut, text, now);
         } else if matches!(self.step, Step::Slot { .. })
-            && self.may_press_again
+            && self.inventory_open
             && now >= since + PRESS_AGAIN
         {
-            self.may_press_again = false;
             self.open(Some(since), now);
         }
     }
@@ -720,7 +720,7 @@ impl Macro for Damage75 {
             | Step::Shooting { until }
             | Step::Shot { until } => (Some(until), None),
             Step::Hover { until, .. } => (Some(until), self.next),
-            Step::Slot { since } if self.may_press_again => (Some(since + PRESS_AGAIN), next),
+            Step::Slot { since } if self.inventory_open => (Some(since + PRESS_AGAIN), next),
             Step::Slot { since } | Step::Guns { since } | Step::Leaving { since, .. } => {
                 (Some(since + GIVE_UP), next)
             }

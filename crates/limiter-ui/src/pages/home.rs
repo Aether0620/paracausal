@@ -30,10 +30,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         if snapshot.admin {
             row.status("yes", accent.main);
         } else {
-            if row.button("Restart").clicked() {
-                cx.commands.push(UiCommand::RestartAsAdmin);
-            }
-            row.long_hint("needed by the packet driver", WARNING);
+            row.status("no", WARNING);
+            let hint = "nothing can be captured, start Limiter as administrator";
+            row.long_hint(hint, WARNING);
         }
 
         let mut row = card.row("Destiny 2", "");

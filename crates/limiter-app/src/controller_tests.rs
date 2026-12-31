@@ -116,8 +116,9 @@ impl World for FakeWorld {
         let _ = self.get().call("stop engine", String::new());
     }
     fn press(&mut self, input: Input) -> Outcome {
-        self.get().held.push(input);
-        let inventory = &mut self.get().inventory;
+        let mut fake = self.get();
+        fake.held.push(input);
+        let inventory = &mut fake.inventory;
         match input {
             Input::Key(0x70) => inventory.open = !inventory.open,
             Input::Mouse(MouseButton::Left) if inventory.open && inventory.mouse_beside => {
@@ -125,7 +126,7 @@ impl World for FakeWorld {
             }
             _ => {}
         }
-        self.get().call("press", format!(" {input:?}"))
+        fake.call("press", format!(" {input:?}"))
     }
     fn release(&mut self, input: Input) -> Outcome {
         self.get().held.retain(|held| *held != input);
@@ -313,9 +314,6 @@ impl World for FakeWorld {
     }
     fn pick_file(&mut self, target: FileTarget) {
         let _ = self.get().call("pick file", format!(" {target:?}"));
-    }
-    fn restart_as_admin(&mut self) {
-        let _ = self.get().call("restart", String::new());
     }
 }
 
@@ -815,16 +813,6 @@ fn without_administrator_rights_the_app_says_so() {
     test.set(ModuleId::Dl3074, true);
     assert!(!test.controller.is_on(ModuleId::Dl3074));
     assert_eq!(test.commands(), []);
-
-    test.ui(UiCommand::RestartAsAdmin);
-    test.ui(UiCommand::RestartAsAdmin);
-    assert_eq!(test.calls(), ["restart"], "asks once");
-    test.controller
-        .message(Message::Elevated(Ok(false)), test.now);
-    assert_eq!(test.shared.take_events(), []);
-    test.controller
-        .message(Message::Elevated(Ok(true)), test.now);
-    assert_eq!(test.shared.take_events(), [AppEvent::Quit]);
 }
 
 #[test]
@@ -1718,7 +1706,7 @@ fn prepare(fake: &mut Fake) {
     let keys = [
         (GameKey::Jump, "Space"),
         (GameKey::LightAttack, "MouseLeft"),
-        (GameKey::AirDive, "KeyX"),
+        (GameKey::AirDive, "X"),
         (GameKey::Kinetic, "Key1"),
         (GameKey::Power, "Key3"),
     ];

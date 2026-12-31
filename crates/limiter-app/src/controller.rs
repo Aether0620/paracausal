@@ -64,7 +64,8 @@ const ONE_AT_A_TIME: [(MacroId, &str); 5] = [
     (MacroId::Damage75, "75 Damage"),
 ];
 
-const NO_ADMIN: &str = "Administrator rights are needed to capture traffic.";
+const NO_ADMIN: &str = "Limiter has no administrator rights, so nothing can be captured. Close \
+    it, right-click the program and choose Run as administrator.";
 
 #[derive(Debug, Clone, Copy, Default)]
 struct SwitchState {
@@ -194,8 +195,6 @@ pub struct Controller {
     /// A file dialog is open.
     picking: bool,
     /// Windows is asking about administrator rights.
-    elevating: bool,
-
     scripts: Vec<ScriptInfo>,
     scripts_at: Option<Instant>,
     backups: Vec<String>,
@@ -247,7 +246,6 @@ impl Controller {
             input_events: false,
             pressed_keys: Vec::new(),
             picking: false,
-            elevating: false,
             scripts: Vec::new(),
             scripts_at: None,
             backups: Vec::new(),
@@ -314,14 +312,7 @@ impl Controller {
             Message::Sample(MacroId::Capture, event) => self.gun_seen(&event, now),
             Message::Sample(owner, event) => self.tell(owner, &event, now),
             Message::Picked(target, result) => self.picked(target, result, now),
-            Message::Elevated(result) => {
-                self.elevating = false;
-                match result {
-                    Ok(true) => self.shared.event(AppEvent::Quit),
-                    Ok(false) => {}
-                    Err(error) => self.error(format!("Could not restart: {error}.")),
-                }
-            }
+
             Message::Bungie(state) => {
                 // An answer can still arrive after the key was removed.
                 if self.bungie_key.is_some() {
@@ -638,12 +629,6 @@ impl Controller {
             UiCommand::RefreshBungie => {
                 if self.bungie_key.is_some() {
                     self.tell_bungie(limiter_bungie::Command::Refresh);
-                }
-            }
-            UiCommand::RestartAsAdmin => {
-                if !self.elevating {
-                    self.elevating = true;
-                    self.world.restart_as_admin();
                 }
             }
         }

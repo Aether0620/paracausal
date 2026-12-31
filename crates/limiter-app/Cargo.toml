@@ -5,6 +5,13 @@ edition = "2021"
 license = "MIT"
 description = "Connects the UI, packet engine, macros and Windows"
 
+# Its tests would ask for administrator rights as well. There are none in it.
+[[bin]]
+name = "limiter-app"
+path = "src/main.rs"
+test = false
+doc = false
+
 [dependencies]
 crossbeam-channel = "0.5"
 limiter-bungie = { path = "../limiter-bungie" }

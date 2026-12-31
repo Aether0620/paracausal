@@ -544,6 +544,14 @@ mod tests {
         }
     }
 
+    /// Whether a clock shows this many seconds, or a few more on a busy PC.
+    fn shows_clock(shown: &[String], seconds: u64) -> bool {
+        (seconds..seconds + 5).any(|s| {
+            let clock = crate::widgets::clock(Duration::from_secs(s));
+            shown.contains(&clock)
+        })
+    }
+
     fn texts(output: &FullOutput) -> Vec<String> {
         fn collect(shape: &Shape, out: &mut Vec<String>) {
             match shape {
@@ -823,7 +831,9 @@ mod tests {
             let mut snapshot = lock(&h.fake.snapshot);
             snapshot.bungie_key = true;
             snapshot.game.running = true;
-            snapshot.instance.since = Some(Instant::now());
+            // The connection came 10 s after the activity.
+            snapshot.instance.since = Instant::now().checked_sub(Duration::from_secs(590));
+            snapshot.instance.server = Some("1.2.3.4:30000".into());
             snapshot.bungie = Arc::new(state.clone());
         }
         let shown = texts(&h.frame(vec![]));
@@ -832,8 +842,10 @@ mod tests {
             "BUNGIE",
             "connected",
             "Last Wish",
+            "in an instance",
+            "Server",
+            "1.2.3.4:30000",
             "Me, Friend",
-            "10:00",
             source,
             "Control",
             "Victory",
@@ -844,6 +856,9 @@ mod tests {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         assert!(shown.iter().any(|t| t.starts_with("data 1")), "{shown:?}");
+        assert!(shows_clock(&shown, 600), "{shown:?}");
+        let names = shown.iter().filter(|t| *t == "Last Wish");
+        assert_eq!(names.count(), 1, "only once: {shown:?}");
         assert!(!shown.iter().any(|t| t == "20 / 2"));
         h.app.state.open_run = Some(5);
         assert!(texts(&h.frame(vec![])).iter().any(|t| t == "20 / 2"));
@@ -856,10 +871,100 @@ mod tests {
             ..state
         });
         let shown = texts(&h.frame(vec![]));
-        for wanted in ["Last Wish", "not available", "maintenance", "0:00"] {
+        for wanted in ["Last Wish", "not available", "maintenance"] {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         assert!(!shown.iter().any(|t| t == source));
+        assert!(shows_clock(&shown, 590), "{shown:?}");
+    }
+
+    /// Where a text is, on the page that is open.
+    fn find(output: &FullOutput, wanted: &str) -> Rect {
+        let texts = output.shapes.iter().filter_map(|c| match &c.shape {
+            Shape::Text(t) if t.galley.job.text == wanted => Some(t.visual_bounding_rect()),
+            _ => None,
+        });
+        let found: Vec<_> = texts.collect();
+        assert_eq!(found.len(), 1, "{wanted}");
+        found[0]
+    }
+
+    /// The General page of an app with another background colour.
+    fn colours() -> (Harness, Rect) {
+        let mut settings = Settings::default();
+        settings.general.background_color = limiter_model::Rgb(0xF0, 0xE0, 0xD0);
+        let mut h = Harness::new(settings);
+        h.app.open_page(Page::General);
+        h.frame(vec![]);
+        let row = find(&h.frame(vec![]), "Accent colour");
+        let below = find(&h.frame(vec![]), "Background colour");
+        // Directly above. The letters are not equally tall.
+        let gap = below.center().y - row.center().y;
+        assert!((35.0..45.0).contains(&gap), "{gap}");
+        h.sent();
+        (h, row)
+    }
+
+    /// The settings, the window and the app all have the new accent.
+    fn assert_new_accent(h: &Harness, old: Accent) {
+        let new = h.app.settings.general.accent;
+        assert_ne!(new, Settings::default().general.accent);
+        assert_eq!(h.app.accent.main, color(new));
+        assert_ne!(h.app.accent.main, old.main);
+        assert_eq!(h.app.accent.backdrop, Color32::from_rgb(0xF0, 0xE0, 0xD0));
+        let sent = h.sent();
+        let last = sent.last();
+        assert!(
+            matches!(last, Some(UiCommand::SettingsChanged(s)) if s.general.accent == new),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn the_accent_can_be_picked_and_reset() {
+        let (mut h, row) = colours();
+        let old = h.app.accent;
+        // Reset, Pick and the hex field, from the right.
+        let (y, pick) = (row.center().y, 568.0);
+        h.click(pick, y);
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        // Inside the square for saturation and brightness.
+        h.click(pick + 40.0, y + 150.0);
+        h.frame(vec![]);
+        assert_new_accent(&h, old);
+
+        // The first click closes the picker.
+        h.click(200.0, y);
+        h.click(658.0, y);
+        h.frame(vec![]);
+        assert_eq!(
+            h.app.settings.general.accent,
+            Settings::default().general.accent
+        );
+        assert_eq!(h.app.accent.main, old.main);
+    }
+
+    #[test]
+    fn the_accent_can_be_typed() {
+        let (mut h, row) = colours();
+        let old = h.app.accent;
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        h.click(478.0, row.center().y);
+        h.frame(vec![key(egui::Key::A, Modifiers::COMMAND)]);
+        h.frame(vec![Event::Text("#3366CC".into())]);
+        h.frame(vec![key(egui::Key::Enter, Modifiers::NONE)]);
+        h.frame(vec![]);
+        let new = limiter_model::Rgb(0x33, 0x66, 0xCC);
+        assert_eq!(h.app.settings.general.accent, new);
+        assert_new_accent(&h, old);
     }
 
     #[test]
@@ -1217,7 +1322,7 @@ mod tests {
             delay = overlay.repaint_delay;
         }
         assert!(shown.iter().any(|t| t == "Pause"), "{shown:?}");
-        assert!(shown.iter().any(|t| t == "1:15"), "{shown:?}");
+        assert!(shows_clock(&shown, 75), "{shown:?}");
         // Sent once, not on every frame.
         commands.retain(|c| matches!(c, ViewportCommand::ContentProtected(_)));
         assert_eq!(commands, [ViewportCommand::ContentProtected(true)]);

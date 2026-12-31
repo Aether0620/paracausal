@@ -31,7 +31,9 @@
 //!
 //! However a macro ends (finished, cancelled, timed out or game focus lost), it
 //! resumes the game, releases held inputs and restores the modules it changed,
-//! and only those. [`ReleaseShot`] is meant to leave 7500 unticked. The one
+//! and only those. [`ReleaseShot`], [`SmoothRelease`] and [`Damage75`] are meant
+//! to leave 7500 unticked. [`Damage75`] may still hold the inventory key for 30 ms
+//! after its end, to close the inventory, so go on polling it. The one
 //! exception to the focus rule is the game pauser in
 //! [`Throttle`]: it freezes the game until the user turns it off, so the app must
 //! cancel it on shutdown.

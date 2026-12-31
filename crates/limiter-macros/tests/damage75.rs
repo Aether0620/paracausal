@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::sync::OnceLock;
+
 use common::*;
 use limiter_macros::*;
 
@@ -16,8 +18,9 @@ fn icon(seed: u32) -> GunIcon {
         for x in 0..96_u32 {
             for color in 0..3 {
                 let block = (y / 12) * 8 + x / 12;
-                let mix = (block * 3 + color + seed * 1000).wrapping_mul(2_654_435_761);
-                rgb.push(u8::try_from(mix >> 24).unwrap());
+                let mut mix = (block * 3 + color + seed * 1000).wrapping_mul(2_654_435_761);
+                mix = (mix ^ mix >> 15).wrapping_mul(0x85EB_CA6B);
+                rgb.push(u8::try_from((mix ^ mix >> 13) & 0xFF).unwrap());
             }
         }
     }
@@ -25,11 +28,13 @@ fn icon(seed: u32) -> GunIcon {
 }
 
 fn config() -> Damage75Config {
-    Damage75Config {
+    static CONFIG: OnceLock<Damage75Config> = OnceLock::new();
+    let config = CONFIG.get_or_init(|| Damage75Config {
         duality: Some(icon(1)),
         lorentz: Some(icon(2)),
         ..Damage75Config::default()
-    }
+    });
+    config.clone()
 }
 
 /// In front, but not started.
@@ -223,8 +228,8 @@ fn no_gun_in_the_slot_ends_it() {
     scene.hide_slot = true;
     let (m, world) = run(scene, 10_000);
     assert!(m.status().text.contains("energy slot"));
-    // The key was never seen to work, so it is not pressed a second time.
-    assert_eq!(held(&world, F1), [(0, 30), (3030, 3060)]);
+    // The second press may have closed it, so there is no third.
+    assert_eq!(held(&world, F1), [(0, 30), (1530, 1560)]);
     ends_clean(m, world, EndReason::TimedOut);
 
     for (picture, text) in [
@@ -241,6 +246,17 @@ fn no_gun_in_the_slot_ends_it() {
 
 #[test]
 fn a_missed_key_press_is_repeated_once() {
+    // Also the very first.
+    let mut scene = Guns::new(false);
+    scene.deaf_presses = vec![0];
+    let (m, world) = run(scene, 2100);
+    assert_eq!(held(&world, F1)[..2], [(0, 30), (1530, 1560)]);
+    assert_eq!(guns(&world).clicks, [1560 + 445]);
+    // A gun was seen, so it is known to be open and closed at the end.
+    let (mut m, mut world) = (m, world);
+    world.cancel(&mut m);
+    ends_clean(m, world, EndReason::Cancelled);
+
     let mut scene = Guns::new(false);
     // The third press opens the inventory after the first shot.
     scene.deaf_presses = vec![2];
@@ -252,7 +268,7 @@ fn a_missed_key_press_is_repeated_once() {
     scene.deaf_presses = vec![2, 3];
     let (m, world) = run(scene, 5611);
     assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
-    assert_eq!(held(&world, F1).len(), 5);
+    assert_eq!(held(&world, F1).len(), 4);
 }
 
 #[test]
@@ -293,7 +309,8 @@ fn a_shot_without_a_swap_is_noticed() {
     scene.deaf_clicks = 1;
     let (m, world) = run(scene, 6000);
     // The slot is believed after 1 s, and the round starts from Duality.
-    assert_eq!(world.set_times(BLOCK_7500, true)[1], 3610);
+    // 7500 is ticked once the mouse has rested on the slot.
+    assert_eq!(world.set_times(BLOCK_7500, true)[1], 3610 + 250);
     assert_eq!(guns(&world).clicks[1], 3610 + 250 + 10 + 150 + 35);
     assert_eq!(m.status().state, RunState::Running);
 }

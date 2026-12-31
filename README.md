@@ -4,14 +4,14 @@ A Windows desktop app for testing how Destiny 2 reacts to network problems. It c
 
 Everything runs on your PC: no sign-in, no uploads, no automatic updates. The app makes no internet requests of its own, with one optional exception: if you enter your own Bungie API key, it looks up your activity, fireteam and recent runs at `www.bungie.net`. See [Bungie lookups](#bungie-lookups-optional).
 
-> **Not yet tested in the game.** The automated tests pass, but no block, macro or hotkey has been tried with Destiny running. See [STATUS.txt](STATUS.txt).
+> **Not yet tested in the game.** The automated tests pass, but no block or macro has been confirmed with Destiny running. See [STATUS.txt](STATUS.txt).
 
 > **Your account is at risk.** Changing game traffic can get an account banned. Use it at your own risk.
 
 ## What you need
 
 - Windows 11, 64-bit (x64).
-- Administrator rights, to capture traffic. Without them the app still opens, says so and offers a restart.
+- Administrator rights, to capture traffic. Windows asks for them each time the app starts.
 - `WinDivert.dll` and `WinDivert64.sys` (version 2.2, x64) in a folder named `windivert` beside the program:
 
 ```
@@ -21,11 +21,11 @@ windivert\
     WinDivert64.sys
 ```
 
-- AutoHotkey, only if you want to run scripts.
+- AutoHotkey, only if you want to run scripts. **Scripts started by Limiter also run as administrator**, so only add scripts you trust.
 
 ## First use
 
-1. Start `limiter-app.exe` as administrator.
+1. Start `limiter-app.exe` and choose **Yes** when Windows asks.
 2. Check on the Home page that the packet driver is running.
 3. Set your keys on the Keybinds page. **No keybinds are set by default.**
 
@@ -59,6 +59,7 @@ Everything is in `%APPDATA%\Limiter`:
 | `bungie-key.dat` | Your Bungie API key, encrypted. Only if you entered one |
 | `Backups` | Settings backups you made, and one made before each restore |
 | `Ahk` | Your AutoHotkey scripts |
+| `Guns` | The pictures of Duality and Lorentz Driver you took for 75 Damage |
 | `Crashes` | Crash logs |
 
 ## Building
@@ -71,6 +72,8 @@ cargo test --workspace
 ```
 
 The program is then `target\release\limiter-app.exe`, unless you have set another target folder. Add the `windivert` folder beside it.
+
+The program asks for administrator rights, so `cargo run -p limiter-app` only works in an administrator terminal. The tests and the UI demo (`cargo run -p limiter-ui --example demo`) do not need them.
 
 ## Status
 

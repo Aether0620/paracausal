@@ -1,5 +1,8 @@
 //! The matcher on made-up pictures. Nothing here reads the screen.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use super::*;
 
 /// Repeatable random numbers.
@@ -26,7 +29,14 @@ impl Random {
 const DRAWING: usize = 384;
 
 /// A drawing of coloured ellipses and boxes, different for each seed.
-fn drawing(seed: u64) -> Vec<u8> {
+fn drawing(seed: u64) -> Arc<Vec<u8>> {
+    static DRAWINGS: Mutex<BTreeMap<u64, Arc<Vec<u8>>>> = Mutex::new(BTreeMap::new());
+    let mut drawings = DRAWINGS.lock().unwrap();
+    let drawing = drawings.entry(seed).or_insert_with(|| Arc::new(draw(seed)));
+    Arc::clone(drawing)
+}
+
+fn draw(seed: u64) -> Vec<u8> {
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut pixels: Vec<[u8; 3]> = vec![[random.byte() / 2; 3]; DRAWING * DRAWING];
     for shape in 0..14 {

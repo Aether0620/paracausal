@@ -8,7 +8,7 @@ use limiter_model::{BadgePosition, OverlaySettings, WidgetId};
 use super::Cx;
 use crate::overlay::{overlay_viewport, why_hidden};
 use crate::theme::{HINT, KNOB_OFF};
-use crate::widgets::{color_popup, section};
+use crate::widgets::section;
 
 /// Slider edges of standard rows: the track runs from x=256 to x=638.
 const EDGES: (f32, f32) = (176.0, 76.0);
@@ -16,7 +16,7 @@ const EDGES: (f32, f32) = (176.0, 76.0);
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
     let hidden = why_hidden(cx.settings, cx.snapshot);
-    let general = &mut cx.settings.general;
+    let general = &cx.settings.general;
     let o = &mut cx.settings.overlay;
 
     section(ui, accent, "Widgets", |card| {
@@ -120,15 +120,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         );
         card.row("App icon", "top-left corner")
             .toggle(&mut o.app_icon);
-        let mut row = card.row("Accent colour", "also tints the app");
-        let hex = general.accent.to_string();
-        if let Some(text) = row.text_field(84.0, &hex, &hex) {
-            if let Some(accent) = limiter_model::Rgb::parse(&text) {
-                general.accent = accent;
-            }
-        }
-        let pick = row.button("Pick");
-        color_popup(&pick, &mut general.accent);
+        card.note("The accent colour is in General > Appearance.");
     });
 
     section(ui, accent, "Visibility", |card| {

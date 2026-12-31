@@ -1,13 +1,20 @@
 Limiter build status
 Last updated: 2026-12-31
 
-fmt and clippy clean, 383 tests pass. Items 1 to 8 of the next version are
-written but not reviewed, and not in the release build, which is older.
-The user has tried the release build; the problems found are listed first.
+All items of the next version are written. The user has tried a preview with
+items 1 to 8. No block or macro has been confirmed in the game.
+
+Confirmed by the user in that preview
+  keybinds work
+  the net monitor works
+  the background colour works
+  the instance display mostly works
+  the lookup of the activity's name works for the Shooting Range
 
 NEXT VERSION
 Every item is "to do" until it is verified. "Written" = code and tests are done,
-but nobody has seen it work in the running app.
+but nobody has seen it work in the running app. For what the user has confirmed,
+see above.
 
 Reported by the user
  1. [to do] Remove the FPS cap option (the Frame Limit module). Written.
@@ -44,19 +51,26 @@ New
  7. [to do] App background colour, besides the accent colour. Written. The
     background image is next to it on the General page, under Appearance.
  8. [to do] MP3 tick sounds as well as WAV. Written.
- 9. [to do] Crosshair: hide in menus. Recover how BobLimt.exe detects menus.
+ 9. [to do] Crosshair: hide in menus. Written: hidden while Windows shows a
+    mouse pointer over Destiny, looked at every 50 ms, as BobLimt does.
 
-Dark modules, to be built
-10. [to do] 75 Damage. The user sees: opens the inventory, hovers the energy
-    slot to expand its weapons, finds Lorentz Driver, ticks 7500, swaps to it,
-    closes the inventory, holds right mouse to aim, unticks 7500. Exact
-    workings to come.
-11. [to do] GroundSkate.
-12. [to do] Wish Wall (reference macro: wall_menu4.ahk).
-13. [to do] 7500 Smooth release.
+Dark modules, built
+10. [to do] 75 Damage. Written. The user takes a picture of both guns first.
+11. [to do] GroundSkate. Written.
+12. [to do] Wish Wall. Written.
+13. [to do] 7500 Smooth release. Written.
 14. [to do] Real times for 30K Timed block, Infinite 30K and 4th Deploy.
-15. [to do] 27K auto-resync end packet: check how BobLimt and Dark handle it
-    and copy them.
+    Written.
+15. [to do] 27K auto-resync end packet. Nothing to change: BobLimt, Dark and
+    Stopwatch all hold it only when its direction is not blocked, as we do.
+
+After the preview
+16. [to do] Accent colour could not be found. Moved from Overlay to General >
+    Appearance, above the background colour. Written.
+17. [to do] Name of the activity in the "Current instance" row, with the server
+    in a row of its own. Written.
+18. [to do] Always start as administrator, after the normal Windows question.
+    Written. The question itself has not been seen yet.
 
 Dropped by the user
     Damage UL Slow
@@ -79,9 +93,8 @@ checked once by hand (as administrator, Destiny closed, all blocks off)
 
 2. IMPLEMENTED, NEEDS IN-GAME CHECK
 The code exists and its logic is tested where that is possible without the
-game. No block on real traffic, hotkey, sent input, sound, AHK script, file
-dialog or administrator restart has been tried live. "timing to tune" = a
-duration is a guess, see section 4.
+game. No block on real traffic, sent input, sound, AHK script or file dialog has
+been confirmed live.
 
 3074
   3074 DL block
@@ -115,9 +128,9 @@ duration is a guess, see section 4.
   RON 30K
   Auto Join
   30K rate limit
-  30K timed block (timing to tune)
-  Infinite 30K (timing to tune)
-  4th Deploy (timing to tune)
+  30K timed block
+  Infinite 30K
+  4th Deploy
   30K reconnect
 
 7500
@@ -126,6 +139,7 @@ duration is a guess, see section 4.
   release before error (unticks when the server resets the connection)
   7500 Reset (one press resets the connection so the game opens a fresh one)
   7500 Release Shot (blocks 3074 UL, holds left mouse, unticks 7500, releases both)
+  7500 Smooth release (item 13)
 
 all ports
   size filters (delay packets of chosen sizes by a random time)
@@ -136,6 +150,9 @@ macros
   load manipulation (delays 30000 traffic for a set duration, not a game freeze)
   swap trigger: Shot Sync
   swap trigger: Drip Flush
+  GroundSkate (item 11)
+  Wish Wall (item 12)
+  75 Damage (item 10)
   AHK script manager
   background binds
 
@@ -153,7 +170,7 @@ swaps
 
 overlay
   module badges
-  net monitor (reported as not showing, item 4)
+  net monitor
   key display (keys and mouse buttons)
   widget position editing
   overlay panels: notifications, macro status, port speeds, mouse/keyboard
@@ -174,6 +191,7 @@ crosshair
   dark/light preview
   custom image, drag and drop or browse
   toggle bind
+  hide in menus (item 9)
 
 UI
   borderless window shell with sidebar
@@ -184,54 +202,40 @@ UI
   Overlay page
   Crosshair page
   General page
-  keybind profiles (keys cannot be set, item 3)
+  keybind profiles
   accent colour picker, tints the app
   change log / local stats (item 5)
   instance display, with optional Bungie lookups (item 6)
 
 general
   WinDivert packet engine: capture, hold/replay queues, safe release
-  restart as administrator
+  starts as administrator (item 18)
   tick sound (WAV or MP3) and volume
   window background colour, or an image with image fit
   badge icon per module
 
 3. NOT IMPLEMENTED YET
-crosshair "hide in menus"
-  saved in the settings but has no effect and is not shown, because the app
-  cannot detect the game's menus yet (item 9).
+
 overlay panel "main"
   no panel with this name was found in the code. The module badges and the
   activity timer may already cover it.
 
 4. NEEDS ATTENTION
-Behaviour still to be worked out (items 10 to 13)
-
-75 Damage (config key "Damage 75")
-  known: Dark module, keybind Num 6, disabled.
-  missing: what it does; no help text found.
-GroundSkate
-  known: Dark macro, keybind F7, settings SwapToSword, SwapOffSword,
-  SwapOffToKinetic, status text "Ticking 30k...".
-  missing: the exact sequence and what it is for.
-Wish Wall
-  known: Dark macro with sensitivity and step-on-plate settings.
-  missing: the exact sequence and what it is for.
-7500 Smooth release (config key GoodReleaseEnabled)
-  known: changes how 7500 releases while the right mouse button is held;
-  can briefly affect 3074 UL; disabled.
-  missing: the details of what changes.
 note on Weasel
   not a separate feature: it is the same action as 7500 Reset.
 
 Check in game
 
-27K auto-resync
-  the packet that ends it looks inverted in the Stopwatch source: it is held
-  when its direction is not blocked. Ported as written.
-guessed times
-  30K timed block 10 s; Infinite 30K 10 s hold and 1 s release; 4th Deploy
-  10 s, 1 s and 10 s.
+75 Damage, GroundSkate, Wish Wall, 7500 Smooth release
+  everything: the times, whether Destiny takes the sent keys and mouse
+  movement, and whether the guns are found on the screen.
+hide in menus
+  whether Destiny shows Windows' mouse pointer in every menu and nowhere else.
+Wish Wall and the user's mouse
+  whether Limiter can see the user move the mouse while Destiny is in front. If
+  not, it steps on the plate even if the aim has moved.
+Destiny's keys (settings file cvars.xml)
+  the names of some keys, such as the numpad, are guesses.
 size filter delays
   200 to 800 ms, taken from one DarkLimiter settings file. Not tested.
 held 3074 packets
@@ -247,9 +251,12 @@ instance display (item 6)
   missed, and a reconnect to another server looks like a new instance.
   an instance is over after 30 s without a 30K packet. Unknown: whether orbit
   has a 30K connection, and how quiet one can be.
+name of the current instance (item 17)
+  how far Bungie is behind. The last activity's name should never show for a new
+  instance, only "looking up" for up to 90 s, then the name with "may be old".
 Bungie lookups, with a real key
-  whether the fireteam and the activity come without sign-in, what a private
-  profile hides, how old the data is, how soon a run is in the history, and
+  whether the fireteam comes without sign-in, names of activities other than the
+  Shooting Range, what a private profile hides, how old the data is, how soon a run is in the history, and
   the names of the statistics, which Bungie does not document.
 Quick Open
   cannot tell opening the inventory from closing it.

@@ -443,7 +443,8 @@ impl Tracker {
     fn live(&mut self, profile: &Value, now: Now) {
         self.live_at = Some(now.instant + LIVE_GAP);
         let live = api::live(profile);
-        self.state.updated = Some(live.updated.unwrap_or(now.time));
+        // Not the time of this PC instead: the data can be older than that.
+        self.state.updated = live.updated;
         self.state.fireteam = live.fireteam;
         if live.activity.is_none() {
             // Hidden. That does not change from one moment to the next.

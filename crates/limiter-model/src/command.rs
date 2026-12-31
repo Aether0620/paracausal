@@ -88,7 +88,6 @@ pub enum UiCommand {
     /// Answer with [`AppEvent::SettingsReplaced`].
     RestoreBackup(String),
     OpenBackupsFolder,
-    RestartAsAdmin,
     /// Delete the picture of a gun.
     ClearGunPicture(Gun),
     /// Use and keep this Bungie API key, or forget it.
@@ -119,6 +118,6 @@ pub enum AppEvent {
     SettingsReplaced(Box<Settings>),
     /// The crosshair bind was pressed.
     ToggleCrosshair,
-    /// Close the main window, such as before a restart as administrator.
+    /// Close the main window.
     Quit,
 }

@@ -33,8 +33,6 @@ pub enum Message {
     Sample(MacroId, Event),
     /// The user chose a file, or none.
     Picked(FileTarget, Outcome<Option<PathBuf>>),
-    /// Whether a new instance started as administrator.
-    Elevated(Outcome<bool>),
     /// There is news from Bungie.
     Bungie(BungieState),
     /// Something failed in the background.
@@ -137,6 +135,4 @@ pub trait World: Send {
 
     /// Answered with [`Message::Picked`].
     fn pick_file(&mut self, target: FileTarget);
-    /// Answered with [`Message::Elevated`].
-    fn restart_as_admin(&mut self);
 }

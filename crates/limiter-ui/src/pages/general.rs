@@ -2,12 +2,12 @@
 
 use eframe::egui::Ui;
 use limiter_model::{
-    FileTarget, GeneralSettings, ImageFit, ModuleId, Secret, TimerAction, TimerId, UiCommand,
+    FileTarget, GeneralSettings, ImageFit, ModuleId, Rgb, Secret, TimerAction, TimerId, UiCommand,
 };
 
 use super::{file_buttons, instance::KEY_PAGE, Cx, Page};
 use crate::overlay::lock;
-use crate::widgets::{color_popup, file_name, section};
+use crate::widgets::{color_popup, file_name, section, Card};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
@@ -57,27 +57,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     });
 
     section(ui, accent, "Appearance", |card| {
-        let default = GeneralSettings::default().background_color;
+        let default = GeneralSettings::default();
+        let hint = "buttons, switches and the overlay";
+        color_row(card, "Accent colour", hint, &mut g.accent, default.accent);
         let hint = if g.background.is_some() {
             "hidden by the image"
         } else {
             "behind the cards of this window"
         };
-        let mut row = card.row("Background colour", hint);
-        if row
-            .button_if("Reset", g.background_color != default)
-            .clicked()
-        {
-            g.background_color = default;
-        }
-        let pick = row.button("Pick");
-        color_popup(&pick, &mut g.background_color);
-        let hex = g.background_color.to_string();
-        if let Some(text) = row.text_field(84.0, &hex, &hex) {
-            if let Some(color) = limiter_model::Rgb::parse(&text) {
-                g.background_color = color;
-            }
-        }
+        color_row(
+            card,
+            "Background colour",
+            hint,
+            &mut g.background_color,
+            default.background_color,
+        );
         let state = image_state(g.background.as_deref(), card.ui, cx.shared);
         let mut row = card.row("Background image", "");
         if file_buttons(
@@ -200,6 +194,22 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             }
         }
     });
+}
+
+/// A colour with a hex field, a picker and a way back to the default.
+fn color_row(card: &mut Card<'_>, label: &str, hint: &str, color: &mut Rgb, default: Rgb) {
+    let mut row = card.row(label, hint);
+    if row.button_if("Reset", *color != default).clicked() {
+        *color = default;
+    }
+    let pick = row.button("Pick");
+    color_popup(&pick, color);
+    let hex = color.to_string();
+    if let Some(text) = row.text_field(84.0, &hex, &hex) {
+        if let Some(new) = Rgb::parse(&text) {
+            *color = new;
+        }
+    }
 }
 
 fn image_state(path: Option<&str>, ui: &Ui, shared: &crate::overlay::Shared) -> String {

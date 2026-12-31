@@ -249,7 +249,11 @@ fn to_bmp(picture: &GunPicture) -> Vec<u8> {
 
 /// Only reads what [`to_bmp`] writes.
 fn from_bmp(bytes: &[u8]) -> Option<GunPicture> {
-    GunPicture::new(&flipped(bytes.strip_prefix(&bmp_header())?))
+    let pixels = bytes.strip_prefix(&bmp_header())?;
+    if bytes.len() != BMP_SIZE {
+        return None;
+    }
+    GunPicture::new(&flipped(pixels))
 }
 
 fn crash_folder(folder: &Path) -> PathBuf {

@@ -22,14 +22,11 @@ use limiter_platform::hotkeys::{Binding, HotkeyEvent, HotkeyManager};
 use limiter_platform::input::InputSender;
 use limiter_platform::sound::{Sound, SoundPlayer};
 use limiter_platform::suspend::{GameSuspender, SuspendGuard};
-use limiter_platform::{dialog, elevation, screen};
+use limiter_platform::{dialog, screen};
 
 use crate::map::{self, MacroId};
 use crate::storage::Storage;
 use crate::world::{Bests, Message, Outcome, SampleRequest, World};
-
-/// Argument of an instance that replaces one without administrator rights.
-pub const RESTARTED: &str = "--restarted";
 
 /// How often to search all processes for the game.
 const SEARCH_GAP: Duration = Duration::from_secs(2);
@@ -645,18 +642,6 @@ impl World for WindowsWorld {
                 )
             },
             |error| Message::Picked(target, Err(error)),
-        );
-    }
-
-    fn restart_as_admin(&mut self) {
-        in_background(
-            &self.messages,
-            "restart",
-            || {
-                let result = elevation::restart_as_admin(RESTARTED);
-                Message::Elevated(result.map_err(|error| error.message()))
-            },
-            |error| Message::Elevated(Err(error)),
         );
     }
 }
