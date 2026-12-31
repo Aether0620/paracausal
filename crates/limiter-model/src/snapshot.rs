@@ -72,6 +72,25 @@ pub struct SwapStatus {
     pub total: Option<u32>,
 }
 
+/// How the last swap went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwapResult {
+    /// What ran, such as `Profile 1`.
+    pub name: String,
+    pub text: String,
+    /// It ran to its end, with nothing wrong.
+    pub good: bool,
+}
+
+/// The search for the loadout slots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotSearch {
+    pub running: bool,
+    /// What it does now, or how it ended.
+    pub text: String,
+    pub failed: bool,
+}
+
 /// A line in the macro status widget.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MacroStatus {
@@ -282,6 +301,10 @@ pub struct AppSnapshot {
     pub bungie: Arc<BungieState>,
     pub first_input_timer: TimerState,
     pub swap: Option<SwapStatus>,
+    /// Kept until the next swap has ended.
+    pub swap_result: Option<SwapResult>,
+    /// `None` until the first search.
+    pub slot_search: Option<SlotSearch>,
     pub macros: Vec<MacroStatus>,
     /// Destiny's own keys, as far as macros need them.
     pub destiny_keys: Arc<DestinyKeys>,

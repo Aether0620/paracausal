@@ -10,6 +10,7 @@ use crate::packet::{Packet, RawPacket};
 use crate::provider::ProviderId;
 use crate::resync;
 use crate::traffic::Traffic;
+use crate::upload::Uploads;
 
 #[derive(Debug)]
 struct Slot {
@@ -24,6 +25,8 @@ struct Slot {
 pub struct ProviderEngine {
     traffic: Traffic,
     slots: Vec<Slot>,
+    /// Only for 30K.
+    uploads: Uploads,
 }
 
 impl ProviderEngine {
@@ -45,6 +48,7 @@ impl ProviderEngine {
         Self {
             traffic: Traffic::new(provider),
             slots,
+            uploads: Uploads::default(),
         }
     }
 
@@ -74,6 +78,11 @@ impl ProviderEngine {
             }
         };
         self.count(&packet);
+        if self.provider() == ProviderId::Tcp30k {
+            if let Some(event) = self.uploads.see(&packet, now) {
+                self.traffic.event(event);
+            }
+        }
         self.traffic.store(&mut packet, now);
         self.greet(&packet);
         self.traffic.kept = None;

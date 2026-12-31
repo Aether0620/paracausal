@@ -477,6 +477,15 @@ fn distance(from: (i32, i32), to: (i32, i32)) -> u32 {
     travel.min(10_000)
 }
 
+/// How far the user has just moved the mouse. Nothing if a program did it, such
+/// as a macro of this app.
+fn user_travel(info: &MSLLHOOKSTRUCT, from: (i32, i32)) -> u32 {
+    if info.flags & LLMHF_INJECTED != 0 {
+        return 0;
+    }
+    distance(from, (info.pt.x, info.pt.y))
+}
+
 fn cursor_position() -> (i32, i32) {
     let mut point = POINT::default();
     // SAFETY: the pointer is valid. On failure the position stays at 0, 0.
@@ -600,10 +609,10 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: Windows passes this structure when the code is not negative.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let sent = info.flags & LLMHF_INJECTED != 0;
-        if wparam.0 as u32 == WM_MOUSEMOVE && !sent && WATCH_MOUSE.load(Ordering::Relaxed) {
+        if wparam.0 as u32 == WM_MOUSEMOVE && WATCH_MOUSE.load(Ordering::Relaxed) {
             // The pointer has not moved yet, so this works even if the game
             // keeps it in place.
-            let travel = distance(cursor_position(), (info.pt.x, info.pt.y));
+            let travel = user_travel(info, cursor_position());
             MOUSE_TRAVEL.fetch_add(travel, Ordering::Relaxed);
         }
         let side_button = if info.mouseData >> 16 == u32::from(XBUTTON1) {
@@ -888,6 +897,17 @@ mod tests {
         assert_eq!(distance((100, 100), (97, 104)), 7);
         assert_eq!(distance((-5, 0), (-5, 0)), 0);
         assert_eq!(distance((i32::MIN, 0), (i32::MAX, i32::MAX)), 10_000);
+    }
+
+    #[test]
+    fn mouse_movement_from_programs_does_not_count() {
+        let mut info = MSLLHOOKSTRUCT {
+            pt: POINT { x: 105, y: 98 },
+            ..Default::default()
+        };
+        assert_eq!(user_travel(&info, (100, 100)), 7);
+        info.flags = LLMHF_INJECTED;
+        assert_eq!(user_travel(&info, (100, 100)), 0);
     }
 
     #[test]

@@ -181,6 +181,99 @@ fn files_without_overlay_colours_keep_the_look() {
     assert_eq!(odd, Settings::default());
 }
 
+fn found_slots() -> FoundSlots {
+    FoundSlots {
+        version: FoundSlots::VERSION,
+        width: 2560,
+        height: 1440,
+        points: (0..20)
+            .map(|n| WindowPoint {
+                x: 190 + n % 2 * 128,
+                y: 450 + n / 2 * 98,
+            })
+            .collect(),
+        open_mark: Some(WindowPoint { x: 140, y: 300 }),
+    }
+}
+
+/// From before slots were found by themselves and 30K set the pace.
+#[test]
+fn files_with_the_old_swap_settings_still_load() {
+    let old: Settings = serde_json::from_value(json!({
+        "version": 2,
+        "swaps": {
+            "profiles": [{
+                "end_on": "sent", "sent_count": 4, "sent_size": 900, "sent_tolerance": 12,
+                "click_delay_ms": 40,
+            }],
+            "skip": { "sent_size": 7 },
+        },
+    }))
+    .unwrap();
+    let mut expected = Settings::default();
+    let profile = &mut expected.swaps.profiles[0];
+    profile.end_on = SwapEnd::Sent;
+    profile.sent_count = 4;
+    profile.click_delay_ms = 40;
+    assert_eq!(old, expected);
+    for id in SwapProfileId::ALL {
+        assert_eq!(old.swaps.get(id).pace, SwapPace::Sent);
+    }
+    assert_eq!(old.swaps.found_slots, None);
+    let saved = serde_json::to_string(&old).unwrap();
+    assert!(!saved.contains("sent_size") && !saved.contains("sent_tolerance"));
+}
+
+#[test]
+fn found_slots_are_kept_only_if_they_make_sense() {
+    let mut good = Settings::default();
+    good.swaps.found_slots = Some(found_slots());
+    good.swaps.profiles[1].pace = SwapPace::Fixed;
+    let text = serde_json::to_string(&good).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), good);
+    let mut same = good.clone();
+    same.sanitize();
+    assert_eq!(same, good);
+
+    let point = |x, y| WindowPoint { x, y };
+    let bad: [fn(&mut FoundSlots); 11] = [
+        |f| f.version = 0,
+        |f| f.version = 2,
+        |f| f.points.clear(),
+        |f| f.points.push(WindowPoint { x: 1, y: 1 }),
+        |f| f.points[3].x = -1,
+        |f| f.points[3].x = 2560,
+        |f| f.points[19].y = 1440,
+        |f| f.open_mark = Some(WindowPoint { x: 5, y: 9000 }),
+        |f| f.width = 0,
+        |f| f.width = 1_000_000,
+        |f| f.height = u32::MAX,
+    ];
+    for (index, damage) in bad.into_iter().enumerate() {
+        let mut found = found_slots();
+        damage(&mut found);
+        let mut s = good.clone();
+        s.swaps.found_slots = Some(found);
+        s.sanitize();
+        assert_eq!(s.swaps.found_slots, None, "{index}");
+        assert_eq!(s.swaps.profiles, good.swaps.profiles, "{index}");
+    }
+    // The edges are inside.
+    let mut edge = found_slots();
+    edge.points = vec![point(0, 0), point(2559, 1439)];
+    edge.open_mark = None;
+    let mut s = good.clone();
+    s.swaps.found_slots = Some(edge.clone());
+    s.sanitize();
+    assert_eq!(s.swaps.found_slots, Some(edge));
+    // Unreadable is as if it was not there.
+    for value in [json!(3), json!({ "version": 1 }), json!({ "points": "x" })] {
+        let file = json!({ "swaps": { "found_slots": value } });
+        let loaded: Settings = serde_json::from_value(file).unwrap();
+        assert_eq!(loaded, Settings::default());
+    }
+}
+
 #[test]
 fn out_of_range_values_are_clamped() {
     let loaded: Settings = serde_json::from_value(json!({

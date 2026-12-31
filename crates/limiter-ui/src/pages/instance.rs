@@ -3,17 +3,23 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use eframe::egui::{vec2, Align2, Color32, Ui};
+use eframe::egui::{vec2, Align2, Color32, Ui, UiBuilder};
 use limiter_model::{
     AppSnapshot, BungieActivity, BungieRun, BungieStatus, DriverState, HistoryState, UiCommand,
 };
 
 use super::{run, Cx, Page};
 use crate::theme::*;
-use crate::widgets::{click_area, clock, section, text, text_elided, Card, ROW_HEIGHT};
+use crate::widgets::{
+    click_area, clock, divider, scroll_area, scrollbar, section, text, text_elided, Card,
+    ROW_HEIGHT,
+};
 
 /// Where the user gets an API key.
 pub const KEY_PAGE: &str = "https://www.bungie.net/developer";
+
+/// Runs shown at once. The rest can be scrolled to.
+const LIST_ROWS: usize = 7;
 
 /// Room for the difference between this PC's clock and Bungie's, and between the
 /// start of the activity and of its connection.
@@ -203,15 +209,14 @@ fn bungie(card: &mut Card<'_>, cx: &mut Cx<'_>) {
     }
 
     let only_completed = &mut cx.settings.general.completed_runs_only;
+    let before = *only_completed;
     card.row("Recent runs", "")
         .segmented(only_completed, &[("All", false), ("Completed", true)]);
     let only_completed = *only_completed;
-    let mut shown = 0;
-    for run in bungie.shown_runs(only_completed) {
-        shown += 1;
-        if run_row(card, run, cx.accent) {
-            run::toggle(cx, run.id);
-        }
+    let runs: Vec<&BungieRun> = bungie.shown_runs(only_completed).collect();
+    let shown = runs.len();
+    if let Some(run) = run_list(card, &runs, only_completed != before, cx.accent) {
+        run::toggle(cx, run);
     }
     match bungie.history {
         HistoryState::NotLoaded => {
@@ -227,10 +232,37 @@ fn bungie(card: &mut Card<'_>, cx: &mut Cx<'_>) {
     }
 }
 
+/// The runs in a list that scrolls by itself. Returns the one that was clicked.
+fn run_list(card: &mut Card<'_>, runs: &[&BungieRun], to_top: bool, accent: Accent) -> Option<i64> {
+    if runs.is_empty() {
+        return None;
+    }
+    let rect = card.space(runs.len().min(LIST_ROWS) as f32 * ROW_HEIGHT);
+    let ui = &mut *card.ui;
+    let mut area = scroll_area(ui, "runs");
+    if to_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("runs"));
+    let mut clicked = None;
+    let output = area.show_rows(&mut child, ROW_HEIGHT, runs.len(), |ui, visible| {
+        for index in visible {
+            if run_row(ui, runs[index], index > 0, accent) {
+                clicked = Some(runs[index].id);
+            }
+        }
+    });
+    let (offset, height) = (output.state.clamped_offset().y, output.content_size.y);
+    scrollbar(ui, accent, "runs", offset, height, rect, rect.right() - 7.0);
+    clicked
+}
+
 /// True if it was clicked.
-fn run_row(card: &mut Card<'_>, run: &BungieRun, accent: Accent) -> bool {
-    let rect = card.space(ROW_HEIGHT);
-    let ui = &*card.ui;
+fn run_row(ui: &mut Ui, run: &BungieRun, line: bool, accent: Accent) -> bool {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW_HEIGHT));
+    if line {
+        divider(ui.painter(), rect, rect.top());
+    }
     let response = click_area(ui, ui.scope_id().with(("run", run.id)), rect, true);
     if response.hovered() {
         ui.painter().rect_filled(rect.shrink(4.0), 7.0, TILE);

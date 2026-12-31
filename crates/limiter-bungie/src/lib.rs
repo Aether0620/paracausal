@@ -2,7 +2,8 @@
 //!
 //! Optional, and only with the user's own API key: without one there is not a
 //! single request. The report of a run is only asked for when the user opens
-//! it. Lookups only, over HTTPS, and to `www.bungie.net` alone.
+//! it. Lookups only, over HTTPS, and to `www.bungie.net` alone. Only the reports of
+//! runs can come from `stats.bungie.net` instead, see [`Host`].
 //!
 //! - [`Tracker`] decides what to ask and when. One request per step.
 //! - [`Transport`] sends a request. [`WinHttp`] is the real one.
@@ -15,7 +16,7 @@ mod http;
 mod tracker;
 mod worker;
 
-pub use api::{parse_key, parse_name, Method, Request, Response, Transport, Unreachable};
+pub use api::{parse_key, parse_name, Host, Method, Request, Response, Transport, Unreachable};
 pub use http::WinHttp;
 pub use tracker::{Now, Tracker};
 pub use worker::{Command, Worker};

@@ -78,6 +78,9 @@ pub enum ImageArea {
     /// Exactly the icon of the equipped energy weapon. No macro asks for it: it
     /// is what the app copies when the user saves a gun icon.
     EnergyIcon,
+    /// The left part of the menu, where the loadouts are, from the top of the
+    /// window to the bottom.
+    Loadouts,
 }
 
 impl ImageArea {
@@ -87,6 +90,9 @@ impl ImageArea {
             ImageArea::EnergySlot => [572.0, 572.0, 812.0, 812.0],
             ImageArea::EnergyGuns => [40.0, 260.0, 900.0, 1180.0],
             ImageArea::EnergyIcon => [628.0, 628.0, 756.0, 756.0],
+            // Cut to the window. How high the slots are on a tall one is not
+            // known.
+            ImageArea::Loadouts => [0.0, -1e6, 760.0, 1e6],
         }
     }
 

@@ -185,6 +185,20 @@ impl Backend for FakeApp {
                 app.event(AppEvent::CaptureEnded);
             }),
             UiCommand::StopSwap => self.update(|s| s.swap = None),
+            UiCommand::FindSlots => {
+                self.update(|s| s.slot_search = Some(search("Checking slot 3 of 12", true)));
+                self.later(2000, |app| {
+                    let search_now = app.0.lock().unwrap().snapshot.slot_search.clone();
+                    if search_now.is_some_and(|search| search.running) {
+                        let text = "Found 12 loadout slots. 12 of them reacted to the mouse.";
+                        app.update(|s| s.slot_search = Some(search(text, false)));
+                        app.event(AppEvent::SlotsFound(demo_slots()));
+                    }
+                });
+            }
+            UiCommand::StopFindSlots => {
+                self.update(|s| s.slot_search = Some(search("Search cancelled.", false)));
+            }
             UiCommand::RunScript(name) => self.update(|s| set_script(s, &name, true)),
             UiCommand::StopScript(name) => self.update(|s| set_script(s, &name, false)),
             UiCommand::ClearLog => self.update(|s| s.log = Arc::default()),
@@ -202,6 +216,30 @@ impl Backend for FakeApp {
             }),
             _ => {}
         }
+    }
+}
+
+fn search(text: &str, running: bool) -> SlotSearch {
+    SlotSearch {
+        running,
+        text: text.into(),
+        failed: false,
+    }
+}
+
+/// For a larger window than the one of the demo, to show the note about it.
+fn demo_slots() -> FoundSlots {
+    FoundSlots {
+        version: FoundSlots::VERSION,
+        width: 1920,
+        height: 1080,
+        points: (0..12)
+            .map(|n| WindowPoint {
+                x: 140 + n % 2 * 96,
+                y: 340 + n / 2 * 96,
+            })
+            .collect(),
+        open_mark: None,
     }
 }
 
@@ -245,6 +283,14 @@ fn demo_bungie() -> BungieState {
         melee_kills: Some(7),
         // What Bungie does not say.
         super_kills: None,
+        weapons: (1..=12)
+            .map(|n| RunWeapon {
+                hash: n,
+                name: (n != 3).then(|| format!("Example weapon {n}")),
+                kills: Some(30 - n),
+                precision_kills: (n != 2).then_some(15 - n),
+            })
+            .collect(),
     });
     let run = |id, name: &str, secs, result: &str| BungieRun {
         id,
@@ -256,7 +302,7 @@ fn demo_bungie() -> BungieState {
         kills: Some(84),
         deaths: Some(2),
         report: match id {
-            30 => RunReport::Failed("Bungie has no report for this run yet."),
+            30 => RunReport::Failed("Bungie has no report for this run.".into()),
             _ => RunReport::Ready(Arc::new(RunDetails {
                 from_start: Some(true),
                 players: players.to_vec(),
@@ -276,7 +322,10 @@ fn demo_bungie() -> BungieState {
             run(1, "A Raid with a Long Name: Standard", 2710, "Completed"),
             run(5, "Control", 605, "Defeat"),
             run(30, "A Strike", 744, "Not completed"),
-        ],
+        ]
+        .into_iter()
+        .chain((31..60).map(|id| run(id, "An Older Run", 900, "Completed")))
+        .collect(),
     }
 }
 
@@ -329,6 +378,13 @@ fn first_snapshot() -> AppSnapshot {
             profile: SwapProfileId::Numbered(0),
             done: 12,
             total: Some(25),
+        }),
+        swap_result: Some(SwapResult {
+            name: "Profile 1".into(),
+            text: "Swap done. Swaps 25 / 25, 3.1 s. 27 clicks, 26 sent, 26 confirmed, 1 missed. \
+                   Ending loadout confirmed."
+                .into(),
+            good: true,
         }),
         pressed_keys: vec!["LShift".into(), "W".into(), "MouseRight".into()],
         notifications: vec![Notification {
@@ -470,6 +526,7 @@ const SHOTS: &[Shot] = &[
     ("swaps-sequence", Page::Swaps, &[], 0.0),
     ("swaps-ports", Page::Swaps, &[(243.0, 154.0)], 0.0),
     ("swaps-timing", Page::Swaps, &[(352.0, 154.0)], 0.0),
+    ("swaps-find", Page::Swaps, &[(570.0, 154.0)], 0.0),
     (
         "swaps-skip",
         Page::Swaps,

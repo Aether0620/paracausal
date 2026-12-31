@@ -1,8 +1,10 @@
 //! Events, actions and the [`Macro`] trait.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::grid::{SlotSearch, SlotsSeen};
 use crate::guns::{GunSearch, GunsSeen};
 use crate::image::{ImageArea, ScreenImage};
 
@@ -281,6 +283,30 @@ pub enum Event {
         /// What [`GunSearch::run`] returned.
         seen: GunsSeen,
     },
+    /// Answer to [`Action::SearchSlots`].
+    SlotsSeen {
+        /// The id from the request.
+        id: u64,
+        /// What [`SlotSearch::run`] returned.
+        seen: SlotsSeen,
+    },
+    /// Something new on a 30K connection: the engine's event of the same name.
+    /// Send it to every macro, running or not. A swap has to know the connection
+    /// before it starts.
+    Upload {
+        /// The server.
+        remote: SocketAddr,
+        /// The port on this PC.
+        local_port: u16,
+        /// New bytes sent so far.
+        sent: u64,
+        /// How many of those the server has acknowledged.
+        acknowledged: u64,
+        /// False once the connection has ended.
+        open: bool,
+        /// Capture time.
+        at: Instant,
+    },
     /// The user moved the mouse. Physical movement only, in raw mouse counts, so
     /// without what a macro did. To put several movements in one event, add up
     /// their absolute values, so that back and forth do not cancel out.
@@ -374,6 +400,15 @@ pub enum Action {
         id: u64,
         /// The work.
         search: GunSearch,
+    },
+    /// Call [`SlotSearch::run`] on a background thread and answer with
+    /// [`Event::SlotsSeen`], as with [`Action::SearchImage`]. It takes up to about
+    /// half a second.
+    SearchSlots {
+        /// Id to send back.
+        id: u64,
+        /// The work.
+        search: SlotSearch,
     },
     /// Bring the game to the front.
     FocusGame,

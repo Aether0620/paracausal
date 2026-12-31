@@ -9,7 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::loose::settings;
-use crate::{BindAction, Binds, Chord, GameKey, KeyTarget, ModuleId, Port};
+use crate::{BindAction, Binds, Chord, GameKey, KeyTarget, ModuleId, Port, ScreenRect};
 
 /// Loadouts 1 to this have a default click point, worked out from the size of
 /// the game. The others have to be captured.
@@ -111,6 +111,17 @@ choice!(
     }
 );
 choice!(SwapOrder { Slots, Custom });
+choice!(
+    /// What the next click of a swap waits for.
+    SwapPace {
+        /// The game has sent the loadout.
+        Sent,
+        /// The server has confirmed it as well.
+        Applied,
+        /// Only the click delay.
+        Fixed
+    }
+);
 choice!(BadgePosition { Default, Custom });
 choice!(
     /// Weapon slot to change to after the sword.
@@ -431,9 +442,8 @@ settings! {
         sent_count: u32 = 10, in 1, 999; // chosen
         /// Time limit when `end_on` is `Sent`.
         at_most_ms: u32 = 2000, in 50, 120_000;
-        /// Size of the 7500 packet that counts as a sent loadout. 0 = any.
-        sent_size: u32 = 0, in 0, 65_535;
-        sent_tolerance: u32 = 0, in 0, 2_000;
+        pace: SwapPace = SwapPace::Sent;
+        /// The shortest time between clicks, or the only one with a fixed pace.
         click_delay_ms: u32 = 25, in 0, 5_000;
         /// Before each click, wait up to 50 ms for the watch point to change.
         advanced_delay: bool = true;
@@ -534,8 +544,51 @@ settings! {
     }
 }
 
+/// A position in the game window, in pixels from its top left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPoint {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Loadout slots that "Find my loadouts" found on the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundSlots {
+    /// [`FoundSlots::VERSION`] when they were found.
+    pub version: u32,
+    /// Size of the game window. They are only right for exactly this one.
+    pub width: u32,
+    pub height: u32,
+    /// Slots 1, 2, 3 and so on.
+    pub points: Vec<WindowPoint>,
+    /// A pixel that is bright while the loadout page is open.
+    #[serde(default)]
+    pub open_mark: Option<WindowPoint>,
+}
+
+impl FoundSlots {
+    /// The same as in the macro that finds them.
+    pub const VERSION: u32 = 1;
+
+    /// Whether they are for a window of this size. It may have moved.
+    pub fn fits(&self, window: ScreenRect) -> bool {
+        (self.width, self.height) == (window.width, window.height)
+    }
+
+    fn is_valid(&self) -> bool {
+        const SIZES: std::ops::RangeInclusive<u32> = 200..=16_384;
+        let inside = |at: i32, size: u32| u32::try_from(at).is_ok_and(|at| at < size);
+        let mut points = self.points.iter().chain(&self.open_mark);
+        self.version == Self::VERSION
+            && SIZES.contains(&self.width)
+            && SIZES.contains(&self.height)
+            && (1..=SLOT_COUNT).contains(&self.points.len())
+            && points.all(|p| inside(p.x, self.width) && inside(p.y, self.height))
+    }
+}
+
 settings! {
-    pub struct SwapSettings {
+    pub struct SwapSettings => SwapSettings::repair {
         /// Always [`SWAP_PROFILE_COUNT`] long.
         profiles: Vec<SwapProfile> = vec![SwapProfile::default(); SWAP_PROFILE_COUNT];
         skip: SwapProfile = SwapProfile::default();
@@ -546,10 +599,17 @@ settings! {
         loadout_key: Chord = Chord::new(["Left"]);
         quick_swap: QuickSwapSettings = QuickSwapSettings::default();
         quick_open: QuickOpenSettings = QuickOpenSettings::default();
+        /// For all profiles. `None` until a search has worked.
+        found_slots: Option<FoundSlots> = None;
     }
 }
 
 impl SwapSettings {
+    fn repair(&mut self) {
+        // Clicks must not go just anywhere.
+        self.found_slots = self.found_slots.take().filter(FoundSlots::is_valid);
+    }
+
     pub fn get(&self, id: SwapProfileId) -> &SwapProfile {
         match id {
             SwapProfileId::Numbered(i) => {

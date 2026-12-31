@@ -3,7 +3,9 @@
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, Id, Key, Order, Rect, ScrollArea, Stroke, StrokeKind, Ui,
 };
-use limiter_model::{BungieRun, BungieStatus, RunDetails, RunPlayer, RunReport, UiCommand};
+use limiter_model::{
+    BungieRun, BungieStatus, RunDetails, RunPlayer, RunReport, RunWeapon, UiCommand,
+};
 
 use super::instance::{age, result_color};
 use super::{Cx, Page};
@@ -15,6 +17,9 @@ const WIDTH: f32 = 600.0;
 const ROW: f32 = 30.0;
 /// About ten players. More can be scrolled to.
 const LIST: f32 = 340.0;
+const WEAPON_ROW: f32 = 22.0;
+/// Right edges of the columns for weapons.
+const WEAPON_COLUMNS: [(&str, f32); 2] = [("Kills", 366.0), ("Precision", 446.0)];
 /// Right edges of the columns.
 const COLUMNS: [(&str, f32); 5] = [
     ("Kills", 366.0),
@@ -178,6 +183,7 @@ fn table(card: &mut Card<'_>, cx: &mut Cx<'_>, details: &RunDetails) {
     // In a run that nobody completed, it says nothing about a player.
     let done = players.iter().any(|p| p.completed == Some(true));
     let accent = cx.accent;
+    let status = cx.snapshot.bungie.status;
     ScrollArea::vertical()
         .id_salt("run players")
         .max_height(LIST)
@@ -186,10 +192,13 @@ fn table(card: &mut Card<'_>, cx: &mut Cx<'_>, details: &RunDetails) {
                 let open = cx.state.run_player == Some(i);
                 let left_early = done && player.completed == Some(false);
                 if player_row(ui, i, player, open, left_early, accent) {
-                    cx.state.run_player = (!open).then_some(i);
+                    let open = (!open).then_some(i);
+                    cx.state.run_player = open;
+                    cx.send(UiCommand::OpenPlayer(open));
                 }
                 if open {
                     more_row(ui, player);
+                    weapon_rows(ui, &player.weapons, status);
                 }
             }
         });
@@ -305,6 +314,64 @@ fn more_row(ui: &mut Ui, player: &RunPlayer) {
         let end = text(ui.painter(), at, left, &number(count), mono(11.5), VALUE);
         x = end.right() + 24.0;
     }
+}
+
+/// All of them. The list of players scrolls.
+fn weapon_rows(ui: &mut Ui, weapons: &[RunWeapon], status: BungieStatus) {
+    let left = Align2::LEFT_CENTER;
+    let right = Align2::RIGHT_CENTER;
+    let head = ui.allocate_space(vec2(WIDTH, WEAPON_ROW)).1;
+    let place = |rect: Rect, x: f32| pos2(rect.left() + x, rect.center().y);
+    let painter = ui.painter().clone();
+    if weapons.is_empty() {
+        let note = "No weapons in the report.";
+        text(&painter, place(head, 14.0), left, note, ui_font(11.0), HINT);
+        return;
+    }
+    text(
+        &painter,
+        place(head, 14.0),
+        left,
+        "Weapon",
+        ui_font(10.5),
+        HINT,
+    );
+    for (label, x) in WEAPON_COLUMNS {
+        text(&painter, place(head, x), right, label, ui_font(10.5), HINT);
+    }
+    // Known names stay as they are when Bungie has a problem.
+    let waits = !matches!(status, BungieStatus::Ready | BungieStatus::Loading);
+    if waits && weapons.iter().any(|weapon| weapon.name.is_none()) {
+        let at = place(head, 460.0);
+        text_elided(&painter, at, 126.0, status.help(), ui_font(10.5), HINT);
+    }
+    for weapon in weapons {
+        let rect = ui.allocate_space(vec2(WIDTH, WEAPON_ROW)).1;
+        let (name, color) = match &weapon.name {
+            Some(name) => (name.as_str(), VALUE),
+            None => ("Looking up", HINT),
+        };
+        text_elided(
+            &painter,
+            place(rect, 14.0),
+            290.0,
+            name,
+            ui_font(11.5),
+            color,
+        );
+        let counts = [weapon.kills, weapon.precision_kills];
+        for (count, (_, x)) in counts.into_iter().zip(WEAPON_COLUMNS) {
+            text(
+                &painter,
+                place(rect, x),
+                right,
+                &number(count),
+                mono(11.5),
+                VALUE,
+            );
+        }
+    }
+    ui.allocate_space(vec2(WIDTH, 6.0));
 }
 
 fn or_dash(value: Option<String>) -> String {

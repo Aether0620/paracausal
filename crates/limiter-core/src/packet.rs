@@ -205,6 +205,12 @@ impl Packet {
         self.end - self.payload
     }
 
+    /// The port on this PC.
+    pub(crate) fn local_port(&self) -> u16 {
+        let at = self.transport + if self.inbound { 2 } else { 0 };
+        be16(&self.raw.data, at).unwrap_or(0)
+    }
+
     /// Whether there is no payload.
     pub fn is_empty(&self) -> bool {
         self.len() == 0

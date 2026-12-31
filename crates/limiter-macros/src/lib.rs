@@ -1,5 +1,84 @@
 //! Macro and timer logic as pure state machines.
 //!
+//! # Round 4 interface
+//!
+//! Finding the loadout slots ([`SlotFinder`]) and swapping at the pace of the 30K
+//! connection ([`Pace`]).
+//!
+//! ## What breaks
+//!
+//! Only two `match`es without a `_` arm:
+//!
+//! - [`Action`] has a new variant, [`Action::SearchSlots`].
+//! - `limiter_core::Event` has a new variant, `Upload`.
+//!
+//! Everything else is new, or a new field in a struct that has a `Default`:
+//! [`SwapProfile::pace`], [`MenuTiming::open_mark`], and in [`SwapProgress`]
+//! `acknowledged`, `missed`, `paced` and `ending`.
+//!
+//! `SwapProfile::sent_match` is gone, and with it the settings `sent_size` and
+//! `sent_tolerance`: loadouts are recognised on 30K.
+//!
+//! ## Pace of a swap
+//!
+//! The engine reports what goes out on 30K as `limiter_core::Event::Upload`. Pass
+//! it on as [`Event::Upload`], with the capture time as `at` (the time of arrival
+//! will do), to **every macro, always**, also while none is running: a swap has to
+//! know the connection before it starts. It comes when something changes and
+//! otherwise at most once a second, so it must not depend on whether a macro
+//! needs packets.
+//!
+//! [`SwapProfile::pace`] is the setting:
+//!
+//! | [`Pace`] | The next click comes |
+//! |---|---|
+//! | `Sent` (default) | when the game has sent the loadout, but not before `click_delay` |
+//! | `Applied` | when the server has acknowledged it |
+//! | `Fixed` | after `click_delay`, as before |
+//!
+//! A click without a send after 180 ms was missed. After 3 in a row, clicks stay
+//! at least 130 ms apart for the rest of the run. The ending loadout is clicked
+//! every 60 ms until it is sent, for up to 400 ms, and then has 500 ms to be
+//! acknowledged. The ports are released after that, or after giving up; `ending`
+//! and the last status text say which. It then ends with [`EndReason::TimedOut`].
+//!
+//! With the pace of 30K, `advanced_delay` and `equip_confirm` do nothing, and
+//! `ending_clicks` only matters if it is 0. [`EndOn::Sent`] now counts sends on
+//! 30K, with every pace. Without a 30K connection the timing is the fixed one, and
+//! the last text says so.
+//!
+//! ## Finding the slots
+//!
+//! 1. Make a [`SlotFinder`] with the same [`MenuTiming`] as for a swap, and start
+//!    it like any macro. It brings Destiny to the front by itself. Refuse the
+//!    start while a swap or another macro that uses the mouse or keys is running,
+//!    and the other way round.
+//! 2. Carry out [`Action::SearchSlots`] like [`Action::SearchImage`]: call
+//!    [`SlotSearch::run`] on the thread that reads the screen, never on the one that
+//!    drives the macros, and answer with [`Event::SlotsSeen`]. It takes up to about
+//!    half a second.
+//! 3. It asks for [`ImageArea::Loadouts`], which is larger than the other parts:
+//!    760 of 2560 pixels wide and as high as the window. Copy it with the same
+//!    kind of capture as always.
+//! 4. While it runs, send it [`Event::MouseMoved`] and [`Event::Input`], as for
+//!    [`WishWall`]. Escape stops it, and a moved mouse repeats a check.
+//! 5. When it ends, [`SlotFinder::take_found`] has the result, or
+//!    [`SlotFinder::failure`] says which step failed. On a failure keep what was
+//!    saved before.
+//!
+//! Save [`FoundSlots`] once for all profiles. All its fields are numbers. It is
+//! only right for exactly one window size; the window can move. Then:
+//!
+//! - [`slot_points`] gives the points to click: captured by hand, then found,
+//!   then the defaults. It replaces the app's own merging with
+//!   [`default_slot_points`].
+//! - Set [`MenuTiming::open_mark`] to [`FoundSlots::open_mark_in`]. A swap then
+//!   starts to click as soon as the page is open. If the mark does not show within
+//!   500 ms it clicks anyway, and says that the slots may have to be searched for
+//!   again.
+//!
+//! [`Capture`] stays as it is, for when the search does not work.
+//!
 //! Nothing here sleeps, starts threads or calls the OS. The app feeds each
 //! macro [`Event`]s and the current [`Instant`](std::time::Instant), and carries
 //! out the [`Action`]s it returns, in order.
@@ -18,8 +97,8 @@
 //! 4. Leave injected input out of [`Event::Input`], or macros will react to
 //!    their own clicks.
 //! 5. Send each answer ([`Event::PixelSample`], [`Event::BorderSample`],
-//!    [`Event::Image`], [`Event::ImageFailed`], [`Event::GunsSeen`]) only to the
-//!    macro that asked for it.
+//!    [`Event::Image`], [`Event::ImageFailed`], [`Event::GunsSeen`],
+//!    [`Event::SlotsSeen`]) only to the macro that asked for it.
 //! 6. Before dropping or replacing a running macro, call [`Macro::cancel`] and
 //!    carry out what it returns.
 //!
@@ -113,6 +192,8 @@ mod core;
 mod damage75;
 mod dialogue;
 mod drip_flush;
+mod finder;
+mod grid;
 mod ground_skate;
 mod guns;
 mod image;
@@ -120,6 +201,7 @@ mod keys;
 mod load;
 mod release_shot;
 mod script;
+mod sends;
 mod shot_sync;
 mod slots;
 mod smooth_release;
@@ -134,6 +216,8 @@ pub use capture::{Capture, CaptureConfig, CaptureRequest, CaptureTarget};
 pub use damage75::{Damage75, Damage75Config};
 pub use dialogue::{DialogueConfig, DialogueSkip, DialogueTrigger};
 pub use drip_flush::{DripFlush, DripFlushConfig};
+pub use finder::{slot_points, FoundSlots, SlotFinder};
+pub use grid::{SlotSearch, SlotsSeen};
 pub use ground_skate::{GroundSkate, GroundSkateConfig};
 pub use guns::{GunIcon, GunSearch, GunSeen, GunsSeen, IconError};
 pub use image::{Area, ImageArea, ScreenImage};
@@ -144,8 +228,8 @@ pub use shot_sync::{ShotSync, ShotSyncConfig};
 pub use slots::default_slot_points;
 pub use smooth_release::{SmoothRelease, SmoothReleaseConfig};
 pub use swaps::{
-    EndOn, LoadoutSlot, MenuTiming, SwapMacro, SwapOrder, SwapPorts, SwapProfile, SwapProfiles,
-    SwapProgress, SLOT_COUNT,
+    EndOn, EndingResult, LoadoutSlot, MenuTiming, Pace, SwapMacro, SwapOrder, SwapPorts,
+    SwapProfile, SwapProfiles, SwapProgress, SLOT_COUNT,
 };
 pub use throttle::Throttle;
 pub use timers::{

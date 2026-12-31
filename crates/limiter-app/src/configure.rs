@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use limiter_core::{Command, Config, ModuleOption, NearSize, ProviderId, Switch};
 use limiter_macros::{
-    default_slot_points, Damage75Config, DialogueConfig, DialogueTrigger, DripFlushConfig, EndOn,
-    FirstInputConfig, GameKeys, GroundSkateConfig, GunIcon, Input, LoadConfig, LoadoutSlot,
-    MenuTiming, Point, ShotSyncConfig, SizeMatch, SmoothReleaseConfig, SwapOrder, SwapPorts,
-    SwapProfile, Wish, WishSpeed, WishWallConfig,
+    slot_points, Damage75Config, DialogueConfig, DialogueTrigger, DripFlushConfig, EndOn,
+    FirstInputConfig, FoundSlots, GameKeys, GroundSkateConfig, GunIcon, Input, LoadConfig,
+    LoadoutSlot, MenuTiming, Pace, Point, ShotSyncConfig, SizeMatch, SmoothReleaseConfig,
+    SwapOrder, SwapPorts, SwapProfile, Wish, WishSpeed, WishWallConfig, SLOT_COUNT,
 };
 use limiter_model::{
     BindAction, Chord, DestinyKeys, FoundKey, GameKey, Gun, GunPicture, KeyTarget, OffSword, Port,
-    ScreenRect, Settings, SwapEnd, SwapProfileId, GUN_PICTURE_SIZE,
+    ScreenRect, Settings, SwapEnd, SwapPace, SwapProfileId, GUN_PICTURE_SIZE,
 };
 
 use crate::map;
@@ -344,26 +344,56 @@ fn single(chord: &Chord, default: Input) -> Input {
     map::inputs(chord).first().copied().unwrap_or(default)
 }
 
-/// Click points of a profile. Those that were not captured use the default for
-/// the size of the game, if there is one.
+/// The keys that open the loadouts, with the usual waits.
+pub fn menu(settings: &Settings) -> MenuTiming {
+    MenuTiming {
+        inventory_key: inventory_key(settings),
+        loadout_key: loadout_key(settings),
+        ..MenuTiming::default()
+    }
+}
+
+/// The slots that were found on the screen, for the macros.
+fn found_slots(settings: &Settings) -> Option<FoundSlots> {
+    let found = settings.swaps.found_slots.as_ref()?;
+    let point = |p: &limiter_model::WindowPoint| Point { x: p.x, y: p.y };
+    Some(FoundSlots {
+        version: found.version,
+        width: i32::try_from(found.width).ok()?,
+        height: i32::try_from(found.height).ok()?,
+        points: found.points.iter().map(point).collect(),
+        open_mark: found.open_mark.as_ref().map(point),
+    })
+}
+
+/// The other way round. `None` if a size makes no sense.
+pub fn save_slots(found: FoundSlots) -> Option<limiter_model::FoundSlots> {
+    let point = |p: Point| limiter_model::WindowPoint { x: p.x, y: p.y };
+    Some(limiter_model::FoundSlots {
+        version: found.version,
+        width: u32::try_from(found.width).ok()?,
+        height: u32::try_from(found.height).ok()?,
+        points: found.points.into_iter().map(point).collect(),
+        open_mark: found.open_mark.map(point),
+    })
+}
+
+/// Where the loadout page shows that it is open, if that is known for this
+/// window.
+fn open_mark(settings: &Settings, window: Option<ScreenRect>) -> Option<Point> {
+    found_slots(settings)?.open_mark_in(map::macro_area(window?))
+}
+
+/// Click points of a profile: captured by hand, found, or the defaults.
 fn points(
     settings: &Settings,
     id: SwapProfileId,
     window: Option<ScreenRect>,
-) -> impl Iterator<Item = Option<Point>> + '_ {
-    let defaults = window.and_then(|w| {
-        let width = i32::try_from(w.width).ok()?;
-        let height = i32::try_from(w.height).ok()?;
-        Some(default_slot_points(width, height)?.map(|p| Point {
-            x: p.x.saturating_add(w.x),
-            y: p.y.saturating_add(w.y),
-        }))
-    });
+) -> [Option<Point>; SLOT_COUNT] {
     let slots = &settings.swaps.get(id).slots;
-    slots.iter().enumerate().map(move |(index, slot)| {
-        let default = || defaults?.get(index).copied();
-        slot.point.map(map::point).or_else(default)
-    })
+    let captured = std::array::from_fn(|index| slots.get(index)?.point.map(map::point));
+    let found = found_slots(settings);
+    slot_points(&captured, found.as_ref(), window.map(map::macro_area))
 }
 
 pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) -> SwapProfile {
@@ -385,6 +415,11 @@ pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) 
                 at_most: millis(p.at_most_ms),
             },
         },
+        pace: match p.pace {
+            SwapPace::Sent => Pace::Sent,
+            SwapPace::Applied => Pace::Applied,
+            SwapPace::Fixed => Pace::Fixed,
+        },
         click_delay: millis(p.click_delay_ms),
         click_hold: millis(p.click_confirm_ms),
         hover_confirm: p.hover_confirm,
@@ -393,7 +428,6 @@ pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) 
         swap_counter: p.swap_counter,
         watch_point: p.watch_point.map(map::point),
         watch_tolerance: byte(p.watch_tolerance),
-        sent_match: size_match(p.sent_size, p.sent_tolerance),
         ending_loadout: Some(byte(p.ending_loadout)).filter(|slot| *slot > 0),
         ending_clicks: p.ending_clicks,
         reserve_ending: p.reserve_ending,
@@ -408,11 +442,10 @@ pub fn swap(settings: &Settings, id: SwapProfileId, window: Option<ScreenRect>) 
             down_extra_delay: millis(p.extra_delay_dl_ms),
         },
         menu: MenuTiming {
-            inventory_key: inventory_key(settings),
-            loadout_key: loadout_key(settings),
             inventory_settle: millis(p.menu_settle_ms),
             loadout_settle: millis(p.loadout_settle_ms),
-            ..MenuTiming::default()
+            open_mark: open_mark(settings, window),
+            ..menu(settings)
         },
         ..SwapProfile::default()
     };
@@ -435,11 +468,13 @@ pub fn quick_swap(
     slot: u8,
     window: Option<ScreenRect>,
 ) -> Option<SwapProfile> {
-    let point = points(settings, SwapProfileId::Numbered(0), window).nth(slot.into())??;
+    let points = points(settings, SwapProfileId::Numbered(0), window);
+    let point = (*points.get(usize::from(slot))?)?;
     let open_delay = millis(settings.swaps.quick_swap.settle_ms);
     let mut profile = SwapProfile::quick_swap(slot + 1, point, open_delay);
     profile.menu.inventory_key = inventory_key(settings);
     profile.menu.loadout_key = loadout_key(settings);
+    profile.menu.open_mark = open_mark(settings, window);
     Some(profile)
 }
 
@@ -497,6 +532,87 @@ mod tests {
         assert!(quick_swap(&settings, 0, Some(window)).is_some());
         assert!(quick_swap(&settings, 12, Some(window)).is_none());
         assert!(quick_swap(&settings, 200, Some(window)).is_none());
+    }
+
+    #[test]
+    fn found_points_come_after_captured_ones_and_only_in_their_window() {
+        let window = |width, x| ScreenRect {
+            x,
+            y: 50,
+            width,
+            height: 1080,
+        };
+        let found = FoundSlots {
+            version: FoundSlots::VERSION,
+            width: 1920,
+            height: 1080,
+            points: (0..14).map(|n| Point { x: 200, y: n * 9 }).collect(),
+            open_mark: Some(Point { x: 11, y: 12 }),
+        };
+        let mut settings = Settings::default();
+        settings.swaps.found_slots = save_slots(found.clone());
+        assert_eq!(found_slots(&settings), Some(found));
+        assert_eq!(limiter_model::FoundSlots::VERSION, FoundSlots::VERSION);
+        // As it comes back from the file.
+        settings.sanitize();
+        assert!(settings.swaps.found_slots.is_some());
+        for id in SwapProfileId::ALL {
+            settings.swaps.get_mut(id).slots[1].point = Some(PixelPoint {
+                x: 7,
+                y: 8,
+                color: Rgb(0, 0, 0),
+            });
+        }
+        let point = |x, y| Some(Point { x, y });
+        for id in SwapProfileId::ALL {
+            let profile = swap(&settings, id, Some(window(1920, 100)));
+            assert_eq!(profile.slots[0].point, point(300, 50));
+            assert_eq!(profile.slots[1].point, point(7, 8));
+            assert_eq!(profile.slots[13].point, point(300, 50 + 13 * 9));
+            // There is no such slot.
+            assert_eq!(profile.slots[14].point, None);
+            assert_eq!(profile.menu.open_mark, point(111, 62));
+
+            // Another size: the defaults, and no mark.
+            let other = swap(&settings, id, Some(window(1680, 0)));
+            assert_eq!(other.slots[1].point, point(7, 8));
+            assert_ne!(other.slots[0].point, point(200, 50));
+            assert!(other.slots[11].point.is_some());
+            assert_eq!(other.slots[13].point, None);
+            assert_eq!(other.menu.open_mark, None);
+        }
+        let quick = quick_swap(&settings, 13, Some(window(1920, 0))).unwrap();
+        assert_eq!(quick.slots[13].point, point(200, 50 + 13 * 9));
+        assert_eq!(quick.menu.open_mark, point(11, 62));
+        assert!(quick_swap(&settings, 13, Some(window(1680, 0))).is_none());
+        settings.swaps.found_slots = None;
+        assert!(quick_swap(&settings, 13, Some(window(1920, 0))).is_none());
+    }
+
+    #[test]
+    fn the_pace_is_the_chosen_one_but_quick_swap_keeps_its_own() {
+        let window = Some(ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        });
+        for (chosen, pace) in [
+            (SwapPace::Sent, Pace::Sent),
+            (SwapPace::Applied, Pace::Applied),
+            (SwapPace::Fixed, Pace::Fixed),
+        ] {
+            let mut settings = Settings::default();
+            let id = SwapProfileId::Numbered(0);
+            settings.swaps.profiles[0].pace = chosen;
+            assert_eq!(swap(&settings, id, window).pace, pace);
+            assert_eq!(
+                swap(&settings, SwapProfileId::Skip, window).pace,
+                Pace::Sent
+            );
+            let quick = quick_swap(&settings, 0, window).unwrap();
+            assert_eq!(quick.pace, Pace::Fixed);
+        }
     }
 
     #[test]

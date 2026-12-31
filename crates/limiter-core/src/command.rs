@@ -508,6 +508,22 @@ pub enum Event {
         /// What was done with it.
         outcome: PacketOutcome,
     },
+    /// The game sent something on a 30K connection, or the server acknowledged
+    /// something. Also comes about once a second while there is other traffic.
+    /// Data that is sent again does not count twice.
+    Upload {
+        /// The server.
+        remote: SocketAddr,
+        /// The port on this PC. Together with `remote` it names the connection.
+        local_port: u16,
+        /// Payload bytes sent since the connection was first seen. Starts again
+        /// from 0 if the connection does.
+        sent: u64,
+        /// How many of those the server has acknowledged.
+        acknowledged: u64,
+        /// False in the last report of a connection that was closed or reset.
+        open: bool,
+    },
     /// A packet that was reported as anything but passed or modified goes out
     /// after all.
     PacketReleased {

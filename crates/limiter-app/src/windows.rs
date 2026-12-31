@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{never, unbounded, Receiver, Sender};
 use limiter_bungie::{WinHttp, Worker};
 use limiter_core::{Command, ProviderId, Snapshot};
-use limiter_macros::{Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea, ScreenImage};
+use limiter_macros::{
+    Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea, ScreenImage, SlotSearch, SlotsSeen,
+};
 use limiter_model::{
     CrashLog, DestinyKeys, FileTarget, FoundKey, GameKey, GameState, Gun, GunPicture, ScreenRect,
     ScriptInfo, Secret, Settings,
@@ -177,6 +179,11 @@ enum ScreenJob {
         id: u64,
         search: GunSearch,
     },
+    SearchSlots {
+        owner: MacroId,
+        id: u64,
+        search: SlotSearch,
+    },
 }
 
 /// Reads the screen on its own thread, since one read can take as long as a
@@ -202,6 +209,9 @@ fn start_screen_reader(messages: Sender<Message>) -> std::io::Result<Sender<Scre
                             let seen = or_default(|| search.run());
                             answers.push((owner, Event::GunsSeen { id, seen }));
                         }
+                        ScreenJob::SearchSlots { owner, id, search } => {
+                            answers.push((owner, slots_seen(id, || search.run())));
+                        }
                     }
                 }
                 for request in newest(samples) {
@@ -222,6 +232,15 @@ fn start_screen_reader(messages: Sender<Message>) -> std::io::Result<Sender<Scre
 /// answer is empty: all macros need this thread.
 fn or_default<T: Default>(work: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(work)).unwrap_or_default()
+}
+
+/// The same for the loadout slots, except that a failure has an answer of its
+/// own, which ends the search.
+fn slots_seen(id: u64, work: impl FnOnce() -> SlotsSeen) -> Event {
+    match catch_unwind(AssertUnwindSafe(work)) {
+        Ok(seen) => Event::SlotsSeen { id, seen },
+        Err(_) => Event::ImageFailed { id },
+    }
 }
 
 fn copy_image(id: u64, area: ImageArea, window: ScreenRect) -> Event {
@@ -457,6 +476,15 @@ impl World for WindowsWorld {
             let seen = limiter_macros::GunsSeen::default();
             let nothing = Message::Sample(owner, Event::GunsSeen { id, seen });
             let _ = self.messages.send(nothing);
+        }
+    }
+
+    fn search_slots(&mut self, owner: MacroId, id: u64, search: SlotSearch) {
+        let job = ScreenJob::SearchSlots { owner, id, search };
+        let sent = self.screen.as_ref().map(|screen| screen.send(job));
+        if !matches!(sent, Some(Ok(()))) {
+            let failed = Message::Sample(owner, Event::ImageFailed { id });
+            let _ = self.messages.send(failed);
         }
     }
 
@@ -709,6 +737,8 @@ mod tests {
         let failed: limiter_macros::GunsSeen = or_default(|| panic!("on purpose"));
         assert_eq!(failed, limiter_macros::GunsSeen::default());
         assert_eq!(or_default(|| 7), 7);
+        let failed = slots_seen(5, || panic!("on purpose"));
+        assert_eq!(failed, Event::ImageFailed { id: 5 });
     }
 
     fn request(id: u64, area: SampleArea) -> SampleRequest {

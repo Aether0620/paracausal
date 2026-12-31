@@ -1,6 +1,8 @@
 //! Messages between the UI and the app.
 
-use crate::{Chord, Gun, KeyTarget, ModuleId, PixelPoint, Secret, Settings, SwapProfileId};
+use crate::{
+    Chord, FoundSlots, Gun, KeyTarget, ModuleId, PixelPoint, Secret, Settings, SwapProfileId,
+};
 
 /// Which screen pixel to capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -68,6 +70,10 @@ pub enum UiCommand {
     CancelCapture,
     RunSwap(SwapProfileId),
     StopSwap,
+    /// Look for the loadout slots on the screen. Shown in the snapshot, and
+    /// answered with [`AppEvent::SlotsFound`] if it works.
+    FindSlots,
+    StopFindSlots,
     Timer {
         timer: TimerId,
         action: TimerAction,
@@ -95,8 +101,12 @@ pub enum UiCommand {
     /// Look everything up at Bungie again.
     RefreshBungie,
     /// Show the details of this run, asking for them if needed. Again for one
-    /// that failed: try once more. `None` when they are closed.
+    /// that failed: try once more. `None` when they are closed. The first player
+    /// is open in a run that was not open before.
     OpenRun(Option<i64>),
+    /// Show more about this player of the open run, by the place in the list.
+    /// `None` when nobody is open.
+    OpenPlayer(Option<usize>),
 }
 
 /// A one-off result from the app. The UI owns the settings, so it applies
@@ -111,6 +121,8 @@ pub enum AppEvent {
         target: PixelTarget,
         point: PixelPoint,
     },
+    /// The search for the loadout slots has worked.
+    SlotsFound(FoundSlots),
     /// The capture finished, or was cancelled by the user or the app.
     CaptureEnded,
     FilePicked {

@@ -440,6 +440,9 @@ fn sample_snapshot(real: &AppSnapshot) -> AppSnapshot {
 
 // ---- Widgets ----
 
+/// Longest line of a notification.
+const NOTE_WIDTH: f32 = 400.0;
+
 /// Collects the shapes of one widget with its top left at the origin.
 struct Drawing<'a> {
     painter: &'a Painter,
@@ -777,13 +780,23 @@ impl Drawing<'_> {
     fn notifications(&mut self, snapshot: &AppSnapshot) {
         let list = &snapshot.notifications;
         let newest = &list[list.len().saturating_sub(4)..];
-        let widths: Vec<f32> = newest
+        // Long ones, such as the result of a swap, get more lines.
+        let font = FontId::new(12.0 * self.scale, ui_font(12.0).family);
+        let texts: Vec<_> = newest
             .iter()
-            .map(|n| self.width(&n.text, ui_font(12.0)) + 36.0)
+            .map(|n| {
+                let (text, color) = (n.text.clone(), self.colors.text);
+                let width = NOTE_WIDTH * self.scale;
+                self.painter.layout(text, font.clone(), color, width)
+            })
             .collect();
-        let width = widths.iter().copied().fold(0.0, f32::max);
-        for (i, notification) in newest.iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(0.0, 34.0 * i as f32), vec2(width, 30.0));
+        let widths = texts.iter().map(|text| text.size().x / self.scale + 36.0);
+        let width = widths.fold(0.0, f32::max);
+        let mut top = 0.0;
+        for (notification, text) in newest.iter().zip(texts) {
+            let height = (text.size().y / self.scale + 14.0).max(30.0);
+            let rect = Rect::from_min_size(pos2(0.0, top), vec2(width, height));
+            top += height + 4.0;
             self.panel(rect);
             let color = match notification.level {
                 Level::Info => self.colors.value,
@@ -801,13 +814,9 @@ impl Drawing<'_> {
                     color,
                 ));
             }
-            self.text(
-                pos2(24.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                &notification.text,
-                ui_font(12.0),
-                self.colors.text,
-            );
+            let at = pos2(24.0, rect.center().y) * self.scale;
+            let at = Align2::LEFT_CENTER.anchor_size(at, text.size()).min;
+            self.shapes.push(Shape::galley(at, text, self.colors.text));
         }
     }
 }

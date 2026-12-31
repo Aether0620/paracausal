@@ -114,6 +114,18 @@ pub enum BungieActivity {
     },
 }
 
+/// A weapon that a player used in a run. `None` is what Bungie does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunWeapon {
+    /// Bungie's number for the kind of weapon.
+    pub hash: u32,
+    /// `None` until it is looked up, which only happens for the player that the
+    /// user opened.
+    pub name: Option<String>,
+    pub kills: Option<u32>,
+    pub precision_kills: Option<u32>,
+}
+
 /// A player in the results of a run. `None` is what Bungie does not say.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunPlayer {
@@ -130,6 +142,8 @@ pub struct RunPlayer {
     pub grenade_kills: Option<u32>,
     pub melee_kills: Option<u32>,
     pub super_kills: Option<u32>,
+    /// Most kills first.
+    pub weapons: Vec<RunWeapon>,
 }
 
 /// What the report of a run says besides what a [`BungieRun`] has.
@@ -149,12 +163,12 @@ pub enum RunReport {
     NotAsked,
     Loading,
     /// Why there is none, for the user.
-    Failed(&'static str),
+    Failed(String),
     Ready(Arc<RunDetails>),
 }
 
-/// Recent runs shown at once.
-pub const RUNS_SHOWN: usize = 5;
+/// Most recent runs, whoever of the user's characters was in them.
+pub const MAX_RUNS: usize = 50;
 
 /// One of the user's last activities.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,16 +207,15 @@ pub struct BungieState {
     /// When Bungie made the data about the activity and the fireteam.
     pub updated: Option<SystemTime>,
     pub history: HistoryState,
-    /// Newest first. Enough for the last [`RUNS_SHOWN`] runs, and also for the
-    /// last ones that were completed. See [`BungieState::shown_runs`].
+    /// Newest first. One that the user has opened stays, so there can be one more
+    /// than [`MAX_RUNS`]. See [`BungieState::shown_runs`].
     pub runs: Vec<BungieRun>,
 }
 
 impl BungieState {
     /// The last runs, or only those the user completed.
     pub fn shown_runs(&self, only_completed: bool) -> impl Iterator<Item = &BungieRun> {
-        let runs = self.runs.iter();
+        let runs = self.runs.iter().take(MAX_RUNS);
         runs.filter(move |run| !only_completed || run.completed == Some(true))
-            .take(RUNS_SHOWN)
     }
 }

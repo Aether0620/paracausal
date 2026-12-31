@@ -4,18 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
 use limiter_model::{
-    BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunReport, Secret,
-    RUNS_SHOWN,
+    BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunReport, RunWeapon,
+    Secret, MAX_RUNS,
 };
 use serde_json::Value;
 
-use crate::api::{self, Failure, Member, PastRun, Report, Request, Transport};
+use crate::api::{self, Failure, Host, Member, PastRun, Refusal, Report, Request, Transport};
 use crate::Command;
 
 /// How often to look at the current activity while Destiny runs.
 const LIVE_GAP: Duration = Duration::from_secs(5);
-/// Runs asked for per character, so that there are some completed ones.
-const RUNS: usize = 50;
 /// A run that just ended can be missing in the history. Asks once more.
 const LATE_RUN: Duration = Duration::from_secs(30);
 /// Shortest time between two refreshes by the user.
@@ -27,6 +25,12 @@ const MAX_REPORTS: usize = 100;
 
 /// Shown for an activity that Bungie does not describe.
 const UNKNOWN: &str = "Unknown activity";
+/// Shown for a weapon whose name could not be looked up.
+const UNKNOWN_WEAPON: &str = "Unknown weapon";
+/// Names of weapons kept, so that none is asked for twice.
+const MAX_WEAPONS: usize = 500;
+/// How often to ask for the name of a weapon while Bungie cannot be reached.
+const WEAPON_TRIES: u32 = 3;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Now {
@@ -74,6 +78,7 @@ enum Job {
     Characters(Member),
     Live(Member),
     Name(u32),
+    Weapon(u32),
     History(Member, i64),
     Report(Member, i64),
 }
@@ -107,11 +112,20 @@ pub struct Tracker {
     names: HashMap<u32, Option<String>>,
     reports: HashMap<i64, Report>,
     /// Why there is no report.
-    failed: HashMap<i64, &'static str>,
+    failed: HashMap<i64, String>,
+    /// Where reports are, as far as known.
+    reports_host: Host,
     /// The run the user looks at.
     open: Option<i64>,
     /// Its report still has to be asked for.
     wants_report: bool,
+    /// The player in it whose weapons the user looks at.
+    player: Option<usize>,
+    /// `None` for weapons that could not be looked up.
+    weapons: HashMap<u32, Option<String>>,
+    /// How often the names of the opened player's weapons were asked for without
+    /// an answer.
+    tries: HashMap<u32, u32>,
     runs: Vec<PastRun>,
     state: BungieState,
 }
@@ -138,8 +152,12 @@ impl Tracker {
             names: HashMap::new(),
             reports: HashMap::new(),
             failed: HashMap::new(),
+            reports_host: Host::Www,
             open: None,
             wants_report: false,
+            player: None,
+            weapons: HashMap::new(),
+            tries: HashMap::new(),
             runs: Vec::new(),
             state: BungieState::default(),
         }
@@ -155,6 +173,8 @@ impl Tracker {
                 if key != self.key || name != self.name {
                     let transport = std::mem::replace(&mut self.transport, Box::new(Nowhere));
                     let names = std::mem::take(&mut self.names);
+                    let weapons = std::mem::take(&mut self.weapons);
+                    let reports_host = self.reports_host;
                     let playing = self.playing;
                     // Bungie asked this PC to wait, whoever it asks about.
                     let wait = self.blocked_until.filter(|_| self.limited);
@@ -167,8 +187,10 @@ impl Tracker {
                     self.key = key;
                     self.name = name;
                     self.playing = playing;
-                    // Names of activities are the same for everyone.
+                    // Names are the same for everyone.
                     self.names = names;
+                    self.weapons = weapons;
+                    self.reports_host = reports_host;
                 }
             }
             Command::Playing(playing) => {
@@ -184,17 +206,22 @@ impl Tracker {
             }
             Command::Refresh => self.wants_refresh = true,
             Command::OpenRun(run) => self.open_run(run),
+            Command::OpenPlayer(player) => self.open_player(player),
         }
     }
 
     fn open_run(&mut self, run: Option<i64>) {
+        let before = self.open;
         self.open = run.filter(|id| self.runs.iter().any(|run| run.id == *id));
+        if self.open != before {
+            self.open_player(Some(0));
+        }
         // One without the detailed counts may have them by now.
         let have = |id| self.reports.get(id).is_some_and(|r| r.complete);
         self.wants_report = self.open.as_ref().is_some_and(|id| !have(id));
         if let Some(id) = self.open.filter(|_| self.wants_report) {
             if self.stopped {
-                self.failed.insert(id, self.state.status.help());
+                self.failed.insert(id, self.state.status.help().to_owned());
                 self.wants_report = false;
             } else {
                 self.failed.remove(&id);
@@ -206,6 +233,42 @@ impl Tracker {
             }
         }
         self.show();
+    }
+
+    /// Weapons of a player who was open before are no longer asked for.
+    fn open_player(&mut self, player: Option<usize>) {
+        self.player = player;
+        self.tries.clear();
+        // Also while Destiny is closed.
+        self.asked |= self.unnamed_weapon().is_some();
+        self.show();
+    }
+
+    /// The weapons of the player the user looks at.
+    fn open_weapons(&self) -> &[RunWeapon] {
+        let report = self.open.and_then(|id| self.reports.get(&id));
+        let player = report.zip(self.player);
+        player
+            .and_then(|(report, index)| report.details.players.get(index))
+            .map_or(&[], |player| &player.weapons)
+    }
+
+    /// The next one to ask for. One that got no answer waits for the others.
+    fn unnamed_weapon(&self) -> Option<u32> {
+        let unnamed = self.open_weapons().iter().map(|weapon| weapon.hash);
+        unnamed
+            .filter(|hash| !self.weapons.contains_key(hash))
+            .min_by_key(|hash| self.tries.get(hash).copied().unwrap_or(0))
+    }
+
+    fn name_weapon(&mut self, hash: u32, name: Option<String>) {
+        if self.weapons.len() >= MAX_WEAPONS {
+            // Those being looked at stay, or they would be asked for again.
+            let open: HashSet<u32> = self.open_weapons().iter().map(|w| w.hash).collect();
+            self.weapons.retain(|hash, _| open.contains(hash));
+        }
+        self.tries.remove(&hash);
+        self.weapons.insert(hash, name);
     }
 
     /// Asks at most one question. Returns when to call this again, or `None` if
@@ -274,6 +337,8 @@ impl Tracker {
         self.late_at = None;
         // Those that failed.
         self.names.retain(|_, name| name.is_some());
+        self.weapons.retain(|_, name| name.is_some());
+        self.tries.clear();
         self.start_history(false);
     }
 
@@ -327,6 +392,9 @@ impl Tracker {
         if let Some(hash) = current.filter(unnamed) {
             return Some(Job::Name(hash));
         }
+        if let Some(hash) = self.unnamed_weapon() {
+            return Some(Job::Weapon(hash));
+        }
         if let Some(character) = self.history.as_ref().and_then(|h| h.left.first()) {
             return Some(Job::History(member, *character));
         }
@@ -354,22 +422,35 @@ impl Tracker {
             // CharacterActivities and Transitory
             Job::Live(member) => api::profile(member, "204,1000"),
             Job::Name(hash) => api::activity(*hash),
-            Job::History(member, character) => api::history(member, *character, RUNS),
-            Job::Report(_, id) => api::report(*id),
+            Job::Weapon(hash) => api::item(*hash),
+            Job::History(member, character) => api::history(member, *character, MAX_RUNS),
+            Job::Report(_, id) => api::report(*id, self.reports_host),
         };
-        let result = self.ask(&request, now);
-        // These stop everything, whatever was asked. The rest depends.
-        if let Err(
-            failure @ (Failure::WrongKey
-            | Failure::RateLimited
-            | Failure::Maintenance
-            | Failure::Offline),
-        ) = result
-        {
+        let answer = self.ask(&request, now);
+        let refusal = answer.as_ref().err().copied();
+        let result = answer.map_err(|refusal| refusal.failure);
+        // These stop everything, whatever was asked. The rest depends. Problems of
+        // the host for reports say nothing about the other one, except that Bungie
+        // wants us to wait.
+        let everything = |failure| match failure {
+            Failure::RateLimited => true,
+            Failure::WrongKey | Failure::Maintenance | Failure::Offline => {
+                request.host == Host::Www
+            }
+            _ => false,
+        };
+        if let Some(failure) = result.as_ref().err().copied().filter(|f| everything(*f)) {
             self.fail(failure, now);
             if let Job::Report(_, id) = job {
                 // It is asked for again after the wait, while it is open.
-                self.failed.insert(id, self.state.status.help());
+                self.failed.insert(id, self.state.status.help().to_owned());
+            }
+            if let Job::Weapon(hash) = job {
+                let tries = self.tries.entry(hash).or_default();
+                *tries += 1;
+                if *tries >= WEAPON_TRIES {
+                    self.name_weapon(hash, None);
+                }
             }
             return;
         }
@@ -393,13 +474,23 @@ impl Tracker {
                     .map(|definition| api::activity_name(&definition));
                 self.names.insert(hash, name);
             }
+            Job::Weapon(hash) => {
+                let name = result.ok().as_ref().and_then(api::item_name);
+                self.name_weapon(hash, name);
+            }
             Job::History(..) => self.read_history(result.ok(), now),
+            // Asked for again with the next step, at a place that is fixed here and
+            // not taken from the answer.
+            Job::Report(..)
+                if request.host == Host::Www && matches!(result, Err(Failure::Moved)) =>
+            {
+                self.reports_host = Host::Stats;
+            }
             Job::Report(member, id) => {
                 self.wants_report = false;
-                let report = result
-                    .and_then(|report| api::players(&report, member.id).ok_or(Failure::NotFound));
+                let report = result.ok().and_then(|r| api::players(&r, member.id));
                 match report {
-                    Ok(report) => {
+                    Some(report) => {
                         self.failed.remove(&id);
                         if self.reports.len() >= MAX_REPORTS {
                             let shown: HashSet<i64> = self.runs.iter().map(|r| r.id).collect();
@@ -407,17 +498,8 @@ impl Tracker {
                         }
                         self.reports.insert(id, report);
                     }
-                    Err(failure) => {
-                        let why = match failure {
-                            Failure::NotFound => "Bungie has no report for this run yet.",
-                            Failure::Private => "The report is private.",
-                            Failure::Moved => {
-                                "Bungie has moved its reports to another address. Limiter only \
-                                 connects to www.bungie.net."
-                            }
-                            _ => "Bungie answered with an error.",
-                        };
-                        self.failed.insert(id, why);
+                    None => {
+                        self.failed.insert(id, why_no_report(refusal));
                     }
                 }
             }
@@ -427,9 +509,13 @@ impl Tracker {
         }
     }
 
-    fn ask(&mut self, request: &Request, now: Now) -> Result<Value, Failure> {
+    fn ask(&mut self, request: &Request, now: Now) -> Result<Value, Refusal> {
         let Some(key) = &self.key else {
-            return Err(Failure::WrongKey);
+            return Err(Refusal {
+                failure: Failure::WrongKey,
+                status: None,
+                code: None,
+            });
         };
         let asked = Instant::now();
         let (result, wait) = api::unwrap(self.transport.send(request, key));
@@ -454,7 +540,9 @@ impl Tracker {
             Failure::RateLimited => (BungieStatus::RateLimited, Some(self.backoff(30))),
             Failure::Maintenance => (BungieStatus::Maintenance, Some(self.backoff(60))),
             Failure::Offline => (BungieStatus::Offline, Some(self.backoff(10))),
-            Failure::Moved | Failure::Unexpected => (BungieStatus::Failed, Some(self.backoff(10))),
+            Failure::Moved | Failure::NoReport | Failure::Unexpected => {
+                (BungieStatus::Failed, Some(self.backoff(10)))
+            }
         };
         self.state.status = status;
         self.limited |= failure == Failure::RateLimited;
@@ -546,17 +634,22 @@ impl Tracker {
             }
             same
         });
-        // The last ones, the last completed ones, and the one being looked at.
-        let (mut all, mut completed) = (0, 0);
-        found.retain(|run| {
-            let done = run.outcome.completed == Some(true);
-            all += 1;
-            completed += usize::from(done);
-            all <= RUNS_SHOWN || (done && completed <= RUNS_SHOWN) || self.open == Some(run.id)
-        });
         let newest = |runs: &[PastRun]| runs.first().map(|run| run.id);
         if expects_new && newest(&found) == newest(&self.runs) {
             self.late_at = Some(now.instant + LATE_RUN);
+        }
+        // The one being looked at stays, even if it is too old now or its
+        // character's history did not come.
+        let open = self.open.and_then(|open| {
+            let position = found.iter().position(|run| run.id == open);
+            let missing = position.is_none_or(|position| position >= MAX_RUNS);
+            let mut all = found.iter().chain(&self.runs);
+            all.find(|run| missing && run.id == open).cloned()
+        });
+        found.truncate(MAX_RUNS);
+        if let Some(open) = open {
+            found.push(open);
+            found.sort_by_key(|run| std::cmp::Reverse((run.started, run.id)));
         }
         self.runs = found;
         self.state.history = HistoryState::Ready;
@@ -579,6 +672,19 @@ impl Tracker {
                 BungieActivity::None
             };
         }
+        let details = |report: &Report| {
+            let mut details = report.details.clone();
+            let players = details.players.iter_mut();
+            for weapon in players.flat_map(|player| &mut player.weapons) {
+                let unknown = || UNKNOWN_WEAPON.to_owned();
+                weapon.name = match self.weapons.get(&weapon.hash) {
+                    Some(name) => Some(name.clone().unwrap_or_else(unknown)),
+                    // Nothing is asked any more.
+                    None => self.stopped.then(unknown),
+                };
+            }
+            details
+        };
         let show_run = |run: &PastRun| {
             let report = self.reports.get(&run.id);
             let own = report.map(|r| &r.own);
@@ -597,9 +703,9 @@ impl Tracker {
                 kills: own.and_then(|o| o.kills).or(history.kills),
                 deaths: own.and_then(|o| o.deaths).or(history.deaths),
                 report: match report {
-                    Some(report) => RunReport::Ready(report.details.clone().into()),
+                    Some(report) => RunReport::Ready(details(report).into()),
                     None => match self.failed.get(&run.id) {
-                        Some(why) => RunReport::Failed(why),
+                        Some(why) => RunReport::Failed(why.clone()),
                         None if self.wants_report && self.open == Some(run.id) => {
                             RunReport::Loading
                         }
@@ -610,6 +716,32 @@ impl Tracker {
         };
         self.state.runs = self.runs.iter().map(show_run).collect();
     }
+}
+
+/// What to tell the user, without claiming more than is known. `None` if there was
+/// a report, but not one that can be read.
+fn why_no_report(refusal: Option<Refusal>) -> String {
+    let Some(refusal) = refusal else {
+        return "Limiter could not read Bungie's report.".to_owned();
+    };
+    let numbers = refusal.numbers();
+    let status = match refusal.failure {
+        Failure::NoReport => return "Bungie has no report for this run.".to_owned(),
+        Failure::Private => return "The report is private.".to_owned(),
+        Failure::Moved => {
+            return format!(
+                "Bungie points to another address ({numbers}). Limiter does not follow."
+            );
+        }
+        Failure::NotFound | Failure::Unexpected => {
+            return format!("Bungie answered with an error ({numbers}).");
+        }
+        Failure::WrongKey => BungieStatus::WrongKey,
+        Failure::RateLimited => BungieStatus::RateLimited,
+        Failure::Maintenance => BungieStatus::Maintenance,
+        Failure::Offline => BungieStatus::Offline,
+    };
+    status.help().to_owned()
 }
 
 /// Stands in while the real transport is moved.

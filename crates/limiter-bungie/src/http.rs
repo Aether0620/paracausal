@@ -7,10 +7,16 @@ use limiter_model::Secret;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::*;
 
-use crate::api::{parse_key, Method, Request, Response, Transport, Unreachable};
+use crate::api::{parse_key, Host, Method, Request, Response, Transport, Unreachable};
 
-/// The only host this ever connects to.
-const HOST: PCWSTR = w!("www.bungie.net");
+/// The only hosts this ever connects to.
+fn address(host: Host) -> PCWSTR {
+    match host {
+        Host::Www => w!("www.bungie.net"),
+        Host::Stats => w!("stats.bungie.net"),
+    }
+}
+
 /// For the name, the connection and sending, in milliseconds.
 const STEP_TIMEOUT: i32 = 5_000;
 /// For each wait on the answer, in milliseconds.
@@ -50,11 +56,12 @@ impl Drop for Handle {
     }
 }
 
-/// The connection to Bungie. Nothing is sent before the first request.
+/// The connections to Bungie. Nothing is sent before the first request.
 #[derive(Default)]
 pub struct WinHttp {
     /// Closed in this order.
-    connection: Option<Handle>,
+    www: Option<Handle>,
+    stats: Option<Handle>,
     session: Option<Handle>,
 }
 
@@ -63,8 +70,8 @@ impl WinHttp {
         Self::default()
     }
 
-    fn connect(&mut self) -> Result<&Handle, Unreachable> {
-        if self.connection.is_none() {
+    fn connect(&mut self, host: Host) -> Result<&Handle, Unreachable> {
+        if self.session.is_none() {
             let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
             // SAFETY: all texts are constant.
             let session = Handle::new(unsafe {
@@ -81,18 +88,24 @@ impl WinHttp {
                 )
             }
             .map_err(|_| Unreachable)?;
-            // SAFETY: the handle is open and the text is constant.
-            let connection = Handle::new(unsafe {
-                WinHttpConnect(session.0, HOST, INTERNET_DEFAULT_HTTPS_PORT, 0)
-            })?;
-            self.connection = Some(connection);
             self.session = Some(session);
         }
-        self.connection.as_ref().ok_or(Unreachable)
+        let session = self.session.as_ref().ok_or(Unreachable)?;
+        let connection = match host {
+            Host::Www => &mut self.www,
+            Host::Stats => &mut self.stats,
+        };
+        if connection.is_none() {
+            // SAFETY: the handle is open and the text is constant.
+            *connection = Some(Handle::new(unsafe {
+                WinHttpConnect(session.0, address(host), INTERNET_DEFAULT_HTTPS_PORT, 0)
+            })?);
+        }
+        connection.as_ref().ok_or(Unreachable)
     }
 
     fn open(&mut self, request: &Request) -> Result<Handle, Unreachable> {
-        let connection = self.connect()?;
+        let connection = self.connect(request.host)?;
         let verb = match request.method {
             Method::Get => w!("GET"),
             Method::Post => w!("POST"),
@@ -201,6 +214,17 @@ mod tests {
         // Opens handles and sets every option. Sending is a separate step.
         assert!(http.open(&request).is_ok());
         assert!(http.open(&request).is_ok());
+        assert!(http.stats.is_none(), "only once it is needed");
+        let report = crate::api::report(1, Host::Stats);
+        assert!(http.open(&report).is_ok());
+    }
+
+    #[test]
+    fn there_are_only_two_hosts() {
+        // SAFETY: constant texts.
+        let name = |host| unsafe { address(host).to_string() }.unwrap();
+        assert_eq!(name(Host::Www), "www.bungie.net");
+        assert_eq!(name(Host::Stats), "stats.bungie.net");
     }
 
     #[test]
@@ -209,6 +233,6 @@ mod tests {
         let bad = Secret::new("abcdefghijklmnop\r\nHost: example.com");
         let result = http.send(&crate::api::activity(1), &bad);
         assert_eq!(result, Err(Unreachable));
-        assert!(http.connection.is_none());
+        assert!(http.session.is_none() && http.www.is_none());
     }
 }

@@ -16,8 +16,11 @@ pub enum Command {
     /// The user wants everything again.
     Refresh,
     /// The user looks at the details of this run, or wants to try again after a
-    /// failure. `None` once they are closed.
+    /// failure. `None` once they are closed. The first player is open in a run
+    /// that was not open before.
     OpenRun(Option<i64>),
+    /// The user looks at the weapons of this player of the open run.
+    OpenPlayer(Option<usize>),
 }
 
 /// The thread ends soon after this is dropped, at the latest when the current

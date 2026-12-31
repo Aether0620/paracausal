@@ -27,6 +27,8 @@ pub enum MacroId {
     GroundSkate,
     WishWall,
     Damage75,
+    /// "Find my loadouts".
+    SlotFinder,
     /// Game Pause.
     Throttle,
     QuickOpen,
@@ -37,7 +39,7 @@ pub enum MacroId {
 }
 
 impl MacroId {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Swap,
         Self::Load,
         Self::ShotSync,
@@ -48,6 +50,7 @@ impl MacroId {
         Self::GroundSkate,
         Self::WishWall,
         Self::Damage75,
+        Self::SlotFinder,
         Self::Throttle,
         Self::QuickOpen,
         Self::Capture,

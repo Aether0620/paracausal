@@ -131,7 +131,7 @@ fn counting_gives_up_after_the_safety_time() {
 }
 
 #[test]
-fn until_sent_counts_outgoing_7500_packets() {
+fn packets_on_7500_are_not_sent_loadouts() {
     let settings = SwapProfile {
         end_on: EndOn::Sent {
             count: 3,
@@ -139,18 +139,12 @@ fn until_sent_counts_outgoing_7500_packets() {
         },
         ..profile()
     };
-    let (mut m, mut world) = run(settings.clone(), Screen::Silent, FIRST_CLICK + 100);
+    let (mut m, mut world) = run(settings, Screen::Silent, FIRST_CLICK + 100);
     for _ in 0..3 {
-        world.packet(&mut m, Port::P7500, Direction::Down, 400);
-        assert_ne!(m.progress(world.now).sent, 3);
         world.item_swap(&mut m);
     }
+    assert_eq!(m.progress(world.now).sent, 0);
     world.run_to(&mut m, 20_000);
-    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
-    assert_eq!(world.clicked(), [2, 3, 1, 1, 1, 1, 1, 1, 1, 1]);
-    world.assert_clean(&m);
-
-    let (m, world) = run(settings, Screen::Silent, 20_000);
     assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
     world.assert_clean(&m);
 }

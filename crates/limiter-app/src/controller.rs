@@ -13,13 +13,13 @@ use limiter_core::{
 };
 use limiter_macros::{
     Action, CaptureRequest, CaptureTarget, EndOn, EndReason, Event, GunIcon, ImageArea, Input,
-    Macro, MouseButton, RunState, SampleArea,
+    Macro, MouseButton, Pace, RunState, SampleArea,
 };
 use limiter_model::{
     AppError, AppEvent, AppSnapshot, BindAction, BungieState, CrashLog, DriverState, FileTarget,
     GameState, Gun, GunPicture, KeyTarget, Level, LogCause, LogChange, MacroStatus, ModuleId,
     ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo, Secret, Settings,
-    SwapProfileId, SwapStatus, TimerAction, TimerId, UiCommand,
+    SlotSearch, SwapProfileId, SwapResult, SwapStatus, TimerAction, TimerId, UiCommand,
 };
 use limiter_net::{NetError, NetEvent, Notice};
 use limiter_platform::hotkeys::HotkeyEvent;
@@ -52,17 +52,20 @@ const KEY_GAP: Duration = Duration::from_millis(10);
 const SCRIPTS_GAP: Duration = Duration::from_secs(2);
 /// How long a notification stays.
 const NOTE_TIME: Duration = Duration::from_secs(4);
+/// The same for the result of a swap, which is a lot to read.
+const RESULT_TIME: Duration = Duration::from_secs(12);
 /// The most notifications and errors kept.
 const MAX_MESSAGES: usize = 20;
 
 /// They press keys or move the mouse in the game, so only one may run.
-const ONE_AT_A_TIME: [(MacroId, &str); 6] = [
+const ONE_AT_A_TIME: [(MacroId, &str); 7] = [
     (MacroId::Swap, "a loadout swap"),
     (MacroId::ReleaseShot, "7500 Release Shot"),
     (MacroId::Dialogue, "Dialogue Skip"),
     (MacroId::GroundSkate, "GroundSkate"),
     (MacroId::WishWall, "Wish Wall"),
     (MacroId::Damage75, "75 Damage"),
+    (MacroId::SlotFinder, "Find my loadouts"),
 ];
 
 const NO_ADMIN: &str = "Limiter has no administrator rights, so nothing can be captured. Close \
@@ -162,12 +165,16 @@ pub struct Controller {
     /// Since when each module that is not an engine switch has been on.
     since: BTreeMap<ModuleId, Instant>,
     swap_run: Option<SwapRun>,
+    /// The last start of a swap was not refused.
+    swap_ran: bool,
+    swap_result: Option<SwapResult>,
     /// Destiny's keys and the pictures of guns.
     found: Found,
     start_key: Option<StartKey>,
     /// Presses that were left out, since the user holds the key already.
     left_to_user: BTreeSet<(MacroId, Input)>,
-    /// How much of the user's mouse movement Wish Wall knows, while it runs.
+    /// How much of the user's mouse movement the macro that needs it knows,
+    /// while it runs.
     mouse_seen: Option<u32>,
     /// When to look for an open menu next.
     menu_at: Option<Instant>,
@@ -223,6 +230,8 @@ impl Controller {
             macros_stale: false,
             since: BTreeMap::new(),
             swap_run: None,
+            swap_ran: false,
+            swap_result: None,
             found: Found::default(),
             start_key: None,
             left_to_user: BTreeSet::new(),
@@ -512,9 +521,14 @@ impl Controller {
             }
             self.run_queue(now);
         }
-        if id == MacroId::WishWall && self.macros.throttle.pauser() {
-            let text = "Wish Wall not started: Game Pause is on";
-            self.note(text.into(), Level::Warning, now);
+        let needs_game = match id {
+            MacroId::WishWall => Some("Wish Wall"),
+            MacroId::SlotFinder => Some("Find my loadouts"),
+            _ => None,
+        };
+        if let Some(name) = needs_game.filter(|_| self.macros.throttle.pauser()) {
+            let text = format!("{name} not started: Game Pause is on");
+            self.note(text, Level::Warning, now);
             return false;
         }
         let keys = match id {
@@ -585,6 +599,20 @@ impl Controller {
                 self.start_swap(SwapRun::Profile(id), now);
             }
             UiCommand::StopSwap => self.cancel(MacroId::Swap, now),
+            UiCommand::FindSlots => {
+                self.look(now);
+                if !self.macros.running(MacroId::SlotFinder)
+                    && self.may_start(MacroId::SlotFinder, now)
+                {
+                    // Its mouse movement would get into them.
+                    if self.key_capture.is_some() || self.pixel_capture.is_some() {
+                        self.cancel_captures(now);
+                        self.shared.event(AppEvent::CaptureEnded);
+                    }
+                    self.start(MacroId::SlotFinder, now);
+                }
+            }
+            UiCommand::StopFindSlots => self.cancel(MacroId::SlotFinder, now),
             UiCommand::Timer { timer, action } => self.timer(timer, action, now),
             UiCommand::ClearPersonalBest => {
                 self.macros.clear_bests();
@@ -658,6 +686,11 @@ impl Controller {
             UiCommand::OpenRun(run) => {
                 if self.bungie_key.is_some() {
                     self.tell_bungie(limiter_bungie::Command::OpenRun(run));
+                }
+            }
+            UiCommand::OpenPlayer(player) => {
+                if self.bungie_key.is_some() {
+                    self.tell_bungie(limiter_bungie::Command::OpenPlayer(player));
                 }
             }
         }
@@ -852,8 +885,9 @@ impl Controller {
             }
             Work::GamePause => {
                 if on {
-                    // It would go on without the game.
+                    // They would go on without the game.
                     self.cancel(MacroId::WishWall, now);
+                    self.cancel(MacroId::SlotFinder, now);
                 }
                 let actions = self.macros.throttle.set_pauser(on, now);
                 self.act(MacroId::Throttle, actions);
@@ -1127,6 +1161,25 @@ impl Controller {
                     self.broadcast(event, None, now);
                 }
             }
+            // Also while none runs: a swap has to know the connection before it
+            // starts.
+            EngineEvent::Upload {
+                remote,
+                local_port,
+                sent,
+                acknowledged,
+                open,
+            } => {
+                let event = Event::Upload {
+                    remote,
+                    local_port,
+                    sent,
+                    acknowledged,
+                    open,
+                    at: now,
+                };
+                self.broadcast(event, None, now);
+            }
             EngineEvent::PacketReleased {
                 inbound, length, ..
             } => {
@@ -1235,6 +1288,7 @@ impl Controller {
                     | Action::RequestSample { .. }
                     | Action::RequestImage { .. }
                     | Action::SearchImage { .. }
+                    | Action::SearchSlots { .. }
                     | Action::FocusGame
                     | Action::SuspendGame
                     | Action::PlaySound(_)
@@ -1295,10 +1349,13 @@ impl Controller {
         self.swap_run = Some(run);
         self.macros.swap.set_profile(profile);
         self.start(MacroId::Swap, now);
+        self.swap_ran = self.macros.running(MacroId::Swap);
     }
 
     fn start_pixel_capture(&mut self, target: PixelTarget, now: Instant) {
         self.cancel_captures(now);
+        // It moves the mouse, and the user has just chosen another way.
+        self.cancel(MacroId::SlotFinder, now);
         let request = match target {
             PixelTarget::Slot { slot, .. } => {
                 CaptureRequest::One(CaptureTarget::Slot(slot.saturating_add(1)))
@@ -1322,6 +1379,15 @@ impl Controller {
         self.pixel_capture = None;
         self.gun_image = None;
         self.cancel(MacroId::Capture, now);
+    }
+
+    /// Hands found slots to the UI, which saves them. There are none unless the
+    /// search has worked, and then the old ones stay.
+    fn report_slots(&mut self) {
+        let found = self.macros.slot_finder.take_found();
+        if let Some(found) = found.and_then(configure::save_slots) {
+            self.shared.event(AppEvent::SlotsFound(found));
+        }
     }
 
     /// Hands captured points to the UI.
@@ -1491,6 +1557,10 @@ impl Controller {
                 self.world.search(id, image, search);
                 Ok(())
             }
+            Action::SearchSlots { id: image, search } => {
+                self.world.search_slots(id, image, search);
+                Ok(())
+            }
             Action::FocusGame => {
                 let result = self.world.focus_game();
                 self.look(now);
@@ -1575,7 +1645,55 @@ impl Controller {
         Ok(())
     }
 
+    /// Keeps the result of a swap, also one that Dialogue Skip did. False if
+    /// this was not the end of one.
+    fn keep_swap_result(&mut self, id: MacroId, text: &str, now: Instant) -> bool {
+        let RunState::Ended(reason) = self.macros.get(id).status().state else {
+            return false;
+        };
+        let (name, mut text) = match id {
+            MacroId::Swap if self.swap_ran => {
+                let name = match self.swap_run {
+                    Some(SwapRun::Profile(id)) => format!("Profile {}", id.label()),
+                    Some(SwapRun::Quick(slot)) => format!("QuickSwap {}", u32::from(slot) + 1),
+                    None => return false,
+                };
+                (name, text.to_owned())
+            }
+            MacroId::Dialogue => match text.strip_prefix("Dialogue Skip: ") {
+                Some(text) => ("Skip profile".to_owned(), text.to_owned()),
+                None => return false,
+            },
+            _ => return false,
+        };
+        // Its own text has the numbers only if it got to its end.
+        let progress = self.macros.swap.progress(now);
+        let stopped = matches!(reason, EndReason::Cancelled | EndReason::FocusLost);
+        if id == MacroId::Swap && stopped && progress.clicks > 0 {
+            text += &format!(" {} clicks", progress.clicks);
+            if progress.paced || progress.sent > 0 {
+                let (sent, confirmed) = (progress.sent, progress.acknowledged);
+                text += &format!(", {sent} sent, {confirmed} confirmed");
+            }
+            if progress.paced {
+                text += &format!(", {} missed", progress.missed);
+            }
+            text.push('.');
+        }
+        self.swap_result = Some(SwapResult {
+            name,
+            text,
+            good: reason == EndReason::Completed,
+        });
+        true
+    }
+
     fn status(&mut self, id: MacroId, mut text: String, now: Instant) {
+        let time = if self.keep_swap_result(id, &text, now) {
+            RESULT_TIME
+        } else {
+            NOTE_TIME
+        };
         if let (MacroId::Capture, Some(PixelTarget::GunPicture(gun))) = (id, self.pixel_capture) {
             match self.macros.get(id).status().state {
                 RunState::Running => {
@@ -1593,7 +1711,7 @@ impl Controller {
                 self.error(text);
             }
             RunState::Ended(EndReason::TimedOut | EndReason::FocusLost) => {
-                self.note(text, Level::Warning, now);
+                self.note_for(time, text, Level::Warning, now);
             }
             RunState::Ended(EndReason::Completed)
                 if !matches!(
@@ -1601,7 +1719,7 @@ impl Controller {
                     MacroId::Throttle | MacroId::SmoothRelease | MacroId::GroundSkate
                 ) =>
             {
-                self.note(text, Level::Info, now);
+                self.note_for(time, text, Level::Info, now);
             }
             // Tells the user what to do next.
             RunState::Running if id == MacroId::Capture => self.note(text, Level::Info, now),
@@ -1677,9 +1795,10 @@ impl Controller {
         }
     }
 
-    /// Tells Wish Wall how far the user has moved the mouse.
+    /// Tells the macro that needs it how far the user has moved the mouse. Of
+    /// those, only one runs at a time.
     fn look_at_mouse(&mut self, now: Instant) {
-        let running = self.macros.running(MacroId::WishWall);
+        let running = self.macros.needs_mouse();
         if running != self.mouse_seen.is_some() {
             self.world.watch_mouse(running);
             self.mouse_seen = running.then_some(0);
@@ -1692,7 +1811,9 @@ impl Controller {
         if moved > 0 {
             self.mouse_seen = Some(travel);
             let event = Event::MouseMoved { dx: moved, dy: 0 };
-            self.tell(MacroId::WishWall, &event, now);
+            for id in [MacroId::WishWall, MacroId::SlotFinder] {
+                self.tell(id, &event, now);
+            }
         }
     }
 
@@ -1755,11 +1876,15 @@ impl Controller {
     }
 
     fn note(&mut self, text: String, level: Level, now: Instant) {
+        self.note_for(NOTE_TIME, text, level, now);
+    }
+
+    fn note_for(&mut self, time: Duration, text: String, level: Level, now: Instant) {
         if self.notes.len() >= MAX_MESSAGES {
             self.notes.pop_front();
         }
         self.notes
-            .push_back((Notification { text, level }, now + NOTE_TIME));
+            .push_back((Notification { text, level }, now + time));
         self.dirty = true;
     }
 
@@ -1786,10 +1911,9 @@ impl Controller {
                 self.run_queue(now);
             }
         }
-        while self.notes.front().is_some_and(|(_, until)| now >= *until) {
-            self.notes.pop_front();
-            self.dirty = true;
-        }
+        let before = self.notes.len();
+        self.notes.retain(|(_, until)| now < *until);
+        self.dirty |= self.notes.len() != before;
         self.dirty |= self.traffic.tick(now);
         self.dirty |= self.instance.tick(now);
         if self.scripts_at.is_some_and(|at| now >= at) {
@@ -1809,7 +1933,7 @@ impl Controller {
     pub fn deadline(&self) -> Instant {
         [
             self.macros.deadline(),
-            self.notes.front().map(|(_, until)| *until),
+            self.notes.iter().map(|(_, until)| *until).min(),
             self.traffic.deadline(),
             self.instance.deadline(),
             self.scripts_at,
@@ -1831,6 +1955,7 @@ impl Controller {
     fn settle(&mut self, now: Instant) {
         self.run_queue(now);
         self.report_captured(now);
+        self.report_slots();
         self.look_at_mouse(now);
         self.look_for_menu(now);
         for module in ModuleId::ALL.iter().copied() {
@@ -1891,6 +2016,8 @@ impl Controller {
             bungie: self.bungie.clone(),
             first_input_timer: self.macros.first_input_state(now),
             swap: self.swap_status(now),
+            swap_result: self.swap_result.clone(),
+            slot_search: self.slot_search(),
             macros: self.macro_statuses(),
             destiny_keys: self.found.keys.clone(),
             guns: self.found.guns.clone(),
@@ -1947,12 +2074,36 @@ impl Controller {
         let progress = self.macros.swap.progress(now);
         Some(SwapStatus {
             profile,
+            // As the macro counts them in its own text.
             done: match self.macros.swap.profile().end_on {
                 EndOn::Swaps { .. } => progress.confirmed,
+                EndOn::Sent { .. }
+                    if progress.paced && self.macros.swap.profile().pace == Pace::Applied =>
+                {
+                    progress.acknowledged
+                }
                 EndOn::Sent { .. } => progress.sent,
+                EndOn::Time { .. } if progress.paced => progress.sent,
                 EndOn::Time { .. } => progress.clicks,
             },
             total: progress.target,
+        })
+    }
+
+    fn slot_search(&self) -> Option<SlotSearch> {
+        let status = self.macros.slot_finder.status();
+        let failed = match status.state {
+            RunState::Idle => return None,
+            RunState::Running | RunState::Ended(EndReason::Completed | EndReason::Cancelled) => {
+                false
+            }
+            RunState::Ended(_) => true,
+        };
+        let failure = self.macros.slot_finder.failure();
+        Some(SlotSearch {
+            running: status.state == RunState::Running,
+            text: failure.map_or(status.text, str::to_owned),
+            failed,
         })
     }
 

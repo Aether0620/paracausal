@@ -12,6 +12,7 @@ mod provider;
 mod resync;
 mod tcp;
 mod traffic;
+mod upload;
 
 pub use command::{
     Action, Command, Config, Counters, Event, ModuleId, ModuleOption, ModuleSnapshot, NearSize,

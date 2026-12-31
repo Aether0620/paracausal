@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use limiter_model::{RunDetails, RunPlayer, Secret};
+use limiter_model::{RunDetails, RunPlayer, RunWeapon, Secret};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,9 +17,19 @@ pub enum Method {
     Post,
 }
 
-/// A request to Bungie. It cannot name another host.
+/// Where a request goes. There is no other place, whatever an answer says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    /// `www.bungie.net`
+    Www,
+    /// `stats.bungie.net`. Only for reports, once the first one redirects them.
+    Stats,
+}
+
+/// A request to Bungie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
+    pub host: Host,
     pub method: Method,
     /// Starts with `/Platform/`.
     pub path: String,
@@ -73,6 +83,7 @@ pub struct Member {
 
 fn get(path: String) -> Request {
     Request {
+        host: Host::Www,
         method: Method::Get,
         path: format!("/Platform/Destiny2/{path}"),
         body: None,
@@ -83,6 +94,7 @@ fn get(path: String) -> Request {
 pub fn search(name: &str, code: u16) -> Request {
     let body = json!({ "displayName": name, "displayNameCode": code });
     Request {
+        host: Host::Www,
         method: Method::Post,
         path: "/Platform/Destiny2/SearchDestinyPlayerByBungieName/All/".into(),
         body: Some(body.to_string()),
@@ -100,6 +112,11 @@ pub fn activity(hash: u32) -> Request {
     get(format!("Manifest/DestinyActivityDefinition/{hash}/"))
 }
 
+/// The same for a weapon.
+pub fn item(hash: u32) -> Request {
+    get(format!("Manifest/DestinyInventoryItemDefinition/{hash}/"))
+}
+
 /// `Destiny2.GetActivityHistory`.
 pub fn history(member: &Member, character: i64, count: usize) -> Request {
     let Member { platform, id } = member;
@@ -109,15 +126,18 @@ pub fn history(member: &Member, character: i64, count: usize) -> Request {
 }
 
 /// `Destiny2.GetPostGameCarnageReport`.
-pub fn report(id: i64) -> Request {
-    get(format!("Stats/PostGameCarnageReport/{id}/"))
+pub fn report(id: i64, host: Host) -> Request {
+    let request = get(format!("Stats/PostGameCarnageReport/{id}/"));
+    Request { host, ..request }
 }
 
 /// Why there is no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     WrongKey,
+    /// An account or a character.
     NotFound,
+    NoReport,
     Private,
     RateLimited,
     Maintenance,
@@ -127,13 +147,50 @@ pub enum Failure {
     Unexpected,
 }
 
+/// A failure with the only details about it that are safe to show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    pub failure: Failure,
+    /// Of the HTTP answer, if there was one.
+    pub status: Option<u16>,
+    /// Bungie's `ErrorCode`, if it sent one.
+    pub code: Option<i64>,
+}
+
+impl Refusal {
+    /// `HTTP 500, code 1618`
+    pub fn numbers(&self) -> String {
+        let status = self.status.map(|status| format!("HTTP {status}"));
+        let code = self.code.map(|code| format!("code {code}"));
+        let parts: Vec<_> = status.into_iter().chain(code).collect();
+        parts.join(", ")
+    }
+}
+
 /// Reads the wrapper around every answer. Also returns how long Bungie asks to
 /// wait, which it can do in any answer.
-pub fn unwrap(answer: Result<Response, Unreachable>) -> (Result<Value, Failure>, Duration) {
+pub fn unwrap(answer: Result<Response, Unreachable>) -> (Result<Value, Refusal>, Duration) {
     let Ok(Response { status, body }) = answer else {
-        return (Err(Failure::Offline), Duration::ZERO);
+        let offline = Refusal {
+            failure: Failure::Offline,
+            status: None,
+            code: None,
+        };
+        return (Err(offline), Duration::ZERO);
     };
-    let Ok(mut answer) = serde_json::from_slice::<Value>(&body) else {
+    let body = serde_json::from_slice::<Value>(&body).ok();
+    let code = body.as_ref().and_then(|body| int(&body["ErrorCode"]));
+    let (result, wait) = read(status, body);
+    let refuse = |failure| Refusal {
+        failure,
+        status: Some(status),
+        code,
+    };
+    (result.map_err(refuse), wait)
+}
+
+fn read(status: u16, body: Option<Value>) -> (Result<Value, Failure>, Duration) {
+    let Some(mut answer) = body else {
         // Not from the API itself, such as a page about maintenance.
         let failure = match status {
             300..=399 => Failure::Moved,
@@ -145,6 +202,9 @@ pub fn unwrap(answer: Result<Response, Unreachable>) -> (Result<Value, Failure>,
     };
     let seconds = int(&answer["ThrottleSeconds"]).unwrap_or(0);
     let wait = Duration::from_secs(u64::try_from(seconds).unwrap_or(0).min(3600));
+    if (300..400).contains(&status) {
+        return (Err(Failure::Moved), wait);
+    }
     // Names from the list Exceptions.PlatformErrorCodes.
     let failure = match int(&answer["ErrorCode"]) {
         Some(1) if (200..300).contains(&status) => {
@@ -156,8 +216,10 @@ pub fn unwrap(answer: Result<Response, Unreachable>) -> (Result<Value, Failure>,
         // DestinyThrottledByGameServer
         Some(31 | 35..=37 | 51 | 54..=57 | 1672) => Failure::RateLimited,
         // UserCannotResolveCentralAccount, DestinyAccountNotFound,
-        // DestinyCharacterNotFound, DestinyPGCRNotFound
-        Some(217 | 1601 | 1620 | 1653) => Failure::NotFound,
+        // DestinyCharacterNotFound
+        Some(217 | 1601 | 1620) => Failure::NotFound,
+        // DestinyPGCRNotFound
+        Some(1653) => Failure::NoReport,
         // DestinyPrivacyRestriction
         Some(1665) => Failure::Private,
         // ApiInvalidOrExpiredKey, ApiKeyMissingFromRequest,
@@ -282,6 +344,10 @@ pub fn activity_name(definition: &Value) -> String {
         .to_owned()
 }
 
+pub fn item_name(definition: &Value) -> Option<String> {
+    text(&definition["displayProperties"]["name"]).map(str::to_owned)
+}
+
 /// How a run went for one player. Used in histories and in reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -404,6 +470,47 @@ fn from_start(report: &Value) -> Option<bool> {
         .filter(|_| known)
 }
 
+/// The weapons in one entry. One without its number is left out, since nothing
+/// can be said about it.
+///
+/// The names of the values are those that RaidHub reads from the same reports, in
+/// `process-pgcr.go` of github.com/Raid-Hub/Services.
+fn weapons(entry: &Value) -> Vec<RunWeapon> {
+    let read = |weapon: &Value| {
+        let count = |name: &str| {
+            let value = weapon["values"][name]["basic"]["value"].as_f64();
+            value.map(|n| n.max(0.0) as u32)
+        };
+        Some(RunWeapon {
+            hash: hash(&weapon["referenceId"]).filter(|hash| *hash != 0)?,
+            name: None,
+            kills: count("uniqueWeaponKills"),
+            precision_kills: count("uniqueWeaponPrecisionKills"),
+        })
+    };
+    let weapons = list(&entry["extended"]["weapons"]);
+    weapons.iter().filter_map(read).collect()
+}
+
+/// Puts the same weapons together. Most kills first, unknown ones last.
+fn merge_weapons(all: Vec<RunWeapon>) -> Vec<RunWeapon> {
+    let mut merged: Vec<RunWeapon> = Vec::new();
+    let mut known: HashMap<u32, usize> = HashMap::new();
+    for weapon in all {
+        if let Some(index) = known.get(&weapon.hash) {
+            let same = &mut merged[*index];
+            same.kills = sum(same.kills, weapon.kills);
+            same.precision_kills = sum(same.precision_kills, weapon.precision_kills);
+        } else {
+            known.insert(weapon.hash, merged.len());
+            merged.push(weapon);
+        }
+    }
+    // Not by name, so that nothing moves when the names arrive.
+    merged.sort_by_key(|w| (std::cmp::Reverse((w.kills, w.precision_kills)), w.hash));
+    merged
+}
+
 /// What one entry says about its player. Kills and deaths are in `outcome`.
 fn run_player(entry: &Value, outcome: &Outcome) -> RunPlayer {
     let read = |values: &Value, name: &str| values[name]["basic"]["value"].as_f64();
@@ -426,6 +533,7 @@ fn run_player(entry: &Value, outcome: &Outcome) -> RunPlayer {
         grenade_kills: count(more, "weaponKillsGrenade"),
         melee_kills: count(more, "weaponKillsMelee"),
         super_kills: count(more, "weaponKillsSuper"),
+        weapons: weapons(entry),
     }
 }
 
@@ -439,6 +547,7 @@ fn add_entry(player: &mut RunPlayer, other: RunPlayer) {
     add(&mut player.grenade_kills, other.grenade_kills);
     add(&mut player.melee_kills, other.melee_kills);
     add(&mut player.super_kills, other.super_kills);
+    player.weapons.extend(other.weapons);
     player.time_played = match (player.time_played, other.time_played) {
         (Some(a), Some(b)) => Some(a.saturating_add(b)),
         (a, b) => a.or(b),
@@ -474,6 +583,9 @@ pub fn players(report: &Value, user: i64) -> Option<Report> {
             known.insert(id, players.len());
         }
         players.push(player);
+    }
+    for player in &mut players {
+        player.weapons = merge_weapons(std::mem::take(&mut player.weapons));
     }
     // The run is not longer than it was, however the parts are counted.
     if let Some(duration) = own.duration {

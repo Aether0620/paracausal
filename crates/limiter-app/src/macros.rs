@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use limiter_macros::{
     ActivityTimer, Capture, CaptureConfig, CaptureRequest, CaptureTarget, Damage75, DialogueSkip,
     DripFlush, FirstInputState, FirstInputTimer, GroundSkate, LoadManipulation, Macro, ReleaseShot,
-    ReleaseShotConfig, RunState, RunTimer, ShotSync, SmoothRelease, SwapMacro, SwapProfile,
-    Throttle, WishWall,
+    ReleaseShotConfig, RunState, RunTimer, ShotSync, SlotFinder, SmoothRelease, SwapMacro,
+    SwapProfile, Throttle, WishWall,
 };
 use limiter_model::{ScreenRect, Settings, SwapProfileId, TimerState};
 
@@ -26,6 +26,7 @@ pub struct Macros {
     pub ground_skate: GroundSkate,
     pub wish_wall: WishWall,
     pub damage_75: Damage75,
+    pub slot_finder: SlotFinder,
     pub throttle: Throttle,
     pub quick_open: QuickOpen,
     pub capture: Capture,
@@ -65,6 +66,7 @@ impl Macros {
             ground_skate: GroundSkate::new(configure::ground_skate(settings, &found)),
             wish_wall: WishWall::new(configure::wish_wall(settings, &found)),
             damage_75: Damage75::new(configure::damage_75(settings, &found)),
+            slot_finder: SlotFinder::new(configure::menu(settings)),
             throttle: Throttle::new(),
             quick_open: QuickOpen::new(quick_open_config(settings)),
             capture: Capture::new(
@@ -91,6 +93,7 @@ impl Macros {
             MacroId::GroundSkate => &self.ground_skate,
             MacroId::WishWall => &self.wish_wall,
             MacroId::Damage75 => &self.damage_75,
+            MacroId::SlotFinder => &self.slot_finder,
             MacroId::Throttle => &self.throttle,
             MacroId::QuickOpen => &self.quick_open,
             MacroId::Capture => &self.capture,
@@ -112,6 +115,7 @@ impl Macros {
             MacroId::GroundSkate => &mut self.ground_skate,
             MacroId::WishWall => &mut self.wish_wall,
             MacroId::Damage75 => &mut self.damage_75,
+            MacroId::SlotFinder => &mut self.slot_finder,
             MacroId::Throttle => &mut self.throttle,
             MacroId::QuickOpen => &mut self.quick_open,
             MacroId::Capture => &mut self.capture,
@@ -159,6 +163,7 @@ impl Macros {
                 .configure(configure::wish_wall(settings, found)),
             self.damage_75
                 .configure(configure::damage_75(settings, found)),
+            self.slot_finder.set_menu(configure::menu(settings)),
             first_input_done,
         ]
         .iter()
@@ -223,7 +228,13 @@ impl Macros {
             || self.first_input.state() == FirstInputState::Armed
             || self.running(MacroId::ShotSync)
             || self.running(MacroId::WishWall)
+            || self.running(MacroId::SlotFinder)
             || self.running(MacroId::Capture)
+    }
+
+    /// Whether a macro has to know when the user moves the mouse.
+    pub fn needs_mouse(&self) -> bool {
+        self.running(MacroId::WishWall) || self.running(MacroId::SlotFinder)
     }
 
     /// Whether a macro looks at packets.
@@ -235,13 +246,16 @@ impl Macros {
 
     /// Whether waits have to be accurate to the millisecond.
     pub fn needs_precision(&self) -> bool {
-        use MacroId::{Damage75, GroundSkate, QuickOpen, ReleaseShot, SmoothRelease, WishWall};
+        use MacroId::{
+            Damage75, GroundSkate, QuickOpen, ReleaseShot, SlotFinder, SmoothRelease, WishWall,
+        };
         let timed = [
             ReleaseShot,
             SmoothRelease,
             GroundSkate,
             WishWall,
             Damage75,
+            SlotFinder,
             QuickOpen,
         ];
         self.needs_packets()

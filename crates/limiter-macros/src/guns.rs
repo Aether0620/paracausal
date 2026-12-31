@@ -490,7 +490,7 @@ impl Picture {
 /// For each new pixel: the first source pixel under it, and how much of it each
 /// source pixel from there on makes up.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn shares(source: usize, step: f64, size: usize) -> Vec<(usize, Vec<f32>)> {
+pub(crate) fn shares(source: usize, step: f64, size: usize) -> Vec<(usize, Vec<f32>)> {
     let last = source.saturating_sub(1);
     let share = |number: usize| {
         let (from, to) = (number as f64 * step, (number + 1) as f64 * step);

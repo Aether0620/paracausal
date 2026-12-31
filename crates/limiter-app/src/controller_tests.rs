@@ -4,7 +4,9 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use limiter_core::{Config, ModuleSnapshot, PacketOutcome, Snapshot};
-use limiter_macros::{Area, GunSearch, GunSeen, GunsSeen, Point, Rgb, ScreenImage};
+use limiter_macros::{
+    Area, GunSearch, GunSeen, GunsSeen, Point, Rgb, ScreenImage, SlotSearch, SlotsSeen,
+};
 use limiter_model::{
     Chord, DestinyKeys, FoundKey, GameKey, LogRow, PixelPoint, ScreenRect, GUN_PICTURE_SIZE,
 };
@@ -47,6 +49,9 @@ struct Fake {
     /// What the screen reader has to say, for [`Test::wait`].
     answers: Vec<(MacroId, Event)>,
     inventory: Inventory,
+    /// Destiny has loadout slots to draw, and where the mouse is.
+    loadouts: bool,
+    mouse: Option<Point>,
 }
 
 /// Destiny's inventory with two guns, one in the slot and one beside it.
@@ -57,6 +62,8 @@ struct Inventory {
     mouse_beside: bool,
     /// The last copy was of the slot.
     slot: bool,
+    /// Its loadout page.
+    page: bool,
 }
 
 const SLOT: Area = Area {
@@ -120,7 +127,11 @@ impl World for FakeWorld {
         fake.held.push(input);
         let inventory = &mut fake.inventory;
         match input {
-            Input::Key(0x70) => inventory.open = !inventory.open,
+            Input::Key(0x70) => {
+                inventory.open = !inventory.open;
+                inventory.page = false;
+            }
+            Input::Key(0x25) => inventory.page = inventory.open,
             Input::Mouse(MouseButton::Left) if inventory.open && inventory.mouse_beside => {
                 inventory.lorentz_equipped = !inventory.lorentz_equipped;
             }
@@ -143,6 +154,7 @@ impl World for FakeWorld {
             height: 1,
         };
         self.get().inventory.mouse_beside = BESIDE.overlaps(at);
+        self.get().mouse = Some(to);
         self.get().call("move", format!(" {} {}", to.x, to.y))
     }
     fn move_mouse_by(&mut self, dx: i32, dy: i32) -> Outcome {
@@ -185,7 +197,12 @@ impl World for FakeWorld {
         let event = if fake.fail.contains(&"image") {
             Event::ImageFailed { id }
         } else {
-            let image = ScreenImage::new(area_, game, pattern(area_.width * area_.height));
+            let image = if area == ImageArea::Loadouts {
+                let page = fake.loadouts && fake.inventory.page;
+                draw_loadouts(game, page, fake.mouse)
+            } else {
+                ScreenImage::new(area_, game, pattern(area_.width * area_.height))
+            };
             Event::Image {
                 id,
                 image: Arc::new(image.unwrap()),
@@ -211,6 +228,11 @@ impl World for FakeWorld {
         }
         fake.answers
             .push((owner, Event::GunsSeen { id, seen: guns }));
+    }
+    fn search_slots(&mut self, owner: MacroId, id: u64, search: SlotSearch) {
+        let seen = search_drawn(&search);
+        let answer = (owner, Event::SlotsSeen { id, seen });
+        self.get().answers.push(answer);
     }
     fn cursor_showing(&mut self) -> bool {
         self.get().looks += 1;
@@ -1061,6 +1083,7 @@ fn bungie_is_left_alone_without_a_key() {
     test.ui(UiCommand::SettingsChanged(Box::new(settings)));
     test.ui(UiCommand::RefreshBungie);
     test.ui(UiCommand::OpenRun(Some(5)));
+    test.ui(UiCommand::OpenPlayer(Some(1)));
     test.world.get().game = GameState::default();
     test.wait(LOOK_CLOSED);
     assert_eq!(test.world.get().bungie, []);
@@ -1078,6 +1101,11 @@ fn bungie_is_left_alone_without_a_key() {
         test.ui(UiCommand::OpenRun(run));
         let sent = std::mem::take(&mut test.world.get().bungie);
         assert_eq!(sent, [limiter_bungie::Command::OpenRun(run)]);
+    }
+    for player in [Some(1), None] {
+        test.ui(UiCommand::OpenPlayer(player));
+        let sent = std::mem::take(&mut test.world.get().bungie);
+        assert_eq!(sent, [limiter_bungie::Command::OpenPlayer(player)]);
     }
     let state = BungieState {
         fireteam: Some(vec!["Friend".into()]),
@@ -2512,4 +2540,543 @@ fn an_open_menu_is_seen_within_50_ms_but_only_for_the_crosshair() {
         assert_eq!(test.world.get().looks, 0);
         assert!(!test.snapshot().game.in_menu);
     }
+}
+
+// ---- Finding the loadouts ----
+
+/// Half the size that Dark's numbers are for, not in the corner of the screen.
+const HALF: ScreenRect = ScreenRect {
+    x: 100,
+    y: 50,
+    width: 1280,
+    height: 720,
+};
+
+fn drawn_slot(index: i32) -> Point {
+    Point {
+        x: 195 + index % 2 * 64,
+        y: 275 + index / 2 * 64,
+    }
+}
+
+/// Destiny in [`HALF`], with 12 loadout slots if its page is open. The one with
+/// the mouse on it is lit.
+fn draw_loadouts(game: Area, page: bool, mouse: Option<Point>) -> Option<ScreenImage> {
+    let area = ImageArea::Loadouts.area(game)?;
+    let count = usize::try_from(area.width * area.height).ok()?;
+    let mut gray = vec![if page { 30 } else { 60 }; count];
+    let mut fill = |x: i32, y: i32, w: i32, h: i32, level: u8| {
+        for y in y - area.y..y - area.y + h {
+            for x in x - area.x..x - area.x + w {
+                gray[usize::try_from(y * area.width + x).unwrap()] = level;
+            }
+        }
+    };
+    if page {
+        let title = drawn_slot(0);
+        fill(title.x - 29, title.y - 70, 90, 16, 240);
+        for Point { x, y } in (0..12).map(drawn_slot) {
+            let near = |m: Point| m.x.abs_diff(x) < 29 && m.y.abs_diff(y) < 29;
+            let level = if mouse.is_some_and(near) { 230 } else { 80 };
+            fill(x - 28, y - 28, 58, 58, level);
+            fill(x - 27, y - 27, 56, 56, 40);
+            fill(x - 14, y - 14, 25, 25, 130);
+        }
+    }
+    let rgb = gray.into_iter().flat_map(|level| [level; 3]).collect();
+    ScreenImage::new(area, game, rgb)
+}
+
+/// The real search. It is slow without optimisation, so each is done once.
+fn search_drawn(search: &SlotSearch) -> SlotsSeen {
+    static DONE: Mutex<Vec<(SlotSearch, SlotsSeen)>> = Mutex::new(Vec::new());
+    let done = || DONE.lock().unwrap_or_else(|e| e.into_inner());
+    let known = done().iter().find(|(other, _)| other == search).cloned();
+    if let Some((_, seen)) = known {
+        return seen;
+    }
+    let seen = search.run();
+    done().push((search.clone(), seen.clone()));
+    seen
+}
+
+/// Slots from an earlier search, for another window.
+fn old_slots() -> limiter_model::FoundSlots {
+    limiter_model::FoundSlots {
+        version: limiter_model::FoundSlots::VERSION,
+        width: 1600,
+        height: 900,
+        points: vec![limiter_model::WindowPoint { x: 9, y: 9 }],
+        open_mark: None,
+    }
+}
+
+/// Everything the other macros need, Destiny with loadouts, and old slots.
+fn before_search() -> Test {
+    let mut settings = ready_settings();
+    settings.swaps.found_slots = Some(old_slots());
+    Test::with(settings, true, |fake| {
+        prepare(fake);
+        fake.loadouts = true;
+        fake.game.window = Some(HALF);
+    })
+}
+
+fn found_slots(events: Vec<AppEvent>) -> Vec<limiter_model::FoundSlots> {
+    let slots = |event| match event {
+        AppEvent::SlotsFound(found) => Some(found),
+        _ => None,
+    };
+    events.into_iter().filter_map(slots).collect()
+}
+
+/// Nothing is held and nothing new was saved.
+fn assert_kept(test: &mut Test, what: &str) {
+    assert!(!test.running(MacroId::SlotFinder), "{what}");
+    let held = test.world.get().held.clone();
+    assert!(held.is_empty(), "{what}: {held:?}");
+    assert_eq!(found_slots(test.shared.take_events()), [], "{what}");
+    let kept = &test.controller.settings.swaps.found_slots;
+    assert_eq!(kept, &Some(old_slots()), "{what}");
+    assert!(!test.world.get().watching, "{what}");
+}
+
+#[test]
+fn loadouts_are_found_saved_and_used() {
+    let mut test = before_search();
+    // The user has clicked the button in Limiter's window.
+    test.focus(false);
+    assert_eq!(test.snapshot().slot_search, None);
+    test.calls();
+    test.ui(UiCommand::FindSlots);
+    assert!(test.calls().contains(&"focus".to_owned()));
+    assert!(test.world.get().watching);
+    test.focus(true);
+    test.wait(Duration::from_secs(3));
+    let search = test.snapshot().slot_search.clone().unwrap();
+    assert!(search.running && !search.failed && !search.text.is_empty());
+    // A second click changes nothing.
+    let notes = test.snapshot().notifications.len();
+    test.ui(UiCommand::FindSlots);
+    assert_eq!(test.snapshot().notifications.len(), notes);
+
+    test.wait(Duration::from_secs(40));
+    let search = test.snapshot().slot_search.clone().unwrap();
+    assert!(!search.running && !search.failed, "{search:?}");
+    assert!(search.text.contains("Found 12"), "{search:?}");
+    let calls = test.calls();
+    let clicks = |call: &String| call.starts_with("click") || call.contains("Mouse(");
+    assert!(!calls.iter().any(clicks), "{calls:?}");
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.world.get().watching);
+
+    let found = found_slots(test.shared.take_events());
+    let [found] = &found[..] else {
+        panic!("not one result: {found:?}");
+    };
+    assert_eq!((found.width, found.height), (1280, 720));
+    assert_eq!(found.points.len(), 12);
+    for (index, point) in (0..).zip(&found.points) {
+        let real = drawn_slot(index);
+        let off = (point.x + 100).abs_diff(real.x) + (point.y + 50).abs_diff(real.y);
+        assert!(off <= 2, "{point:?} is not {real:?}");
+    }
+
+    // The UI owns the settings and sends them back.
+    let mut settings = test.controller.settings.clone();
+    settings.swaps.found_slots = Some(found.clone());
+    settings.sanitize();
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    let saved = test.world.get().saved.clone().unwrap();
+    assert_eq!(saved.swaps.found_slots.as_ref(), Some(found));
+
+    // Loadout 2, in this window, after it has moved, and in another one.
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    let second = found.points[1];
+    let mut first_move = |window: ScreenRect| {
+        test.world.get().game.window = Some(window);
+        test.calls();
+        test.fire(swap);
+        test.wait(Duration::from_secs(2));
+        let calls = test.calls();
+        test.fire(swap);
+        assert!(!test.running(MacroId::Swap));
+        let mut moves = calls.into_iter().filter(|call| call.starts_with("move"));
+        moves.next().unwrap()
+    };
+    let at = |x: i32, y: i32| format!("move {} {}", second.x + x, second.y + y);
+    assert_eq!(first_move(HALF), at(100, 50));
+    let moved = ScreenRect {
+        x: 0,
+        y: 30,
+        ..HALF
+    };
+    assert_eq!(first_move(moved), at(0, 30));
+    assert_eq!(first_move(WINDOW), "move 240 340", "the default");
+}
+
+#[test]
+fn a_search_that_fails_says_why_and_keeps_the_old_slots() {
+    let mut test = before_search();
+    test.world.get().loadouts = false;
+    test.ui(UiCommand::FindSlots);
+    test.wait(Duration::from_secs(95));
+    let search = test.snapshot().slot_search.clone().unwrap();
+    assert!(search.failed && !search.running, "{search:?}");
+    assert!(search.text.contains("failed"), "{search:?}");
+    assert_kept(&mut test, "no slots");
+    assert!(!test.world.get().inventory.open);
+
+    let mut test = before_search();
+    test.world.get().fail.push("image");
+    test.ui(UiCommand::FindSlots);
+    test.wait(Duration::from_secs(10));
+    let search = test.snapshot().slot_search.clone().unwrap();
+    assert!(search.failed && search.text.contains("Reading the screen"));
+    assert_kept(&mut test, "no picture");
+
+    // Without a window, and with a mouse that does not rest.
+    let mut test = before_search();
+    test.world.get().game.window = None;
+    test.ui(UiCommand::FindSlots);
+    test.wait(Duration::from_secs(10));
+    assert!(test.snapshot().slot_search.clone().unwrap().failed);
+    assert_kept(&mut test, "no window");
+
+    let mut test = before_search();
+    test.ui(UiCommand::FindSlots);
+    for _ in 0..400 {
+        test.world.get().travel += 3;
+        test.wait(Duration::from_millis(50));
+    }
+    let search = test.snapshot().slot_search.clone().unwrap();
+    assert!(search.text.contains("the mouse was moved"), "{search:?}");
+    assert_kept(&mut test, "a restless mouse");
+}
+
+#[test]
+fn a_stopped_search_lets_go_and_keeps_the_old_slots() {
+    let escape = |test: &mut Test| {
+        let event = HotkeyEvent::Input {
+            key: Key::from_name("Escape").unwrap(),
+            down: true,
+            cursor: (0, 0),
+        };
+        test.controller.hotkey(event, test.now);
+    };
+    type Stop<'a> = (&'a str, &'a dyn Fn(&mut Test));
+    let stop: [Stop<'_>; 6] = [
+        ("stop", &|test| test.ui(UiCommand::StopFindSlots)),
+        ("escape", &escape),
+        ("focus", &|test| test.focus(false)),
+        ("pause", &|test| {
+            test.set(ModuleId::GamePause, true);
+            assert!(test.controller.is_on(ModuleId::GamePause));
+        }),
+        ("capture", &|test| {
+            let profile = SwapProfileId::Numbered(0);
+            let target = PixelTarget::AllSlots { profile };
+            test.ui(UiCommand::StartPixelCapture(target));
+            assert!(test.running(MacroId::Capture));
+        }),
+        ("shutdown", &|test| test.controller.shutdown(test.now)),
+    ];
+    for time in [0, 10, 700, 2350, 2800, 3300, 4500, 5300] {
+        for (name, stop) in stop {
+            let mut test = before_search();
+            test.ui(UiCommand::FindSlots);
+            test.wait(Duration::from_millis(time));
+            assert!(test.running(MacroId::SlotFinder), "{time}");
+            stop(&mut test);
+            let what = format!("{name} after {time} ms");
+            assert_eq!(found_slots(test.shared.take_events()), [], "{what}");
+            if name != "shutdown" {
+                // Whatever was on its way comes now.
+                test.wait(Duration::from_secs(1));
+            }
+            let text = test.controller.slot_search().unwrap().text;
+            assert!(text.starts_with("Search "), "{what}: {text}");
+            assert_kept_after(&mut test, name, &what);
+        }
+    }
+}
+
+/// [`assert_kept`], but shutting down does not watch the mouse any more.
+fn assert_kept_after(test: &mut Test, name: &str, what: &str) {
+    if name == "shutdown" {
+        test.world.get().watching = false;
+    }
+    assert_kept(test, what);
+}
+
+#[test]
+fn a_crash_during_a_search_puts_everything_back() {
+    for step in ["press", "move"] {
+        let mut test = before_search();
+        test.world.get().panic.push(step);
+        let run = AssertUnwindSafe(|| {
+            test.ui(UiCommand::FindSlots);
+            test.wait(Duration::from_secs(5));
+        });
+        assert!(catch_unwind(run).is_err(), "{step}");
+        test.controller.shutdown(test.now);
+        assert!(test.world.get().held.is_empty(), "{step}");
+        assert_eq!(found_slots(test.shared.take_events()), [], "{step}");
+        let saved = test.world.get().saved.clone().unwrap();
+        assert_eq!(saved.swaps.found_slots, Some(old_slots()), "{step}");
+    }
+}
+
+#[test]
+fn a_search_and_the_other_input_macros_exclude_each_other() {
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    let shot = bind(ModuleId::ReleaseShot7500);
+    let others = ALONE.map(|(id, module, _)| (id, bind(module)));
+    let others = others
+        .into_iter()
+        .chain([(MacroId::Swap, swap), (MacroId::ReleaseShot, shot)]);
+    for (id, target) in others {
+        let mut test = before_search();
+        test.set(ModuleId::Block7500, true);
+        test.ui(UiCommand::FindSlots);
+        test.fire(target);
+        assert!(!test.running(id), "{id:?} during a search");
+        assert!(test.running(MacroId::SlotFinder), "disturbed by {id:?}");
+        let note = test.last_note();
+        assert!(
+            note.ends_with("not started: Find my loadouts is running"),
+            "{note}"
+        );
+
+        let mut test = before_search();
+        test.set(ModuleId::Block7500, true);
+        test.fire(target);
+        assert!(test.running(id), "{id:?}");
+        test.ui(UiCommand::FindSlots);
+        assert!(!test.running(MacroId::SlotFinder), "during {id:?}");
+        assert!(test.running(id), "{id:?} was disturbed");
+        let note = test.last_note();
+        assert!(note.starts_with("Find my loadouts not started: "), "{note}");
+    }
+
+    let mut test = before_search();
+    test.set(ModuleId::GamePause, true);
+    test.ui(UiCommand::FindSlots);
+    assert!(!test.running(MacroId::SlotFinder));
+    let text = "Find my loadouts not started: Game Pause is on";
+    assert_eq!(test.last_note(), text);
+}
+
+#[test]
+fn what_starts_by_itself_gives_way_to_a_search() {
+    let mut settings = ready_settings();
+    settings.swaps.quick_open.enabled = true;
+    settings.modules.dialogue_skip.enabled = true;
+    let mut test = Test::with(settings, true, prepare);
+    let inventory = |test: &mut Test| {
+        let event = HotkeyEvent::Input {
+            key: Key::from_name("F1").unwrap(),
+            down: true,
+            cursor: (0, 0),
+        };
+        test.controller.hotkey(event, test.now);
+    };
+    inventory(&mut test);
+    assert!(test.running(MacroId::QuickOpen));
+    test.ui(UiCommand::FindSlots);
+    assert!(test.running(MacroId::SlotFinder));
+    assert!(!test.running(MacroId::QuickOpen));
+    inventory(&mut test);
+    assert!(!test.running(MacroId::QuickOpen));
+    let remote = ([1, 2, 3, 4], 30_000).into();
+    test.engine(ProviderId::Tcp30k, EngineEvent::NewInstance { remote });
+    assert!(!test.running(MacroId::Dialogue));
+    assert!(test.running(MacroId::SlotFinder));
+}
+
+#[test]
+fn a_late_result_of_a_slot_search_is_ignored() {
+    let mut test = before_search();
+    test.ui(UiCommand::FindSlots);
+    let late = loop {
+        test.now = test.controller.deadline().max(test.now);
+        test.controller.tick(test.now);
+        let answers = std::mem::take(&mut test.world.get().answers);
+        for (owner, event) in answers {
+            test.controller
+                .message(Message::Sample(owner, event), test.now);
+        }
+        let mut answers = std::mem::take(&mut test.world.get().answers);
+        if let Some(answer) = answers.pop() {
+            break answer;
+        }
+    };
+    assert_eq!(late.0, MacroId::SlotFinder);
+    assert!(matches!(late.1, Event::SlotsSeen { .. }));
+    let deliver = |test: &mut Test| {
+        let message = Message::Sample(late.0, late.1.clone());
+        test.controller.message(message, test.now);
+    };
+    test.ui(UiCommand::StopFindSlots);
+    test.calls();
+    deliver(&mut test);
+    assert_eq!(test.calls(), [] as [&str; 0], "after the end");
+    assert_kept(&mut test, "after the end");
+
+    test.ui(UiCommand::FindSlots);
+    test.world.get().answers.clear();
+    test.calls();
+    deliver(&mut test);
+    assert_eq!(test.calls(), [] as [&str; 0], "in the next run");
+    assert!(test.running(MacroId::SlotFinder));
+}
+
+#[test]
+fn a_search_ends_a_capture_and_tells_the_window() {
+    let mut test = before_search();
+    let profile = SwapProfileId::Numbered(0);
+    test.ui(UiCommand::StartPixelCapture(PixelTarget::AllSlots {
+        profile,
+    }));
+    test.ui(UiCommand::FindSlots);
+    assert!(!test.running(MacroId::Capture));
+    assert_eq!(test.shared.take_events(), [AppEvent::CaptureEnded]);
+}
+
+// ---- The pace of a swap ----
+
+/// A 30K connection that sends every loadout the user clicks.
+struct Uploads {
+    sent: u64,
+}
+
+impl Uploads {
+    fn report(&self, test: &mut Test) {
+        let event = EngineEvent::Upload {
+            remote: ([1, 2, 3, 4], 30_000).into(),
+            local_port: 5000,
+            sent: self.sent,
+            acknowledged: self.sent,
+            open: true,
+        };
+        test.engine(ProviderId::Tcp30k, event);
+    }
+
+    /// Until the swap has ended.
+    fn play(&mut self, test: &mut Test) {
+        for _ in 0..4000 {
+            test.wait(Duration::from_millis(5));
+            let left = "press Mouse(Left)".to_owned();
+            if test.calls().contains(&left) {
+                self.sent += 2500;
+                self.report(test);
+            }
+            if !test.running(MacroId::Swap) {
+                return;
+            }
+        }
+        panic!("the swap does not end");
+    }
+}
+
+/// Loadouts 2 and 3 in turn until three were sent, then loadout 1.
+fn paced_settings() -> Settings {
+    let mut settings = swap_settings();
+    let profile = &mut settings.swaps.profiles[0];
+    profile.end_on = limiter_model::SwapEnd::Sent;
+    profile.sent_count = 3;
+    profile.at_most_ms = 5000;
+    profile.slots[2].enabled = true;
+    settings
+}
+
+#[test]
+fn a_swap_knows_the_30k_connection_from_before_its_start() {
+    for change in [false, true] {
+        let mut settings = paced_settings();
+        let mut test = Test::new(settings.clone());
+        let mut uploads = Uploads { sent: 700 };
+        // Nothing runs, so nothing asks for packets.
+        assert!(!test.controller.macros.needs_packets());
+        uploads.report(&mut test);
+        if change {
+            // New settings must not make the macros forget it.
+            settings.general.volume = 3;
+            settings.swaps.profiles[0].click_delay_ms = 30;
+            test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+            test.focus(false);
+            test.focus(true);
+        }
+        test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+        uploads.play(&mut test);
+
+        let result = test.snapshot().swap_result.clone().unwrap();
+        assert_eq!(result.name, "Profile 1");
+        assert!(result.good, "{result:?}");
+        for part in [
+            "Swap done. Swaps 3 / 3",
+            "4 clicks, 4 sent, 4 confirmed, 0 missed",
+            "Ending loadout confirmed.",
+        ] {
+            assert!(result.text.contains(part), "{part}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn dialogue_skip_knows_the_30k_connection_too() {
+    let mut settings = paced_settings();
+    settings.swaps.skip = settings.swaps.profiles[0].clone();
+    // Not while the button is down: the macro is then due all the time until it
+    // is up, and this clock only moves on when nothing is due.
+    settings.swaps.skip.at_most_ms = 4900;
+    let mut test = Test::new(settings);
+    Uploads { sent: 700 }.report(&mut test);
+    test.fire(bind(ModuleId::DialogueSkip));
+    test.engine(ProviderId::Tcp30k, packet(true, 114, PacketOutcome::Passed));
+    // Nothing is sent, so all clicks count as missed.
+    test.wait(Duration::from_secs(9));
+    assert!(!test.running(MacroId::Dialogue));
+    let result = test.snapshot().swap_result.clone().unwrap();
+    assert_eq!((&result.name[..], result.good), ("Skip profile", false));
+    assert!(result.text.contains(" missed"), "{result:?}");
+    assert!(!result.text.contains("No 30K connection"), "{result:?}");
+}
+
+#[test]
+fn the_result_of_a_swap_outlasts_its_notification() {
+    let mut test = Test::new(paced_settings());
+    let mut uploads = Uploads { sent: 0 };
+    uploads.report(&mut test);
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    test.fire(swap);
+    uploads.play(&mut test);
+    let result = test.snapshot().swap_result.clone().unwrap();
+    assert_eq!(test.last_note(), result.text, "in full");
+    test.wait(NOTE_TIME + Duration::from_secs(1));
+    assert_eq!(test.last_note(), result.text, "long enough to read");
+    // A shorter one that comes later goes first.
+    test.set(ModuleId::GamePause, true);
+    test.ui(UiCommand::FindSlots);
+    test.set(ModuleId::GamePause, false);
+    assert_eq!(test.snapshot().notifications.len(), 2);
+    test.wait(NOTE_TIME);
+    assert_eq!(test.last_note(), result.text);
+    test.wait(RESULT_TIME);
+    assert_eq!(test.last_note(), "");
+    assert_eq!(test.snapshot().swap_result.as_ref(), Some(&result));
+
+    // One that does not start is no result.
+    test.focus(false);
+    test.fire(swap);
+    assert_eq!(test.snapshot().swap_result.as_ref(), Some(&result));
+    // One that is stopped has its numbers so far.
+    test.focus(true);
+    test.fire(swap);
+    test.wait(Duration::from_secs(1));
+    test.fire(swap);
+    let stopped = test.snapshot().swap_result.clone().unwrap();
+    assert!(stopped.text.starts_with("Swap cancelled. "), "{stopped:?}");
+    assert!(stopped.text.contains(" missed."), "{stopped:?}");
+    assert!(!stopped.good);
 }

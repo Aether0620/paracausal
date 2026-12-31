@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::grid::{SlotSearch, Work};
 use crate::guns::GunSearch;
 use crate::image::ImageArea;
 use crate::types::{Action, EndReason, Event, Input, Module, RunState, SampleArea, Status};
@@ -204,6 +205,15 @@ impl Core {
         let id = self.next_sample;
         self.next_sample += 1;
         self.push(Action::SearchImage { id, search });
+        id
+    }
+
+    /// Asks for work on pictures of the loadout page and returns its id.
+    pub fn search_slots(&mut self, work: Work) -> u64 {
+        let id = self.next_sample;
+        self.next_sample += 1;
+        let search = SlotSearch(work);
+        self.push(Action::SearchSlots { id, search });
         id
     }
 

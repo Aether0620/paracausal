@@ -3,13 +3,17 @@
 //! Holds the chosen ports, opens the loadouts menu, clicks through loadouts
 //! until the end condition, finishes on the ending loadout, closes the
 //! inventory and then releases the ports.
+//!
+//! What the game sends on 30K sets the pace, see [`Pace`]. Without a 30K
+//! connection it clicks at a fixed rate.
 
 use std::time::{Duration, Instant};
 
 use crate::core::Core;
+use crate::sends::Sends;
 use crate::types::{
     after, Action, Direction, EndReason, Event, Input, Macro, Module, MouseButton, Point, Port,
-    Rgb, SampleArea, SizeMatch, Status, MAX_WAIT,
+    Rgb, SampleArea, Status, MAX_WAIT,
 };
 
 /// Loadout slots per profile, numbered 1 to 20.
@@ -33,7 +37,23 @@ const EQUIP_LIMIT: Duration = Duration::from_millis(300);
 const INVENTORY_CHECK: Duration = Duration::from_millis(6);
 const INVENTORY_LIMIT: Duration = Duration::from_millis(2000);
 const INVENTORY_POINTS: u32 = 5;
-/// Waits before each of the ending clicks, in ms. Further ones use the last.
+/// The open page: time between looks at its mark, and how long to look.
+const MARK_CHECK: Duration = Duration::from_millis(5);
+const MARK_LIMIT: Duration = Duration::from_millis(500);
+/// The darkest channel of the mark. It was at least 200 when it was found, and
+/// a part of it at most 143 without the page.
+const MARK_BRIGHT: u8 = 170;
+/// Pace: a click without a send after this long was missed. After so many in a
+/// row, clicks stay at least this far apart.
+const SEND_LIMIT: Duration = Duration::from_millis(180);
+const MISSES: u32 = 3;
+const SLOW_DELAY: Duration = Duration::from_millis(130);
+/// Longest wait for the server to acknowledge a loadout.
+const APPLY_LIMIT: Duration = Duration::from_millis(500);
+/// Ending loadout: time between clicks, and how long to click without a send.
+const ENDING_DELAY: Duration = Duration::from_millis(60);
+const ENDING_LIMIT: Duration = Duration::from_millis(400);
+/// Fixed timing: waits before each of the ending clicks, in ms. Further ones use the last.
 const ENDING_WAITS: [u64; 8] = [200, 50, 50, 10, 10, 10, 10, 10];
 
 /// One loadout slot.
@@ -68,14 +88,44 @@ pub enum EndOn {
         /// How long to keep clicking.
         duration: Duration,
     },
-    /// Once the game has sent this many loadouts (outgoing 7500 packets), or
-    /// when the time is up.
+    /// Once the game has sent this many loadouts on 30K, or when the time is up.
+    /// With [`Pace::Applied`] only those count that the server acknowledged.
     Sent {
         /// Loadouts to send.
         count: u32,
         /// Time limit ("At most").
         at_most: Duration,
     },
+}
+
+/// What the next click waits for.
+///
+/// The game sends each loadout on 30K. All but `Fixed` need a 30K connection when
+/// the clicking begins, or they work like `Fixed` and say so at the end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Pace {
+    /// Until the game has sent the loadout, but at least
+    /// [`SwapProfile::click_delay`]. After 180 ms without that, the click was
+    /// missed. After 3 misses in a row, clicks stay at least 130 ms apart.
+    #[default]
+    Sent,
+    /// The same, and then until the server has acknowledged it, for up to 500 ms.
+    Applied,
+    /// Only [`SwapProfile::click_delay`].
+    Fixed,
+}
+
+/// How the ending loadout went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndingResult {
+    /// The game sent it and the server acknowledged it.
+    Confirmed,
+    /// The game did not send it within 400 ms of clicking.
+    NotSent,
+    /// The game sent it, but the server did not acknowledge it within 500 ms.
+    NotConfirmed,
+    /// Clicked with the fixed timing, which does not check it.
+    Unknown,
 }
 
 /// Ports held during the swap.
@@ -147,6 +197,11 @@ pub struct MenuTiming {
     pub inventory_settle: Duration,
     /// Wait after the loadout keypresses, before the first click.
     pub loadout_settle: Duration,
+    /// A pixel that is bright once the loadout page is open, from
+    /// [`FoundSlots::open_mark_in`](crate::FoundSlots::open_mark_in). Clicking
+    /// then starts as soon as it is, or after 500 ms, instead of after
+    /// `loadout_settle`.
+    pub open_mark: Option<Point>,
 }
 
 impl Default for MenuTiming {
@@ -160,6 +215,7 @@ impl Default for MenuTiming {
             inventory_watch: None,
             inventory_settle: Duration::from_millis(100),
             loadout_settle: Duration::from_millis(150),
+            open_mark: None,
         }
     }
 }
@@ -173,17 +229,20 @@ pub struct SwapProfile {
     pub order: SwapOrder,
     /// When to stop.
     pub end_on: EndOn,
-    /// Time between clicks.
+    /// What the next click waits for.
+    pub pace: Pace,
+    /// Time between clicks. The shortest one, unless the pace is fixed.
     pub click_delay: Duration,
     /// How long the button is held down for each click.
     pub click_hold: Duration,
     /// Move to a slot and wait up to 60 ms for its border to turn white before
     /// clicking. Not used for the ending clicks.
     pub hover_confirm: bool,
-    /// Click again until the slot flashes white, for up to 300 ms. Not used for
-    /// the ending clicks.
+    /// Click again until the slot flashes white, for up to 300 ms. Only with the
+    /// fixed timing, and not for the ending clicks.
     pub equip_confirm: bool,
     /// Before each click, wait for the previous swap to show at the watch point.
+    /// Only with the fixed timing.
     pub advanced_delay: bool,
     /// Longest extra wait for `advanced_delay`.
     pub advanced_delay_cap: Duration,
@@ -197,14 +256,15 @@ pub struct SwapProfile {
     pub watch_interval: Duration,
     /// Time allowed per swap before [`EndOn::Swaps`] gives up.
     pub safety_per_swap: Duration,
-    /// Which outgoing 7500 packets count as a sent loadout.
-    pub sent_match: SizeMatch,
     /// Slot to finish on, or `None`.
     pub ending_loadout: Option<u8>,
-    /// Clicks on the ending loadout after the sequence. They have their own
-    /// waits, except with QuickSwap.
+    /// Clicks on the ending loadout after the sequence, or 0 for none. They have
+    /// their own waits, except with QuickSwap. The number is only for the fixed
+    /// timing. Otherwise it clicks every 60 ms until the loadout is sent, for up
+    /// to 400 ms, and then waits up to 500 ms for the server.
     pub ending_clicks: u32,
     /// With [`EndOn::Swaps`], keep the last counted swap for the ending loadout.
+    /// Unless the timing is fixed, it counts once the server acknowledged it.
     pub reserve_ending: bool,
     /// Wait between the last click and closing the inventory.
     pub close_delay: Duration,
@@ -224,6 +284,7 @@ impl Default for SwapProfile {
             end_on: EndOn::Time {
                 duration: Duration::from_millis(2000),
             },
+            pace: Pace::Sent,
             click_delay: Duration::from_millis(25),
             click_hold: Duration::ZERO,
             hover_confirm: false,
@@ -235,7 +296,6 @@ impl Default for SwapProfile {
             watch_tolerance: 12,
             watch_interval: Duration::from_millis(10),
             safety_per_swap: Duration::from_millis(500),
-            sent_match: SizeMatch::Any,
             ending_loadout: Some(1),
             ending_clicks: 8,
             reserve_ending: true,
@@ -274,6 +334,7 @@ impl SwapProfile {
             end_on: EndOn::Time {
                 duration: Duration::ZERO,
             },
+            pace: Pace::Fixed,
             click_delay: Duration::from_millis(30),
             advanced_delay: false,
             swap_counter: false,
@@ -376,6 +437,15 @@ pub struct SwapProgress {
     pub confirmed: u32,
     /// Loadouts the game has sent.
     pub sent: u32,
+    /// How many of those the server has acknowledged.
+    pub acknowledged: u32,
+    /// Clicks that the game sent nothing for. Always 0 with the fixed timing.
+    pub missed: u32,
+    /// Whether 30K sets the pace. False before the first click, with
+    /// [`Pace::Fixed`] and without a 30K connection.
+    pub paced: bool,
+    /// How the ending loadout went. `None` until then, or if there is none.
+    pub ending: Option<EndingResult>,
     /// Target for `confirmed` or `sent`, if there is one.
     pub target: Option<u32>,
     /// Time spent clicking.
@@ -408,11 +478,24 @@ enum Step {
     LoadoutSettle {
         until: Instant,
     },
+    /// Looking for the mark of the open page. One request at a time.
+    LoadoutWatch {
+        mark: Point,
+        sample: Option<u64>,
+        sample_at: Instant,
+        until: Instant,
+    },
     Clicking {
         next: Instant,
     },
     EndingClicks {
         left: u32,
+        next: Instant,
+    },
+    /// Clicking the ending loadout until it is confirmed. `first` is the first
+    /// click for this.
+    Ending {
+        first: Option<Instant>,
         next: Instant,
     },
     CloseDown {
@@ -455,6 +538,20 @@ enum Pending {
     },
 }
 
+/// What came of the last click, judging by 30K.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// Nothing was clicked yet.
+    NoClick,
+    Waiting,
+    Sent {
+        number: u64,
+        at: Instant,
+    },
+    Acknowledged,
+    Missed,
+}
+
 /// Runs one [`SwapProfile`].
 #[derive(Debug)]
 pub struct SwapMacro {
@@ -477,6 +574,28 @@ pub struct SwapMacro {
     clicking_until: Option<Instant>,
     elapsed: Duration,
     timed_out: bool,
+    /// The mark of the open page did not show.
+    no_mark: bool,
+    sends: Sends,
+    /// Whether there was a 30K connection when the clicking began.
+    connected: bool,
+    answer: Answer,
+    /// The slot of the click that comes next or is being made, and of the last
+    /// one.
+    aimed_at: Option<u8>,
+    clicked_slot: Option<u8>,
+    first_click: Option<Instant>,
+    /// When the button last went down, and up.
+    pressed_at: Option<Instant>,
+    clicked_at: Option<Instant>,
+    /// Sent in this run and not acknowledged yet.
+    unacknowledged: Vec<u64>,
+    acknowledged: u32,
+    missed: u32,
+    missed_in_a_row: u32,
+    /// Enough misses to keep clicks further apart.
+    slow: bool,
+    ending: Option<EndingResult>,
 }
 
 impl SwapMacro {
@@ -510,6 +629,21 @@ impl SwapMacro {
             clicking_until: None,
             elapsed: Duration::ZERO,
             timed_out: false,
+            no_mark: false,
+            sends: Sends::default(),
+            connected: false,
+            answer: Answer::NoClick,
+            aimed_at: None,
+            clicked_slot: None,
+            first_click: None,
+            pressed_at: None,
+            clicked_at: None,
+            unacknowledged: Vec::new(),
+            acknowledged: 0,
+            missed: 0,
+            missed_in_a_row: 0,
+            slow: false,
+            ending: None,
         }
     }
 
@@ -533,6 +667,10 @@ impl SwapMacro {
             clicks: self.clicks,
             confirmed: self.confirmed,
             sent: self.sent,
+            acknowledged: self.acknowledged,
+            missed: self.missed,
+            paced: self.paced(),
+            ending: self.ending,
             target: self.target(),
             elapsed: self.elapsed(now),
         }
@@ -552,9 +690,20 @@ impl SwapMacro {
     fn done(&self) -> u32 {
         match self.profile.end_on {
             EndOn::Swaps { .. } => self.confirmed,
+            EndOn::Sent { .. } if self.applied() => self.acknowledged,
             EndOn::Sent { .. } => self.sent,
+            EndOn::Time { .. } if self.paced() => self.sent,
             EndOn::Time { .. } => self.clicks,
         }
+    }
+
+    /// Whether 30K sets the pace.
+    fn paced(&self) -> bool {
+        self.connected && self.profile.pace != Pace::Fixed
+    }
+
+    fn applied(&self) -> bool {
+        self.connected && self.profile.pace == Pace::Applied
     }
 
     fn elapsed(&self, now: Instant) -> Duration {
@@ -567,9 +716,49 @@ impl SwapMacro {
     fn summary(&self, now: Instant) -> String {
         let seconds = self.elapsed(now).as_secs_f32();
         match self.target() {
-            Some(target) => format!("Swaps {} / {target}, {seconds:.1} s", self.done()),
+            // The ending loadout is sent as well.
+            Some(target) => {
+                let done = self.done().min(target);
+                format!("Swaps {done} / {target}, {seconds:.1} s")
+            }
             None => format!("Swaps {}, {seconds:.1} s", self.done()),
         }
+    }
+
+    /// What is said at the end, after whether it worked.
+    fn report(&self, now: Instant) -> String {
+        let mut text = self.summary(now);
+        if self.connected {
+            let Self {
+                clicks,
+                sent,
+                acknowledged,
+                missed,
+                ..
+            } = self;
+            text += &format!(". {clicks} clicks, {sent} sent, {acknowledged} confirmed");
+            if self.paced() {
+                text += &format!(", {missed} missed");
+            }
+        }
+        text += match self.ending {
+            Some(EndingResult::Confirmed) => ". Ending loadout confirmed.",
+            Some(EndingResult::NotSent) => {
+                ". The game did not send the ending loadout. It may have been on already."
+            }
+            Some(EndingResult::NotConfirmed) => {
+                ". The ending loadout was sent, but the server did not confirm it."
+            }
+            Some(EndingResult::Unknown) | None => ".",
+        };
+        if !self.connected && self.profile.pace != Pace::Fixed {
+            text += " No 30K connection was seen, so it used the fixed timing.";
+        }
+        if self.no_mark {
+            text += " The loadout page was not recognised. If clicks missed the slots, search \
+                     for them again.";
+        }
+        text
     }
 
     fn show_progress(&mut self, now: Instant) {
@@ -590,14 +779,87 @@ impl SwapMacro {
 
     fn watching(&self) -> bool {
         self.profile.watch_point.is_some()
-            && (self.profile.advanced_delay || matches!(self.profile.end_on, EndOn::Swaps { .. }))
+            && (self.advanced_delay() || matches!(self.profile.end_on, EndOn::Swaps { .. }))
+    }
+
+    fn advanced_delay(&self) -> bool {
+        self.profile.advanced_delay && !self.paced()
+    }
+
+    /// When the next click may happen, judging by the last one. `None` before the
+    /// first.
+    fn paced_due(&self) -> Option<Instant> {
+        let clicked = self.clicked_at?;
+        let slow = if self.slow { SLOW_DELAY } else { MIN_STEP };
+        let earliest = after(clicked, self.click_delay().max(slow));
+        let answered = match self.answer {
+            Answer::Waiting => after(clicked, SEND_LIMIT),
+            Answer::Sent { at, .. } if self.applied() => after(at, APPLY_LIMIT),
+            _ => earliest,
+        };
+        Some(earliest.max(answered))
+    }
+
+    /// Gives up on the last click if the game has sent nothing for it.
+    fn check_missed(&mut self, now: Instant) {
+        let due = self.clicked_at.map(|at| after(at, SEND_LIMIT));
+        if self.answer == Answer::Waiting && due.is_some_and(|due| now >= due) {
+            self.answer = Answer::Missed;
+            self.missed = self.missed.saturating_add(1);
+            self.missed_in_a_row += 1;
+            self.slow |= self.missed_in_a_row >= MISSES;
+        }
+    }
+
+    /// Takes in what a 30K connection did.
+    fn see_upload(&mut self, event: &Event, now: Instant) {
+        let news = self.sends.see(event);
+        let (Event::Upload { at, .. }, Some(first)) = (event, self.first_click) else {
+            return;
+        };
+        if !self.core.running() {
+            return;
+        }
+        let before = (self.sent, self.acknowledged);
+        // One click sends at most one loadout.
+        if let Some(number) = news
+            .sent
+            .filter(|_| *at >= first && self.sent < self.clicks)
+        {
+            self.sent += 1;
+            self.unacknowledged.push(number);
+            let late = self.answer == Answer::Missed;
+            let own = self.pressed_at.is_some_and(|pressed| *at >= pressed);
+            if own && (late || self.answer == Answer::Waiting) {
+                self.answer = Answer::Sent { number, at: *at };
+                self.missed_in_a_row = 0;
+                self.missed = self.missed.saturating_sub(late.into());
+            }
+        }
+        for number in news.acknowledged {
+            if let Some(index) = self.unacknowledged.iter().position(|n| *n == number) {
+                self.unacknowledged.remove(index);
+                self.acknowledged += 1;
+            }
+            if matches!(self.answer, Answer::Sent { number: own, .. } if own == number) {
+                self.answer = Answer::Acknowledged;
+            }
+        }
+        let clicking = matches!(self.step, Step::Clicking { .. } | Step::Ending { .. });
+        if clicking && before != (self.sent, self.acknowledged) {
+            self.show_progress(now);
+        }
     }
 
     /// When the next click may happen. It waits a little longer for the first
     /// colour reading and, with advanced delay, for the last swap to register.
     fn click_due(&self, next: Instant) -> Instant {
         let needs_color = self.watching() && self.last_color.is_none();
-        let needs_change = self.profile.advanced_delay
+        let next = match self.paced_due() {
+            Some(due) if self.paced() => due,
+            _ => next,
+        };
+        let needs_change = self.advanced_delay()
             && self.watching()
             && self.clicks > 0
             && !self.changed_since_click;
@@ -632,6 +894,14 @@ impl SwapMacro {
     fn click(&mut self, point: Point, now: Instant) {
         self.clicks = self.clicks.saturating_add(1);
         self.changed_since_click = false;
+        // For a repeated click, a send since the first one counts.
+        if self.answer != Answer::Waiting || self.clicked_slot != self.aimed_at {
+            self.pressed_at = Some(now);
+        }
+        self.clicked_slot = self.aimed_at;
+        self.answer = Answer::Waiting;
+        self.first_click.get_or_insert(now);
+        self.clicked_at = Some(now);
         if self.profile.click_hold.is_zero() {
             self.core.push(Action::Click(MouseButton::Left));
             self.clicked(point, now);
@@ -645,7 +915,10 @@ impl SwapMacro {
     }
 
     fn clicked(&mut self, point: Point, now: Instant) {
-        let confirm = self.profile.equip_confirm && matches!(self.step, Step::Clicking { .. });
+        self.clicked_at = Some(now);
+        let confirm = self.profile.equip_confirm
+            && !self.paced()
+            && matches!(self.step, Step::Clicking { .. });
         self.pending = if confirm {
             Pending::Equip {
                 point,
@@ -799,6 +1072,7 @@ impl SwapMacro {
     }
 
     fn begin_clicking(&mut self, now: Instant) {
+        self.connected = self.sends.live(now);
         let limit = match self.profile.end_on {
             EndOn::Swaps { count } => self.profile.safety_per_swap.saturating_mul(count),
             EndOn::Time { duration } => duration,
@@ -817,6 +1091,14 @@ impl SwapMacro {
         self.elapsed = self.elapsed(now);
         self.next_sample = None;
         self.pending = Pending::Nothing;
+        let wanted = self.profile.ending_clicks > 0 || self.on_ending;
+        if self.paced() && self.profile.ending_loadout.is_some() && wanted {
+            self.step = Step::Ending {
+                first: None,
+                next: now,
+            };
+            return;
+        }
         let equipped = self.on_ending && !self.timed_out;
         let left = match self.profile.ending_loadout {
             Some(_) if !equipped => self.profile.ending_clicks,
@@ -827,7 +1109,68 @@ impl SwapMacro {
         } else {
             next
         };
+        self.ending = (left > 0 || equipped).then_some(EndingResult::Unknown);
         self.step = Step::EndingClicks { left, next };
+    }
+
+    /// Whether the last click was on the ending loadout. A second click on a
+    /// loadout that is on its way would send nothing.
+    fn clicked_ending(&self) -> bool {
+        self.clicked_slot.is_some() && self.clicked_slot == self.profile.ending_loadout
+    }
+
+    /// When `ending_step` has something to do.
+    fn ending_due(&self, first: Option<Instant>, next: Instant) -> Instant {
+        match (self.answer, first) {
+            (Answer::Sent { at, .. }, _) if self.clicked_ending() => after(at, APPLY_LIMIT),
+            (_, None) => self.paced_due().unwrap_or(next),
+            (_, Some(first)) => next.min(after(first, ENDING_LIMIT)),
+        }
+    }
+
+    /// One pass of the ending with the pace of 30K. Returns true if something
+    /// changed.
+    fn ending_step(&mut self, first: Option<Instant>, next: Instant, now: Instant) -> bool {
+        if self.pending != Pending::Nothing {
+            return self.pending_step(now);
+        }
+        if first.is_none() {
+            self.check_missed(now);
+        }
+        if self.answer == Answer::Acknowledged && self.clicked_ending() {
+            if self.on_ending && !self.timed_out {
+                self.confirmed = self.confirmed.saturating_add(1);
+            }
+            self.end_ending(EndingResult::Confirmed, now);
+            return true;
+        }
+        if now < self.ending_due(first, next) {
+            return false;
+        }
+        if self.clicked_ending() && matches!(self.answer, Answer::Sent { .. }) {
+            self.end_ending(EndingResult::NotConfirmed, now);
+        } else if first.is_some_and(|first| now >= after(first, ENDING_LIMIT)) {
+            self.end_ending(EndingResult::NotSent, now);
+        } else {
+            self.step = Step::Ending {
+                first: first.or(Some(now)),
+                next: after(now, ENDING_DELAY),
+            };
+            self.aimed_at = self.profile.ending_loadout;
+            if let Some(point) = self.aimed_at.and_then(|slot| self.profile.point(slot)) {
+                self.core.push(Action::MoveMouse(point));
+                self.click(point, now);
+            }
+        }
+        true
+    }
+
+    fn end_ending(&mut self, result: EndingResult, now: Instant) {
+        self.ending = Some(result);
+        self.step = Step::EndingClicks {
+            left: 0,
+            next: after(now, self.ending_wait(0)),
+        };
     }
 
     fn is_quick(&self) -> bool {
@@ -883,6 +1226,9 @@ impl SwapMacro {
         if matches!(self.pending, Pending::Down { .. }) {
             return self.pending_step(now);
         }
+        if self.paced() {
+            self.check_missed(now);
+        }
 
         if self.target().is_some_and(|target| self.done() >= target) {
             self.end_clicking(now, next);
@@ -901,6 +1247,10 @@ impl SwapMacro {
         {
             self.on_ending = true;
         }
+        if self.on_ending && self.paced() {
+            self.end_clicking(now, next);
+            return true;
+        }
         if self.pending != Pending::Nothing {
             return self.pending_step(now);
         }
@@ -908,6 +1258,7 @@ impl SwapMacro {
             return false;
         }
         let slot = self.next_slot();
+        self.aimed_at = slot;
         if self.on_ending {
             self.ending_clicks = self.ending_clicks.saturating_add(1);
         }
@@ -972,15 +1323,16 @@ impl SwapMacro {
     }
 
     fn complete(&mut self, now: Instant) {
-        let summary = self.summary(now);
-        if self.timed_out {
-            self.finish(
+        let report = self.report(now);
+        let (reason, start) = match self.ending {
+            _ if self.timed_out => (EndReason::TimedOut, "Swap ran out of time."),
+            Some(EndingResult::NotSent | EndingResult::NotConfirmed) => (
                 EndReason::TimedOut,
-                format!("Swap ran out of time. {summary}"),
-            );
-        } else {
-            self.finish(EndReason::Completed, format!("Swap done. {summary}"));
-        }
+                "Swap done, but the ending loadout is not confirmed.",
+            ),
+            _ => (EndReason::Completed, "Swap done."),
+        };
+        self.finish(reason, format!("{start} {report}"));
     }
 
     /// Runs one due step. Returns true if there may be more to do at `now`.
@@ -1039,6 +1391,26 @@ impl SwapMacro {
                 self.begin_clicking(now);
                 true
             }
+            Step::LoadoutWatch { until, .. } if now >= until => {
+                self.no_mark = true;
+                self.begin_clicking(now);
+                true
+            }
+            Step::LoadoutWatch {
+                mark,
+                sample: None,
+                sample_at,
+                until,
+            } if now >= sample_at => {
+                self.step = Step::LoadoutWatch {
+                    mark,
+                    sample: Some(self.core.request_sample(SampleArea::Pixel(mark))),
+                    sample_at: after(now, MARK_CHECK),
+                    until,
+                };
+                true
+            }
+            Step::Ending { first, next } => self.ending_step(first, next, now),
             Step::EndingClicks { .. } if self.pending != Pending::Nothing => self.pending_step(now),
             Step::EndingClicks { left, next } if now >= next => {
                 if left > 0 {
@@ -1091,6 +1463,13 @@ impl SwapMacro {
                 left: left - 1,
                 until: self.press_for(self.profile.menu.loadout_key, now),
             }
+        } else if let Some(mark) = self.profile.menu.open_mark {
+            Step::LoadoutWatch {
+                mark,
+                sample: None,
+                sample_at: now,
+                until: after(now, MARK_LIMIT),
+            }
         } else {
             Step::LoadoutSettle {
                 until: after(now, self.profile.menu.loadout_settle),
@@ -1101,6 +1480,18 @@ impl SwapMacro {
     fn run(&mut self, now: Instant) -> Vec<Action> {
         while self.advance(now) {}
         self.core.take()
+    }
+
+    /// Takes the colour of the mark on the page.
+    fn see_mark(&mut self, id: u64, color: Rgb, now: Instant) {
+        if let Step::LoadoutWatch { sample, .. } = &mut self.step {
+            if *sample == Some(id) {
+                *sample = None;
+                if color.r.min(color.g).min(color.b) >= MARK_BRIGHT {
+                    self.begin_clicking(now);
+                }
+            }
+        }
     }
 
     fn see_color(&mut self, color: Rgb, now: Instant) {
@@ -1154,6 +1545,20 @@ impl Macro for SwapMacro {
         self.clicking_until = None;
         self.elapsed = Duration::ZERO;
         self.timed_out = false;
+        self.no_mark = false;
+        self.connected = false;
+        self.answer = Answer::NoClick;
+        self.aimed_at = None;
+        self.clicked_slot = None;
+        self.first_click = None;
+        self.pressed_at = None;
+        self.clicked_at = None;
+        self.unacknowledged.clear();
+        self.acknowledged = 0;
+        self.missed = 0;
+        self.missed_in_a_row = 0;
+        self.slow = false;
+        self.ending = None;
 
         self.core.begin("Opening loadouts");
         self.hold_ports();
@@ -1177,6 +1582,16 @@ impl Macro for SwapMacro {
             );
             return self.core.take();
         }
+        if let Event::Upload { .. } = event {
+            self.see_upload(event, now);
+            return self.run(now);
+        }
+        if let (Step::LoadoutWatch { .. }, Event::PixelSample { id, color }) = (self.step, event) {
+            if self.core.accept_sample(*id) {
+                self.see_mark(*id, *color, now);
+            }
+            return self.run(now);
+        }
         let watching = matches!(self.step, Step::InventoryWatch { .. });
         if !watching && !matches!(self.step, Step::Clicking { .. }) {
             return self.core.take();
@@ -1193,15 +1608,6 @@ impl Macro for SwapMacro {
             }
             Event::BorderSample { id, white } if self.core.accept_sample(id) => {
                 self.see_border(id, white, now);
-            }
-            Event::Packet {
-                port: Port::P7500,
-                direction: Direction::Up,
-                size,
-                ..
-            } if self.clicks > 0 && self.profile.sent_match.matches(size) => {
-                self.sent = self.sent.saturating_add(1);
-                self.show_progress(now);
             }
             _ => return self.core.take(),
         }
@@ -1224,10 +1630,20 @@ impl Macro for SwapMacro {
             .flatten()
             .min(),
             Step::EndingClicks { next, .. } => Some(self.pending_deadline().unwrap_or(next)),
+            Step::Ending { first, next } => Some(
+                self.pending_deadline()
+                    .unwrap_or_else(|| self.ending_due(first, next)),
+            ),
             Step::InventoryWatch {
                 sample,
                 sample_at,
                 until,
+            }
+            | Step::LoadoutWatch {
+                sample,
+                sample_at,
+                until,
+                ..
             } => Some(if sample.is_none() {
                 until.min(sample_at)
             } else {

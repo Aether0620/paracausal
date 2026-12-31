@@ -1,0 +1,498 @@
+//! Swaps at the pace of the 30K connection.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+
+use common::*;
+use limiter_macros::*;
+
+/// 100 + 5 * 15 + 150 ms with the default timing.
+const FIRST_CLICK: u64 = 325;
+
+/// The game and its server: a click on a loadout that is not equipped sends
+/// 2400 bytes in two parts.
+#[derive(Clone)]
+struct Link {
+    /// From the click to the send.
+    delay: u64,
+    /// From the send to the acknowledgement. `None` = never.
+    answer: Option<u64>,
+    /// Clicks that do nothing, counted from 0.
+    deaf: BTreeSet<usize>,
+    /// Slots that never send.
+    dead: Option<u8>,
+    connected: bool,
+}
+
+impl Link {
+    fn new() -> Self {
+        Self {
+            delay: 30,
+            answer: Some(40),
+            deaf: BTreeSet::new(),
+            dead: None,
+            connected: true,
+        }
+    }
+
+    /// Runs a swap up to `until` ms after the start.
+    fn play(&self, profile: SwapProfile, until: u64) -> (SwapMacro, World) {
+        let mut world = World::new();
+        let mut m = SwapMacro::new(profile);
+        world.send(&mut m, Event::Focus(true));
+        let (mut sent, mut acknowledged) = (0, 0);
+        if self.connected {
+            upload(&mut world, &mut m, sent, acknowledged);
+        }
+        world.start(&mut m);
+        // Time, bytes sent, bytes acknowledged.
+        let mut coming: Vec<(u64, u64, u64)> = Vec::new();
+        let (mut read, mut clicks) = (0, 0);
+        let (mut mouse, mut equipped) = (0, 0);
+        loop {
+            for (time, action) in &world.log[read..] {
+                match action {
+                    Action::MoveMouse(to) => mouse = u8::try_from(to.x / 10).unwrap(),
+                    Action::Click(_) | Action::Press(LMB) => {
+                        let deaf = self.deaf.contains(&clicks) || self.dead == Some(mouse);
+                        clicks += 1;
+                        if mouse != equipped && !deaf {
+                            equipped = mouse;
+                            let at = time + self.delay;
+                            coming.push((at, 1400, 0));
+                            coming.push((at + 1, 1000, 0));
+                            if let Some(answer) = self.answer {
+                                coming.push((at + answer, 0, 2400));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            read = world.log.len();
+            coming.sort_unstable();
+            let next = coming.first().copied().filter(|n| n.0 <= until);
+            let due = m.next_deadline().map(|at| (at - world.t0).as_millis());
+            let due = due.map_or(u64::MAX, |due| u64::try_from(due).unwrap());
+            match next {
+                Some((time, more, acks)) if time <= due => {
+                    coming.remove(0);
+                    world.now = world.now.max(world.t0 + ms(time));
+                    if self.connected {
+                        sent += more;
+                        acknowledged += acks;
+                        upload(&mut world, &mut m, sent, acknowledged);
+                    }
+                }
+                _ if due <= until => world.run_to(&mut m, due.max(world.elapsed())),
+                _ => break,
+            }
+        }
+        world.run_to(&mut m, until);
+        (m, world)
+    }
+}
+
+fn upload(world: &mut World, m: &mut dyn Macro, sent: u64, acknowledged: u64) {
+    let event = Event::Upload {
+        remote: SocketAddr::from(([192, 0, 2, 1], 30_000)),
+        local_port: 50_000,
+        sent,
+        acknowledged,
+        open: true,
+        at: world.now,
+    };
+    world.send(m, event);
+}
+
+fn clicks(world: &World) -> Vec<u64> {
+    world.times(|a| matches!(a, Action::Click(_) | Action::Press(LMB)))
+}
+
+fn gaps(world: &World) -> Vec<u64> {
+    clicks(world).windows(2).map(|w| w[1] - w[0]).collect()
+}
+
+/// Five loadouts, 25 ms apart at least.
+fn five(pace: Pace) -> SwapProfile {
+    SwapProfile {
+        pace,
+        click_delay: ms(25),
+        end_on: EndOn::Sent {
+            count: 5,
+            at_most: ms(3000),
+        },
+        ..profile()
+    }
+}
+
+fn ended(m: &SwapMacro, reason: EndReason, parts: &[&str]) {
+    let status = m.status();
+    assert_eq!(status.state, RunState::Ended(reason), "{}", status.text);
+    for part in parts {
+        assert!(status.text.contains(part), "{}", status.text);
+    }
+}
+
+#[test]
+fn the_next_click_comes_with_the_send() {
+    let (m, world) = Link::new().play(five(Pace::Sent), 20_000);
+    ended(
+        &m,
+        EndReason::Completed,
+        &[
+            "6 clicks, 6 sent, 6 confirmed, 0 missed",
+            "Ending loadout confirmed",
+        ],
+    );
+    assert_eq!(world.clicked(), [2, 3, 4, 2, 3, 1]);
+    assert_eq!(clicks(&world)[0], FIRST_CLICK);
+    // 30 ms and 1 ms for the second part.
+    assert_eq!(gaps(&world), [31; 5]);
+    let p = m.progress(world.now);
+    assert_eq!((p.clicks, p.sent, p.acknowledged, p.missed), (6, 6, 6, 0));
+    assert!(p.paced);
+    assert_eq!(p.ending, Some(EndingResult::Confirmed));
+    // The ports stay held until the ending loadout is confirmed.
+    let confirmed = clicks(&world)[5] + 30 + 40;
+    assert_eq!(world.set_times(BLOCK_3074_UL, false), [confirmed + 500]);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn the_click_delay_is_the_shortest() {
+    let settings = SwapProfile {
+        click_delay: ms(60),
+        ..five(Pace::Sent)
+    };
+    let (_, world) = Link::new().play(settings.clone(), 20_000);
+    assert_eq!(gaps(&world), [60; 5]);
+    // Held buttons count from the release.
+    let settings = SwapProfile {
+        click_hold: ms(20),
+        ..settings
+    };
+    let (m, world) = Link::new().play(settings, 20_000);
+    assert_eq!(gaps(&world), [80; 5]);
+    ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn can_wait_for_the_server() {
+    let (m, world) = Link::new().play(five(Pace::Applied), 20_000);
+    assert_eq!(gaps(&world), [70; 5]);
+    ended(&m, EndReason::Completed, &["6 sent, 6 confirmed"]);
+    // Without an answer it goes on after 500 ms, but nothing counts.
+    let silent = Link {
+        answer: None,
+        ..Link::new()
+    };
+    let (m, world) = silent.play(five(Pace::Applied), 20_000);
+    assert_eq!(gaps(&world)[..4], [531; 4]);
+    ended(&m, EndReason::TimedOut, &["0 / 5", "did not confirm"]);
+    world.assert_clean(&m);
+}
+
+#[test]
+fn the_fixed_timing_stays() {
+    let (m, world) = Link::new().play(five(Pace::Fixed), 20_000);
+    let all = gaps(&world);
+    assert_eq!(all[..4], [25; 4]);
+    // The usual ending clicks.
+    assert_eq!(all[all.len() - 7..], [50, 50, 10, 10, 10, 10, 10]);
+    let p = m.progress(world.now);
+    assert!(!p.paced);
+    assert_eq!((p.missed, p.ending), (0, Some(EndingResult::Unknown)));
+    ended(&m, EndReason::Completed, &["5 / 5"]);
+    assert!(!m.status().text.contains("missed"));
+}
+
+#[test]
+fn without_a_connection_it_uses_the_fixed_timing_and_says_so() {
+    let offline = Link {
+        connected: false,
+        ..Link::new()
+    };
+    let settings = SwapProfile {
+        end_on: EndOn::Time { duration: ms(500) },
+        ..five(Pace::Sent)
+    };
+    let (m, world) = offline.play(settings.clone(), 20_000);
+    assert_eq!(gaps(&world)[..19], [25; 19]);
+    assert_eq!(clicks(&world).len(), 20 + 8);
+    ended(
+        &m,
+        EndReason::Completed,
+        &["No 30K connection was seen, so it used the fixed timing."],
+    );
+    // One that has ended does not count.
+    let mut world = World::new();
+    let mut m = SwapMacro::new(settings);
+    for open in [true, false] {
+        let event = Event::Upload {
+            remote: SocketAddr::from(([192, 0, 2, 1], 30_000)),
+            local_port: 1,
+            sent: 5000,
+            acknowledged: 5000,
+            open,
+            at: world.now,
+        };
+        world.send(&mut m, event);
+    }
+    world.start(&mut m);
+    world.run_to(&mut m, 20_000);
+    ended(&m, EndReason::Completed, &["No 30K connection"]);
+}
+
+#[test]
+fn a_missed_click_is_given_up_after_180_ms() {
+    let link = Link {
+        deaf: [1, 3].into(),
+        ..Link::new()
+    };
+    let (m, world) = link.play(five(Pace::Sent), 20_000);
+    // Never three in a row, so it stays fast.
+    assert_eq!(gaps(&world), [31, 180, 31, 180, 31, 31, 31]);
+    ended(
+        &m,
+        EndReason::Completed,
+        &["8 clicks, 6 sent, 6 confirmed, 2 missed"],
+    );
+}
+
+#[test]
+fn three_misses_in_a_row_slow_it_down_for_good() {
+    let link = Link {
+        deaf: [1, 2, 3].into(),
+        ..Link::new()
+    };
+    let (m, world) = link.play(five(Pace::Sent), 20_000);
+    assert_eq!(gaps(&world), [31, 180, 180, 180, 130, 130, 130, 130]);
+    assert_eq!(m.progress(world.now).missed, 3);
+}
+
+#[test]
+fn a_late_send_is_not_a_miss_and_not_two() {
+    // Longer than it waits: each send comes after the next click.
+    let link = Link {
+        delay: 200,
+        ..Link::new()
+    };
+    let settings = SwapProfile {
+        end_on: EndOn::Time { duration: ms(2000) },
+        ..five(Pace::Sent)
+    };
+    let (m, world) = link.play(settings, 20_000);
+    let p = m.progress(world.now);
+    assert!(p.sent <= p.clicks, "{p:?}");
+    assert!(p.sent + p.missed <= p.clicks + 1, "{p:?}");
+    world.assert_clean(&m);
+}
+
+#[test]
+fn the_ending_is_clicked_until_it_is_sent() {
+    // Click 5 is the first on the ending loadout.
+    let link = Link {
+        deaf: (5..9).collect(),
+        ..Link::new()
+    };
+    let (m, world) = link.play(five(Pace::Sent), 20_000);
+    assert_eq!(gaps(&world)[4..], [31, 60, 60, 60, 60]);
+    ended(
+        &m,
+        EndReason::Completed,
+        &[
+            "Ending loadout confirmed",
+            "10 clicks, 6 sent, 6 confirmed, 0 missed",
+        ],
+    );
+    // A send that comes after the next click still counts, and stops it.
+    let slow = Link {
+        delay: 70,
+        ..Link::new()
+    };
+    let (m, world) = slow.play(five(Pace::Sent), 20_000);
+    assert_eq!(gaps(&world)[4..], [71, 60]);
+    ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
+}
+
+#[test]
+fn the_ending_gives_up_and_says_why() {
+    let dead = Link {
+        dead: Some(1),
+        ..Link::new()
+    };
+    let (m, world) = dead.play(five(Pace::Sent), 20_000);
+    ended(
+        &m,
+        EndReason::TimedOut,
+        &["did not send the ending loadout"],
+    );
+    let all = clicks(&world);
+    assert_eq!(all.len(), 5 + 7);
+    assert_eq!(world.set_times(BLOCK_3074_UL, false), [all[5] + 400 + 500]);
+    assert_eq!(m.progress(world.now).ending, Some(EndingResult::NotSent));
+    world.assert_clean(&m);
+
+    let silent = Link {
+        answer: None,
+        ..Link::new()
+    };
+    let (m, world) = silent.play(five(Pace::Sent), 20_000);
+    ended(&m, EndReason::TimedOut, &["the server did not confirm it"]);
+    let all = clicks(&world);
+    assert_eq!(all.len(), 6);
+    let sent = all[5] + 31;
+    assert_eq!(world.set_times(BLOCK_3074_UL, false), [sent + 500 + 500]);
+    assert_eq!(
+        m.progress(world.now).ending,
+        Some(EndingResult::NotConfirmed)
+    );
+    world.assert_clean(&m);
+}
+
+#[test]
+fn the_last_click_can_already_be_the_ending() {
+    // Slot 2 is both the only one to cycle and the ending one.
+    let settings = SwapProfile {
+        order: SwapOrder::Custom(vec![2]),
+        ending_loadout: Some(2),
+        end_on: EndOn::Sent {
+            count: 1,
+            at_most: ms(1000),
+        },
+        ..five(Pace::Sent)
+    };
+    let (m, world) = Link::new().play(settings.clone(), 20_000);
+    assert_eq!(clicks(&world).len(), 1, "it would not be sent again");
+    ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
+    // No ending clicks wanted.
+    let none = SwapProfile {
+        ending_clicks: 0,
+        ..five(Pace::Sent)
+    };
+    let (m, world) = Link::new().play(none, 20_000);
+    assert_eq!(world.clicked(), [2, 3, 4, 2, 3]);
+    assert_eq!(m.progress(world.now).ending, None);
+}
+
+#[test]
+fn a_reserved_ending_counts_once_it_is_confirmed() {
+    let settings = SwapProfile {
+        end_on: EndOn::Swaps { count: 1 },
+        watch_point: Some(Point { x: 1, y: 1 }),
+        reserve_ending: true,
+        ..five(Pace::Sent)
+    };
+    let (m, world) = Link::new().play(settings, 20_000);
+    assert_eq!(world.clicked(), [1]);
+    ended(&m, EndReason::Completed, &["Swaps 1 / 1", "confirmed."]);
+}
+
+#[test]
+fn the_time_limit_ends_a_run_without_sends() {
+    let dead = Link {
+        deaf: (0..1000).collect(),
+        ..Link::new()
+    };
+    let (m, world) = dead.play(five(Pace::Sent), 20_000);
+    ended(&m, EndReason::TimedOut, &["ran out of time", "0 / 5"]);
+    let ending = world.set_times(BLOCK_3074_UL, false)[0];
+    // The last click may wait 180 ms, then the ending gives up.
+    assert!(ending <= FIRST_CLICK + 3000 + 180 + 400 + 500, "{ending}");
+    world.assert_clean(&m);
+}
+
+#[test]
+fn screen_checks_that_30k_replaces_are_off() {
+    let settings = SwapProfile {
+        advanced_delay: true,
+        equip_confirm: true,
+        watch_point: Some(Point { x: 1, y: 1 }),
+        ..five(Pace::Sent)
+    };
+    let (_, world) = Link::new().play(settings, 20_000);
+    assert_eq!(gaps(&world), [31; 5]);
+    let samples = world.times(|a| matches!(a, Action::RequestSample { .. }));
+    assert!(samples.is_empty());
+}
+
+#[test]
+fn the_mark_starts_the_clicking() {
+    let mark = Point { x: 700, y: 100 };
+    let mut settings = five(Pace::Fixed);
+    settings.menu.open_mark = Some(mark);
+    let open = |color, answers: bool| {
+        let mut world = World::new();
+        let mut m = SwapMacro::new(settings.clone());
+        world.start(&mut m);
+        // The last loadout key is at 160 ms, and its gap ends at 175.
+        world.run_to(&mut m, 200);
+        let asked = world.log.iter().rev().find_map(|(_, a)| match a {
+            Action::RequestSample { id, area } if *area == SampleArea::Pixel(mark) => Some(*id),
+            _ => None,
+        });
+        assert!(clicks(&world).is_empty());
+        if answers {
+            let id = asked.unwrap();
+            world.send(&mut m, Event::PixelSample { id, color });
+        }
+        world.run_to(&mut m, 20_000);
+        (clicks(&world)[0], m.status().text)
+    };
+    let (first, text) = open(WHITE, true);
+    assert_eq!(first, 200);
+    assert!(!text.contains("not recognised"), "{text}");
+    for (color, answers) in [(BLACK, true), (WHITE, false)] {
+        let (first, text) = open(color, answers);
+        assert_eq!(first, 175 + 500);
+        assert!(text.contains("not recognised"), "{text}");
+    }
+}
+
+#[test]
+fn stopping_anywhere_cleans_up() {
+    let link = Link {
+        deaf: [2, 6, 7].into(),
+        ..Link::new()
+    };
+    for pace in [Pace::Sent, Pace::Applied] {
+        for click_hold in [ms(0), ms(20)] {
+            let settings = SwapProfile {
+                click_hold,
+                close_inventory: true,
+                ports: SwapPorts {
+                    up_27k: true,
+                    down_3074: true,
+                    auto_disable_buffering: true,
+                    ..SwapPorts::default()
+                },
+                ..five(pace)
+            };
+            stop_everywhere(1800, 13, |time| link.play(settings.clone(), time));
+        }
+    }
+}
+
+#[test]
+fn a_second_run_starts_fresh() {
+    let mut world = World::new();
+    let mut m = SwapMacro::new(five(Pace::Sent));
+    upload(&mut world, &mut m, 0, 0);
+    for run in 1..=2 {
+        let start = world.elapsed();
+        world.start(&mut m);
+        world.run_to(&mut m, start + FIRST_CLICK);
+        upload(&mut world, &mut m, run * 2400, 0);
+        let p = m.progress(world.now);
+        assert_eq!((p.sent, p.acknowledged, p.missed), (1, 0, 0));
+        // Finishes later, so that its bytes are not taken for the last send.
+        world.run_to(&mut m, start + 30_000);
+        world.assert_clean(&m);
+        // Still in use.
+        upload(&mut world, &mut m, run * 2400, 0);
+    }
+}

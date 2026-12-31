@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use limiter_core::{Command, ProviderId, Snapshot};
-use limiter_macros::{Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea};
+use limiter_macros::{Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea, SlotSearch};
 use limiter_model::{
     BungieState, CrashLog, DestinyKeys, FileTarget, GameState, Gun, GunPicture, ScreenRect,
     ScriptInfo, Secret, Settings, UiCommand,
@@ -83,6 +83,8 @@ pub trait World: Send {
     fn image(&mut self, owner: MacroId, id: u64, area: ImageArea, window: ScreenRect);
     /// Always answered with [`Message::Sample`].
     fn search(&mut self, owner: MacroId, id: u64, search: GunSearch);
+    /// The same for the loadout slots.
+    fn search_slots(&mut self, owner: MacroId, id: u64, search: SlotSearch);
     /// Whether Windows shows a mouse pointer. False if that is not known.
     fn cursor_showing(&mut self) -> bool;
     /// What Destiny's settings file says about its keys now.

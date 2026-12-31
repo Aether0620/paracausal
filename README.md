@@ -2,7 +2,7 @@
 
 A Windows desktop app for testing how Destiny 2 reacts to network problems. It can block, delay and replay the game's traffic by port group (3074, 27K, 30K, 7500). It also has loadout swap macros, Game Pause, timers, an overlay, a crosshair and an AutoHotkey script manager.
 
-Everything runs on your PC: no sign-in, no uploads, no automatic updates. The app makes no internet requests of its own, with one optional exception: if you enter your own Bungie API key, it looks up your activity, fireteam and recent runs at `www.bungie.net`. See [Bungie lookups](#bungie-lookups-optional).
+Everything runs on your PC: no sign-in, no uploads, no automatic updates. The app makes no internet requests of its own, with one optional exception: if you enter your own Bungie API key, it looks up your activity, fireteam and recent runs at Bungie (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
 > **Not yet tested in the game.** The automated tests pass, but no block or macro has been confirmed with Destiny running. See [STATUS.txt](STATUS.txt).
 
@@ -31,6 +31,16 @@ windivert\
 
 Keybinds only work while Destiny is in front, unless you turn on Background binds. The Game Pause keybind always works. The Help page describes every module.
 
+## Find my loadouts
+
+Limiter can find the loadout slots on your screen, so that you do not have to set each click point by hand.
+
+1. Start Destiny and load in with a character.
+2. In Limiter, open the Swaps page and click **Find my loadouts**.
+3. Leave the mouse and keyboard alone until it is done. Limiter opens the loadouts and moves the mouse over the slots. It never clicks. **Stop search** or Escape ends it.
+
+The click points are saved for all profiles. They only count for the window size they were found in, so run the search again after changing Destiny's resolution. You can still set a slot by hand with **Edit**, and that point is then used first.
+
 ## Game Pause
 
 Game Pause freezes the game until you turn it off. It has no time limit and stays on when you switch to another window.
@@ -39,12 +49,12 @@ Closing the app normally unfreezes the game. **Turn Game Pause off before ending
 
 ## Bungie lookups (optional)
 
-The Home page shows whether you are in an instance and for how long, from the game's own connection. With an API key it also shows the activity's name, your fireteam and your last runs. Click a run for its players and their results.
+The Home page shows whether you are in an instance and for how long, from the game's own connection. With an API key it also shows the activity's name, your fireteam and your last runs. Click a run for its players and their results, and a player for their weapons.
 
 1. Get a free API key at <https://www.bungie.net/developer>.
 2. Enter it with your Bungie name (`Name#1234`) on the General page, under Bungie.
 
-The app then sends the key and lookups for that name to `www.bungie.net` over HTTPS, and nothing to anyone else. It only reads. The current activity is looked up about every 5 seconds while Destiny runs, recent runs when an activity ends or when you press Refresh, and the players of a run only when you open it. Private profiles can show less.
+The app then sends the key and lookups for that name to `www.bungie.net` over HTTPS, and nothing to anyone else. Only if Bungie redirects the details of a run does it ask Bungie's `stats.bungie.net` for them instead. It only reads. The current activity is looked up about every 5 seconds while Destiny runs, recent runs when an activity ends or when you press Refresh, the players of a run only when you open it, and the names of weapons only for the player you open. Private profiles can show less.
 
 The key is stored encrypted for your Windows account, not in the settings or backups. **Remove** on the General page deletes it and stops all requests.
 

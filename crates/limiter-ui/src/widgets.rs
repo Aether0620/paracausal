@@ -48,6 +48,19 @@ pub fn text_elided(
     rect
 }
 
+/// Text on as many lines as it needs.
+pub fn text_wrapped(
+    painter: &Painter,
+    left_top: Pos2,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) {
+    let galley = painter.layout(text.to_owned(), font, color, width);
+    painter.galley(left_top, galley, color);
+}
+
 /// A spaced uppercase header, centred vertically on `left_center`.
 pub fn header(painter: &Painter, left_center: Pos2, title: &str, color: Color32) {
     let format = egui::TextFormat {
@@ -741,7 +754,7 @@ impl Card<'_> {
     }
 }
 
-fn divider(painter: &Painter, rect: Rect, y: f32) {
+pub fn divider(painter: &Painter, rect: Rect, y: f32) {
     painter.hline(
         rect.left() + PADDING..=rect.right() - PADDING,
         y,
