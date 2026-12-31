@@ -56,6 +56,10 @@ struct Fake {
     no_loadouts: bool,
     /// Neither gun is recognised.
     no_guns: bool,
+    /// Clicks on Lorentz Driver do nothing.
+    no_swap: bool,
+    /// What each search for the loadout slots found.
+    slots_seen: Vec<String>,
 }
 
 /// Destiny's inventory with two guns, one in the slot and one beside it.
@@ -129,6 +133,7 @@ impl World for FakeWorld {
     fn press(&mut self, input: Input) -> Outcome {
         let mut fake = self.get();
         fake.held.push(input);
+        let no_swap = fake.no_swap;
         let inventory = &mut fake.inventory;
         match input {
             Input::Key(0x70) => {
@@ -137,7 +142,7 @@ impl World for FakeWorld {
             }
             Input::Key(0x25) => inventory.page = inventory.open,
             Input::Mouse(MouseButton::Left) if inventory.open && inventory.mouse_beside => {
-                inventory.lorentz_equipped = !inventory.lorentz_equipped;
+                inventory.lorentz_equipped = !inventory.lorentz_equipped && !no_swap;
             }
             _ => {}
         }
@@ -243,6 +248,7 @@ impl World for FakeWorld {
     }
     fn search_slots(&mut self, owner: MacroId, id: u64, search: SlotSearch) {
         let seen = search_drawn(&search);
+        self.get().slots_seen.push(format!("{seen:?}"));
         let answer = (owner, Event::SlotsSeen { id, seen });
         self.get().answers.push(answer);
     }
@@ -2157,6 +2163,189 @@ fn damage_75_says_which_step_failed_after_5_failures() {
     }
 }
 
+/// Unlike above, it gets as far as holding the ports.
+#[test]
+fn damage_75_lets_go_of_the_ports_if_the_guns_never_swap() {
+    let mut test = ready();
+    test.world.get().no_swap = true;
+    test.tap(ModuleId::Damage75);
+    for _ in 0..1200 {
+        if !test.running(MacroId::Damage75) {
+            break;
+        }
+        test.wait(Duration::from_millis(100));
+    }
+    assert!(!test.running(MacroId::Damage75));
+    let text = test.controller.macros.damage_75.status().text;
+    assert!(text.contains("Lorentz Driver was not equipped"), "{text}");
+    test.wait(Duration::from_secs(1));
+    let commands = test.commands();
+    for switch in [Switch::Api, Switch::PveOutbound] {
+        let held = commands
+            .iter()
+            .filter(|c| **c == Command::Set(switch, true));
+        assert_eq!(held.count(), 5, "{switch:?}: {commands:?}");
+    }
+    assert_eq!(left_on(Vec::new(), &commands), []);
+    for module in [ModuleId::Block7500, ModuleId::Ul3074] {
+        assert!(!test.controller.is_on(module), "{module:?}");
+    }
+    assert!(test.world.get().held.is_empty());
+    assert!(!test.world.get().inventory.open);
+}
+
+#[test]
+fn damage_75_lets_go_if_a_port_cannot_be_held() {
+    let mut test = ready();
+    damage_75_holds(&mut test);
+    test.forget();
+    test.world.get().fail.push("send");
+    test.wait(Duration::from_secs(5));
+    assert!(!test.running(MacroId::Damage75));
+    // It was still told to let go of 7500.
+    let off = Command::Set(Switch::Api, false);
+    assert!(test.commands().contains(&off));
+    for module in [ModuleId::Block7500, ModuleId::Ul3074] {
+        assert!(!test.controller.is_on(module), "{module:?}");
+    }
+    assert!(test.world.get().held.is_empty());
+    let errors = test.snapshot().errors.clone();
+    assert!(errors.iter().any(|e| e.message == "send failed."));
+}
+
+#[test]
+fn saved_pictures_of_the_guns_are_used_without_asking_again() {
+    let start = |icons| {
+        Test::with(ready_settings(), true, |fake| {
+            prepare(fake);
+            fake.icons = icons;
+            // Only Bungie's.
+            fake.guns.clear();
+        })
+    };
+    let mut test = start(Some(icons()));
+    assert_eq!(test.snapshot().gun_icons, GunIcons::Ready);
+    test.ui(UiCommand::LoadGunIcons);
+    test.fire(bind(ModuleId::Damage75));
+    assert!(test.running(MacroId::Damage75));
+    assert_eq!(test.world.get().icon_requests, 0);
+
+    // To get them, no key is needed, and nothing else is asked.
+    let mut test = start(None);
+    assert!(!test.snapshot().bungie_key);
+    test.ui(UiCommand::LoadGunIcons);
+    assert_eq!(test.world.get().icon_requests, 1);
+    assert_eq!(test.world.get().bungie, []);
+}
+
+#[test]
+fn pictures_that_come_while_75_damage_runs_do_not_disturb_it() {
+    for answer in [Ok(icons()), Err("nobody answered".to_owned())] {
+        let came = answer.is_ok();
+        // It starts with the user's own.
+        let mut test = Test::with(ready_settings(), true, |fake| {
+            prepare(fake);
+            fake.icons = None;
+        });
+        damage_75_holds(&mut test);
+        test.controller.message(Message::GunIcons(answer), test.now);
+        assert!(test.running(MacroId::Damage75));
+        assert!(test.controller.is_on(ModuleId::Block7500));
+        test.wait(Duration::from_secs(10));
+        assert!(test.running(MacroId::Damage75));
+        test.fire(bind(ModuleId::Damage75));
+        test.wait(Duration::from_secs(1));
+        assert!(!test.running(MacroId::Damage75));
+
+        // From now on they are enough.
+        for gun in Gun::ALL {
+            test.ui(UiCommand::ClearGunPicture(gun));
+        }
+        test.fire(bind(ModuleId::Damage75));
+        assert_eq!(test.running(MacroId::Damage75), came);
+    }
+}
+
+/// Every way a swap can fail to see the loadout page.
+#[test]
+fn a_swap_that_sees_no_page_clicks_nothing_and_lets_go() {
+    type Trouble = (&'static str, fn(&mut Fake));
+    let troubles: [Trouble; 3] = [
+        ("no page", |fake| fake.no_loadouts = true),
+        ("no picture", |fake| fake.fail.push("image")),
+        ("no window", |fake| fake.game.window = None),
+    ];
+    let mut settings = ready_settings();
+    settings.swaps.profiles[0].port_3074 = true;
+    settings.swaps.found_slots = Some(old_slots());
+    settings.swaps.quick_swap.slots[3].enabled = true;
+    let profile = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    for (name, trouble) in troubles {
+        for target in [profile, KeyTarget::QuickSwap(3)] {
+            let what = format!("{name}, {target:?}");
+            let mut test = Test::with(settings.clone(), true, |fake| {
+                prepare(fake);
+                trouble(fake);
+            });
+            test.fire(target);
+            assert!(test.running(MacroId::Swap), "{what}");
+            test.wait(Duration::from_secs(8));
+            assert!(!test.running(MacroId::Swap), "{what}");
+            let commands = test.world.get().commands.clone();
+            let held = commands.contains(&Command::Set(Switch::PveOutbound, true));
+            assert_eq!(held, target == profile, "{what}");
+            assert_eq!(left_on(Vec::new(), &commands), [], "{what}");
+            let calls = test.calls();
+            let mouse = |c: &String| c.starts_with("move") || c.contains("Mouse(");
+            assert!(!calls.iter().any(mouse), "{what}: {calls:?}");
+            assert!(test.world.get().held.is_empty(), "{what}");
+            let result = test.snapshot().swap_result.clone().unwrap();
+            assert!(!result.good, "{what}");
+            assert_eq!(test.last_note(), result.text, "{what}");
+            let seen = result.text.contains("Best match");
+            assert_eq!(seen, name == "no page", "{what}: {result:?}");
+            assert_eq!(found_slots(test.shared.take_events()), [], "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_swap_stopped_at_any_moment_lets_go() {
+    let swap = KeyTarget::Swap(SwapProfileId::Numbered(0));
+    type Stop<'a> = (&'a str, &'a dyn Fn(&mut Test));
+    let stops: [Stop<'_>; 4] = [
+        ("bind", &|test| test.fire(swap)),
+        ("title bar", &|test| test.ui(UiCommand::StopSwap)),
+        ("focus", &|test| test.focus(false)),
+        ("shutdown", &|test| test.controller.shutdown(test.now)),
+    ];
+    let mut settings = ready_settings();
+    settings.swaps.profiles[0].port_3074 = true;
+    // While the menu opens, during a second press of the key, and between clicks.
+    for no_loadouts in [false, true] {
+        for time in [0, 10, 40, 100, 300, 700, 1500, 1990, 2005, 2500] {
+            for (name, stop) in stops {
+                let what = format!("{name} after {time} ms, no page: {no_loadouts}");
+                let mut test = Test::with(settings.clone(), true, prepare);
+                test.world.get().no_loadouts = no_loadouts;
+                test.fire(swap);
+                test.wait(Duration::from_millis(time));
+                assert!(test.running(MacroId::Swap), "{what}");
+                assert!(test.controller.is_on(ModuleId::Ul3074), "{what}");
+                stop(&mut test);
+                assert!(!test.running(MacroId::Swap), "{what}");
+                if name != "shutdown" {
+                    // Answers that were on their way start nothing again.
+                    test.wait(Duration::from_secs(1));
+                }
+                let fake = test.world.get();
+                assert!(fake.held.is_empty(), "{what}: {:?}", fake.held);
+                assert_eq!(left_on(Vec::new(), &fake.commands), [], "{what}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_swap_without_a_loadout_page_says_why_and_lets_go_of_the_ports() {
     let mut settings = ready_settings();
@@ -2164,7 +2353,7 @@ fn a_swap_without_a_loadout_page_says_why_and_lets_go_of_the_ports() {
     let mut test = Test::with(settings, true, prepare);
     test.world.get().no_loadouts = true;
     test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
-    test.wait(Duration::from_secs(5));
+    test.wait(Duration::from_secs(6));
     assert!(!test.running(MacroId::Swap));
     let text = test.controller.macros.swap.status().text;
     for part in ["before the first click", "did not open", "Best match"] {
@@ -3008,6 +3197,7 @@ fn a_stopped_search_lets_go_and_keeps_the_old_slots() {
 fn a_search_stopped_while_the_page_closes_has_worked() {
     stop_searches(&[500, 520], |test, name, what| {
         let found = found_slots(test.shared.take_events());
+        // When the app ends, nobody is there any more to save them.
         if name != "shutdown" {
             let [found] = &found[..] else {
                 panic!("{what}: {found:?}");
@@ -3323,6 +3513,51 @@ fn every_profile_and_quick_swap_find_the_loadouts() {
     assert!(first_move_is_to(&calls, WINDOW, 17), "{calls:?}");
     assert!(!test.running(MacroId::Swap));
     assert!(test.world.get().held.is_empty());
+}
+
+#[test]
+fn slots_found_by_every_kind_of_swap_are_saved_and_looked_at_first() {
+    let mut settings = ready_settings();
+    settings.swaps.skip.duration_ms = 1000;
+    settings.swaps.profiles[0].duration_ms = 1000;
+    settings.swaps.quick_swap.slots[1].enabled = true;
+    let targets = [
+        (MacroId::Swap, KeyTarget::Swap(SwapProfileId::Numbered(0))),
+        (MacroId::Swap, KeyTarget::QuickSwap(1)),
+        (MacroId::Dialogue, bind(ModuleId::DialogueSkip)),
+    ];
+    for (id, target) in targets {
+        let mut test = Test::with(settings.clone(), true, prepare);
+        for known in [false, true] {
+            test.world.get().inventory = Inventory::default();
+            test.world.get().slots_seen.clear();
+            test.calls();
+            test.fire(target);
+            assert!(test.running(id), "{target:?}");
+            if id == MacroId::Dialogue {
+                let load = packet(true, 114, PacketOutcome::Passed);
+                test.engine(ProviderId::Tcp30k, load);
+            }
+            test.wait(Duration::from_secs(10));
+            assert!(!test.running(id), "{target:?}");
+            // Loadout 2, both times.
+            let calls = test.calls();
+            assert!(first_move_is_to(&calls, WINDOW, 1), "{target:?}: {calls:?}");
+            let seen = test.world.get().slots_seen.clone();
+            let reused = seen.iter().any(|seen| seen == "SlotsSeen(Known)");
+            assert_eq!(reused, known, "{target:?}: {seen:?}");
+
+            let found = found_slots(test.shared.take_events());
+            assert_eq!(found.len(), usize::from(!known), "{target:?}: {found:?}");
+            // The window saves them.
+            for found in found {
+                assert_eq!(found.points.len(), 20);
+                let mut settings = test.controller.settings.clone();
+                settings.swaps.found_slots = Some(found);
+                test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+            }
+        }
+    }
 }
 
 #[test]

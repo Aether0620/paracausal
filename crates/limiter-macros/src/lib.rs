@@ -22,8 +22,8 @@
 //!    and [`Action::SearchSlots`], and wait for [`Event::Image`] (or
 //!    [`Event::ImageFailed`]) and [`Event::SlotsSeen`], just like [`SlotFinder`].
 //!    They also send [`Action::RequestSample`] with [`SampleArea::Inventory`]. Send
-//!    the answers to the macro that asked. Without them a swap ends after 3 to
-//!    4 s without a click.
+//!    the answers to the macro that asked. Without them a swap ends after 5 to
+//!    6 s without a click.
 //! 2. Set [`SwapProfile::found`] to the saved [`FoundSlots`], whatever window they
 //!    are for. They are looked at first, which is faster. It can be `None`.
 //! 3. After a swap or Dialogue Skip has ended, call [`SwapMacro::take_found`] or

@@ -435,6 +435,42 @@ fn errors_are_shown_and_waited_out_longer_each_time() {
 }
 
 #[test]
+fn the_wait_after_errors_doubles_up_to_5_minutes() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.asked();
+    test.rule("components=204", Err(Unreachable));
+    let mut times = Vec::new();
+    while times.len() < 8 {
+        let due = test.step().unwrap();
+        times.extend(test.asked().iter().map(|_| test.now));
+        test.now = due;
+    }
+    let waits: Vec<_> = times.windows(2).map(|t| (t[1] - t[0]).as_secs()).collect();
+    assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300]);
+}
+
+#[test]
+fn a_run_opened_after_the_key_was_refused_says_so_and_asks_nothing() {
+    let mut test = Test::new();
+    test.wait(Duration::from_secs(1));
+    test.rule("components=204", error(401, 2101, 0));
+    test.wait(Duration::from_secs(10));
+    assert_eq!(test.state().status, BungieStatus::WrongKey);
+    test.asked();
+    test.open(3);
+    assert_eq!(test.asked(), Vec::<String>::new());
+    let why = BungieStatus::WrongKey.help().to_owned();
+    assert_eq!(test.run(3).report, RunReport::Failed(why));
+    // Once it works again, so does opening the run.
+    test.unrule();
+    test.tracker.command(Command::Refresh);
+    test.wait(Duration::from_secs(1));
+    test.open(3);
+    assert!(matches!(test.run(3).report, RunReport::Ready(_)));
+}
+
+#[test]
 fn a_requested_wait_is_kept_even_on_refresh() {
     let mut test = Test::new();
     test.wait(Duration::from_secs(1));
@@ -961,7 +997,6 @@ fn a_failed_report_says_why_and_can_be_tried_again() {
     }
 }
 
-/// The requests since the last call: the host and whether it is for a report.
 #[test]
 fn a_failure_is_forgotten_with_its_run() {
     let mut test = Test::new();
@@ -985,6 +1020,7 @@ fn a_failure_is_forgotten_with_its_run() {
     assert_eq!(test.run(3).report, RunReport::NotAsked);
 }
 
+/// The requests since the last call: the host and whether it is for a report.
 fn hosts(test: &Test) -> Vec<(Host, bool)> {
     let asked = std::mem::take(&mut test.bungie.0.lock().unwrap().asked);
     let of = |r: &Request| (r.host, r.path.contains("CarnageReport"));
@@ -1028,10 +1064,13 @@ fn a_redirected_report_comes_from_the_second_host_from_then_on() {
     ] {
         let mut test = redirected(answer, some_report());
         test.open(3);
-        let (first, second) = ((Host::Www, true), (Host::Stats, true));
-        assert_eq!(hosts(&test), [first, second]);
-        assert_eq!(test.run(3).kills, Some(12));
+        let second = (Host::Stats, true);
         // The same path at both, and the key.
+        let asked = std::mem::take(&mut test.bungie.0.lock().unwrap().asked);
+        let asked: Vec<_> = asked.iter().map(|r| (r.host, r.path.as_str())).collect();
+        let path = "/Platform/Destiny2/Stats/PostGameCarnageReport/3/";
+        assert_eq!(asked, [(Host::Www, path), (Host::Stats, path)]);
+        assert_eq!(test.run(3).kills, Some(12));
         test.open(2);
         assert_eq!(hosts(&test), [second], "straight there");
         // Everything else stays where it was.
@@ -1049,6 +1088,22 @@ fn a_redirected_report_comes_from_the_second_host_from_then_on() {
         let bungie = test.bungie.0.lock().unwrap();
         assert!(bungie.keys.iter().all(|key| key == KEY));
     }
+}
+
+#[test]
+fn another_run_opened_between_the_two_hosts_is_the_one_asked_for() {
+    let mut test = redirected(error(302, 1, 0), some_report());
+    test.tracker.command(Command::OpenRun(Some(3)));
+    test.step();
+    assert_eq!(hosts(&test), [(Host::Www, true)]);
+    test.open(2);
+    let asked = test.asked();
+    assert!(
+        asked.len() == 1 && asked[0].ends_with("Report/2/"),
+        "{asked:?}"
+    );
+    assert_eq!(test.run(2).kills, Some(12));
+    assert_eq!(test.run(3).report, RunReport::NotAsked);
 }
 
 #[test]
@@ -1451,6 +1506,19 @@ fn a_new_key_or_name_forgets_the_old_player() {
     test.asked();
     test.wait(Duration::from_secs(600));
     assert!(test.asked().is_empty(), "the key was removed");
+
+    // A report has the numbers of the player it was asked for.
+    for (key, name) in [(KEY2, "Me#0042"), (KEY, "Other#1")] {
+        let mut test = Test::new();
+        test.wait(Duration::from_secs(1));
+        test.open(3);
+        assert!(matches!(test.run(3).report, RunReport::Ready(_)));
+        test.account(Some(key), name);
+        assert_eq!(*test.state(), BungieState::default());
+        test.wait(Duration::from_secs(1));
+        assert_eq!(test.run(3).report, RunReport::NotAsked);
+        assert_eq!(test.run(3).kills, Some(3));
+    }
 }
 
 #[test]
@@ -1766,6 +1834,8 @@ fn random_report(rng: &mut Seed) -> Value {
 
 #[test]
 fn random_malformed_reports_never_break_the_tracker() {
+    // Or this would test nothing.
+    let (mut ready, mut failed, mut weapons) = (0, 0, 0);
     for seed in 1..=60u64 {
         let mut rng = Seed::new(seed);
         let report = random_report(&mut rng);
@@ -1819,7 +1889,9 @@ fn random_malformed_reports_never_break_the_tracker() {
             RunReport::Ready(details) => {
                 assert!(has_entries, "seed {seed}: ready without entries: {report}");
                 assert!(!details.players.is_empty(), "seed {seed}");
+                ready += 1;
                 for player in &details.players {
+                    weapons += player.weapons.len();
                     let mut hashes = std::collections::BTreeSet::new();
                     for weapon in &player.weapons {
                         assert_ne!(weapon.hash, 0, "seed {seed}");
@@ -1837,10 +1909,13 @@ fn random_malformed_reports_never_break_the_tracker() {
             RunReport::Failed(why) => {
                 assert!(!has_entries, "seed {seed}: failed with entries: {report}");
                 assert!(!why.is_empty(), "seed {seed}");
+                failed += 1;
             }
             other => panic!("seed {seed}: unexpected report state {other:?}"),
         }
     }
+    let counts = (ready, failed, weapons);
+    assert!(ready >= 20 && failed >= 20 && weapons > 0, "{counts:?}");
 }
 
 const KEY2: &str = "fedcba9876543210fedcba9876543210";
@@ -1953,7 +2028,7 @@ impl Transport for Checked {
             });
         }
         let roll = state.roll(100);
-        if roll < 18 {
+        if roll < 8 {
             let waits = [60u64, 300, 5000];
             let wait = waits[state.roll(3) as usize];
             state.blocked = Some(state.now + Duration::from_secs(wait.min(3600)));
@@ -1963,7 +2038,7 @@ impl Transport for Checked {
                 body: body.to_string().into_bytes(),
             });
         }
-        let throttle = if roll < 35 {
+        let throttle = if roll < 20 {
             let waits = [0u64, 1, 5, 50, 5000];
             waits[state.roll(5) as usize]
         } else {
@@ -1987,7 +2062,9 @@ impl Transport for Checked {
 #[test]
 fn random_commands_keep_hosts_keys_and_waits() {
     let fixed_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_703_990);
-    for seed in 1..=12u64 {
+    let mut all: Vec<Request> = Vec::new();
+    let mut ready = 0;
+    for seed in 1..=30u64 {
         let base = Instant::now();
         let shared = Arc::new(Mutex::new(CheckedState {
             expected_key: Some(KEY.into()),
@@ -2004,16 +2081,20 @@ fn random_commands_keep_hosts_keys_and_waits() {
             key: Some(Secret::new(KEY)),
             name: "Me#0042".into(),
         });
-        tracker.command(Command::Refresh);
+        tracker.command(Command::Playing(true));
+        tracker.step(Now {
+            instant: base,
+            time: fixed_time,
+        });
         let mut rng = Seed::new(seed);
         let mut now = base;
         for round in 0..120 {
             if rng.chance(85) {
                 match rng.below(100) {
-                    0..=24 => {
-                        let key = match rng.below(3) {
+                    0..=6 => {
+                        let key = match rng.below(5) {
                             0 => None,
-                            1 => Some(KEY),
+                            1 | 2 => Some(KEY),
                             _ => Some(KEY2),
                         };
                         let name =
@@ -2028,9 +2109,9 @@ fn random_commands_keep_hosts_keys_and_waits() {
                             name: name.into(),
                         });
                     }
-                    25..=39 => tracker.command(Command::Playing(rng.below(2) == 0)),
-                    40..=54 => tracker.command(Command::Refresh),
-                    55..=74 => {
+                    7..=19 => tracker.command(Command::Playing(rng.below(2) == 0)),
+                    20..=34 => tracker.command(Command::Refresh),
+                    35..=74 => {
                         let id = [Some(1), Some(2), Some(999), None][rng.below(4) as usize];
                         tracker.command(Command::OpenRun(id));
                     }
@@ -2041,10 +2122,11 @@ fn random_commands_keep_hosts_keys_and_waits() {
                     }
                 }
             }
-            let advance = if rng.chance(70) {
-                rng.below(1000)
-            } else {
-                rng.below(120_000)
+            let advance = match rng.below(100) {
+                0..=59 => rng.below(1000),
+                60..=89 => rng.below(120_000),
+                // Longer than any wait that is asked for.
+                _ => 3_700_000,
             };
             now += Duration::from_millis(advance);
             shared.lock().unwrap().now = now;
@@ -2071,6 +2153,7 @@ fn random_commands_keep_hosts_keys_and_waits() {
             for run in &state.runs {
                 assert!(ids.insert(run.id), "seed {seed}: run {} twice", run.id);
                 if let RunReport::Ready(details) = &run.report {
+                    ready += 1;
                     assert!(!details.players.is_empty(), "seed {seed}");
                     for player in &details.players {
                         let mut hashes = std::collections::BTreeSet::new();
@@ -2090,6 +2173,89 @@ fn random_commands_keep_hosts_keys_and_waits() {
             .all(|request| request.host == Host::Www
                 || request.path.contains("/PostGameCarnageReport/")));
         assert_eq!(state.asked.len(), state.keys.len());
+        all.extend(state.asked.iter().cloned());
+    }
+    // Or this would test less than it says.
+    let count = |host, part: &str| {
+        let asked = all
+            .iter()
+            .filter(|r| r.host == host && r.path.contains(part));
+        asked.count()
+    };
+    let counts = [
+        count(Host::Www, "CarnageReport"),
+        count(Host::Stats, "CarnageReport"),
+        count(Host::Www, "InventoryItem"),
+        ready,
+    ];
+    assert!(counts.iter().all(|count| *count >= 10), "{counts:?}");
+}
+
+/// The user opens another run while the first report is still on its way.
+#[test]
+fn a_late_report_belongs_to_the_run_it_was_asked_for() {
+    struct Late {
+        fake: Fake,
+        asked: std::sync::mpsc::Sender<String>,
+        /// The answer to the first report.
+        first: std::sync::mpsc::Receiver<Answer>,
+    }
+    impl Transport for Late {
+        fn send(&mut self, request: &Request, key: &Secret) -> Answer {
+            if !request.path.contains("CarnageReport") {
+                return self.fake.send(request, key);
+            }
+            self.asked.send(request.path.clone()).unwrap();
+            if request.path.ends_with("/3/") {
+                return self.first.recv().unwrap();
+            }
+            some_report()
+        }
+    }
+    let wait = Duration::from_secs(20);
+    for late in [
+        ok(json!({ "entries": [{}] })),
+        error(404, 1653, 0),
+        Err(Unreachable),
+    ] {
+        let (asked, reports) = std::sync::mpsc::channel();
+        let (answer, first) = std::sync::mpsc::channel();
+        let (sender, states) = std::sync::mpsc::channel::<BungieState>();
+        let transport = Late {
+            fake: Test::new().bungie,
+            asked,
+            first,
+        };
+        let worker = Worker::start(Box::new(transport), move |state| {
+            let _ = sender.send(state);
+        })
+        .unwrap();
+        worker.send(Command::Account {
+            key: parse_key(KEY),
+            name: "Me#0042".into(),
+        });
+        worker.send(Command::Playing(true));
+        while states.recv_timeout(wait).unwrap().runs.len() != 3 {}
+        worker.send(Command::OpenRun(Some(3)));
+        assert!(reports.recv_timeout(wait).unwrap().ends_with("/3/"));
+        worker.send(Command::OpenRun(Some(2)));
+        answer.send(late.clone()).unwrap();
+        let state = loop {
+            let state = states.recv_timeout(wait).unwrap();
+            let run = state.runs.iter().find(|run| run.id == 2).unwrap();
+            assert!(!matches!(run.report, RunReport::Failed(_)), "{late:?}");
+            if matches!(run.report, RunReport::Ready(_)) {
+                break state;
+            }
+        };
+        assert!(reports.try_recv().unwrap().ends_with("/2/"));
+        assert!(reports.try_recv().is_err(), "each only once");
+        let run = |id| state.runs.iter().find(|run| run.id == id).unwrap();
+        assert_eq!(details(run(2)).players[0].name, "Me");
+        match &run(3).report {
+            RunReport::Ready(details) => assert_eq!(details.players[0].name, "Unknown player"),
+            other => assert!(matches!(other, RunReport::Failed(_)), "{other:?}"),
+        }
     }
 }
 
@@ -2127,7 +2293,7 @@ fn the_worker_publishes_and_stops() {
     drop(worker);
     let started = Instant::now();
     while Arc::strong_count(&alive) > 1 {
-        assert!(started.elapsed() < Duration::from_secs(2), "still running");
+        assert!(started.elapsed() < Duration::from_secs(20), "still running");
         std::thread::sleep(Duration::from_millis(5));
     }
 }

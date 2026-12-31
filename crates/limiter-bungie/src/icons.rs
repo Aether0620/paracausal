@@ -88,9 +88,17 @@ pub fn load_gun_icons(transport: &mut dyn IconTransport) -> Result<Vec<GunPictur
     GUN_LOOKS.iter().map(load).collect()
 }
 
-/// Only a JPEG of exactly the right size. That is checked before the pixels are
-/// read.
+/// The last bytes of every JPEG.
+const END: [u8; 2] = [0xFF, 0xD9];
+
+/// Only a whole JPEG of exactly the right size. That is checked before the pixels
+/// are read.
 fn decode(bytes: &[u8]) -> Option<GunPicture> {
+    // The decoder makes up what is missing of a picture that was cut off. Only the
+    // very end counts, since a picture within the file has such a mark as well.
+    if !bytes.ends_with(&END) {
+        return None;
+    }
     let decoder = JpegDecoder::new(Cursor::new(bytes)).ok()?;
     let side = u32::try_from(GUN_PICTURE_SIZE).ok()?;
     if decoder.dimensions() != (side, side) || decoder.color_type() != ColorType::Rgb8 {
@@ -172,18 +180,70 @@ mod tests {
     fn anything_but_a_picture_of_that_size_is_refused() {
         let mut cut_off = jpeg(96, 96);
         cut_off.truncate(200);
+        let mut grey = Vec::new();
+        JpegEncoder::new(&mut grey)
+            .encode(&[90; 96 * 96], 96, 96, ExtendedColorType::L8)
+            .unwrap();
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         png.extend([0; 100]);
-        for body in [jpeg(97, 96), jpeg(8, 8), png, b"<html>".to_vec(), vec![]] {
+        let html = b"<html>".to_vec();
+        for body in [jpeg(97, 96), jpeg(8, 8), cut_off, grey, png, html, vec![]] {
             let (result, asked) = load(answer(200, body));
             assert!(result.unwrap_err().contains("not a picture"));
             assert_eq!(asked, 2, "stops at the first failure");
         }
-        // Whatever comes out, it must not panic.
-        let _ = decode(&cut_off);
+
         let (result, _) = load(answer(302, jpeg(96, 96)));
         assert!(result.unwrap_err().contains("error 302"));
         let (result, _) = load(Err(Unreachable));
         assert!(result.unwrap_err().contains("could not be reached"));
+    }
+
+    #[test]
+    fn a_picture_that_was_cut_off_is_refused() {
+        let plain = jpeg(96, 96);
+        // With a small picture of itself, in a segment right after the start.
+        let small = jpeg(96, 96);
+        let mut nested = plain[..2].to_vec();
+        nested.extend([0xFF, 0xE1]);
+        nested.extend((small.len() as u16 + 2).to_be_bytes());
+        nested.extend(&small);
+        let inner_end = nested.len();
+        nested.extend(&plain[2..]);
+        assert!(nested[..inner_end].ends_with(&END));
+        for whole in [plain, nested] {
+            assert!(decode(&whole).is_some());
+            for length in 0..whole.len() {
+                assert!(decode(&whole[..length]).is_none(), "{length} bytes");
+            }
+            let more = [&whole[..], b"\n"].concat();
+            assert!(decode(&more).is_none(), "nothing may follow");
+        }
+    }
+
+    #[test]
+    fn one_missing_picture_fails_all_and_the_next_try_asks_for_all() {
+        struct Flaky {
+            asked: usize,
+            fails: usize,
+        }
+        impl IconTransport for Flaky {
+            fn icon(&mut self, _: &str) -> Result<Response, Unreachable> {
+                self.asked += 1;
+                if self.asked == self.fails {
+                    return answer(404, jpeg(96, 96));
+                }
+                answer(200, jpeg(96, 96))
+            }
+        }
+        let all = GUN_LOOKS.len();
+        for fails in 1..=all {
+            let mut flaky = Flaky { asked: 0, fails };
+            let why = load_gun_icons(&mut flaky).unwrap_err();
+            assert!(why.contains("error 404"), "{why}");
+            assert_eq!(flaky.asked, fails, "stops at the first failure");
+            assert_eq!(load_gun_icons(&mut flaky).unwrap().len(), all);
+            assert_eq!(flaky.asked, fails + all);
+        }
     }
 }

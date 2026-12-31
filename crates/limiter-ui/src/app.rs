@@ -914,6 +914,93 @@ mod tests {
         assert_eq!(colors(&mut h), expected);
     }
 
+    #[test]
+    fn a_chosen_colour_reaches_badges_keys_macros_and_the_other_timers() {
+        use limiter_model::{MacroStatus, Rgb, WidgetId};
+        let mut settings = Settings::default();
+        settings.general.run_timer = true;
+        settings.general.first_input_timer = true;
+        settings.overlay.badge_icons = false;
+        for id in WidgetId::ALL {
+            settings.overlay.widget_mut(id).enabled = true;
+        }
+        let accent = color(settings.general.accent);
+        let background = settings.overlay.background_color;
+        let mut h = Harness::new(settings);
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            snapshot.game.focused = true;
+            snapshot.pressed_keys = vec!["Q".into()];
+            snapshot.run_best = Some(Duration::from_secs(61));
+            snapshot.first_input_timer.armed = true;
+            snapshot.macros = vec![MacroStatus {
+                name: "Some macro".into(),
+                detail: "round 3".into(),
+                progress: None,
+            }];
+            let state = ModuleState {
+                active_since: Some(Instant::now()),
+                ..Default::default()
+            };
+            snapshot.modules.insert(ModuleId::GamePause, state);
+        }
+        let badge = ModuleId::GamePause.info().badge;
+        let colors = |h: &mut Harness| {
+            let output = overlay_output(h, vec2(1920.0, 1079.0), 1.0);
+            [badge, "Q", "Some macro", "round 3", "armed", "RUN", "PB "].map(|text| {
+                let all = text_colors(&output, text);
+                assert_eq!(all.len(), 1, "{text}");
+                all[0]
+            })
+        };
+        // What is on or running has the accent, and the rest is white or grey.
+        let expected = [TEXT, TEXT, TEXT, accent, accent, HINT, HINT];
+        assert_eq!(colors(&mut h), expected);
+        let pink = Rgb(0xFF, 0x60, 0xC0);
+        h.app.settings.overlay.color = Some(pink);
+        let (main, dim) = (
+            color(pink),
+            WidgetColors::new(Some(pink), pink, background, 1.0).off,
+        );
+        assert_eq!(colors(&mut h), [main, main, main, main, main, dim, dim]);
+        h.app.settings.overlay.color = None;
+        assert_eq!(colors(&mut h), expected);
+    }
+
+    #[test]
+    fn a_colour_close_to_the_background_is_kept_and_gets_an_outline() {
+        use limiter_model::Rgb;
+        let mut settings = Settings::default();
+        settings.overlay.net_monitor.enabled = true;
+        let mut h = Harness::new(settings);
+        {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.game.running = true;
+            snapshot.game.focused = true;
+        }
+        // The colour each copy of the text is really drawn in, in order.
+        let drawn = |h: &mut Harness| -> Vec<Color32> {
+            let output = overlay_output(h, vec2(1920.0, 1079.0), 1.0);
+            let shapes = output.shapes.iter().filter_map(|c| match &c.shape {
+                Shape::Text(t) if t.galley.job.text == "3074" => {
+                    let own = t.galley.job.sections[0].format.color;
+                    Some(t.override_text_color.unwrap_or(own))
+                }
+                _ => None,
+            });
+            shapes.collect()
+        };
+        assert_eq!(drawn(&mut h), [VALUE]);
+        let dark = Rgb(0x20, 0x10, 0x30);
+        h.app.settings.overlay.color = Some(dark);
+        // The text itself comes last, on top.
+        assert_eq!(drawn(&mut h), [TEXT, TEXT, TEXT, TEXT, color(dark)]);
+        let pink = Rgb(0xFF, 0x60, 0xC0);
+        h.app.settings.overlay.color = Some(pink);
+        assert_eq!(drawn(&mut h), [color(pink)]);
+    }
+
     // ---- Title bar ----
 
     /// What was asked of the main window.
@@ -1403,6 +1490,93 @@ mod tests {
     }
 
     #[test]
+    fn the_run_window_stays_on_every_page_and_goes_with_the_key() {
+        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
+        open_run(&mut h, 5);
+        for page in Page::ALL {
+            h.app.open_page(page);
+            assert!(is_run_open(&mut h), "{page:?}");
+            let shown = texts(&run_window(&mut h));
+            assert!(shown.iter().any(|t| t == "Control"), "{page:?}");
+        }
+        let closed = |h: &Harness| h.sent().contains(&UiCommand::OpenRun(None));
+        assert!(!closed(&h));
+        lock(&h.fake.snapshot).bungie_key = false;
+        h.frame(vec![]);
+        assert!(!is_run_open(&mut h));
+        assert!(closed(&h), "or its report would still be looked up");
+        // A new key does not bring it back.
+        lock(&h.fake.snapshot).bungie_key = true;
+        assert!(!is_run_open(&mut h));
+    }
+
+    #[test]
+    fn a_late_report_never_shows_in_another_run_or_opens_the_window() {
+        use limiter_model::{RunPlayer, RunReport};
+        let mut h = with_runs(vec![
+            bungie_run(5, "Control", Some(true)),
+            bungie_run(6, "Clash", Some(true)),
+        ]);
+        let report = |h: &Harness, index: usize, report| {
+            let mut snapshot = lock(&h.fake.snapshot);
+            let mut state = (*snapshot.bungie).clone();
+            state.runs[index].report = report;
+            snapshot.bungie = Arc::new(state);
+        };
+        let players = |names: [&str; 2]| {
+            let player = |name: &str| RunPlayer {
+                name: name.into(),
+                ..Default::default()
+            };
+            ready(names.map(player).into())
+        };
+        let click = |h: &mut Harness, name: &str| {
+            let at = find(&h.frame(vec![]), name).center();
+            h.click(at.x, at.y);
+        };
+        let loading = "The players are being looked up.";
+        click(&mut h, "Control");
+        report(&h, 0, RunReport::Loading);
+        assert!(texts(&run_window(&mut h)).iter().any(|t| t == loading));
+
+        // Another one before the first has come.
+        click(&mut h, "Clash");
+        let sent = [5, 6].map(|id| UiCommand::OpenRun(Some(id)));
+        assert_eq!(h.sent(), sent);
+        for late in [
+            RunReport::Failed("Too late".into()),
+            players(["Old one", "Old two"]),
+        ] {
+            report(&h, 0, late);
+            let shown = texts(&run_window(&mut h));
+            assert!(shown.iter().any(|t| t == "Clash"), "{shown:?}");
+            assert!(shown.iter().any(|t| t == loading), "{shown:?}");
+            for old in ["Control", "Too late", "Old one", "Try again"] {
+                assert!(!shown.iter().any(|t| t == old), "{old}: {shown:?}");
+            }
+        }
+        report(&h, 1, players(["New one", "New two"]));
+        let output = run_window(&mut h);
+        find(&output, "New one");
+        assert!(!texts(&output).iter().any(|t| t == "Old one"));
+
+        // The player opened in one run is not the one opened in the next.
+        let second = find(&output, "New two").center();
+        click_run(&mut h, second);
+        assert_eq!(lock(&h.app.shared.run).player, Some(1));
+        click(&mut h, "Control");
+        assert_eq!(lock(&h.app.shared.run).player, Some(0));
+
+        // Closed while it loads: the answer does not open it again.
+        report(&h, 0, RunReport::Loading);
+        lock(&h.app.shared.run).open = None;
+        assert!(!is_run_open(&mut h));
+        report(&h, 0, players(["Old one", "Old two"]));
+        assert!(!is_run_open(&mut h));
+        assert_eq!(opened_run(&h), None);
+    }
+
+    #[test]
     fn weapons_are_side_by_side_and_wrap() {
         use limiter_model::{RunPlayer, RunWeapon};
         let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
@@ -1679,9 +1853,16 @@ mod tests {
             pixels_per_point: 1.5,
             ..moved
         };
-        run_frame(&mut h, &elsewhere, vec![]);
-        let state = lock(&h.app.shared.run).open;
-        assert_eq!(state, Some(5));
+        let output = run_frame(&mut h, &elsewhere, vec![]);
+        let back = position(&output).expect("it is moved back");
+        assert!((back * 1.5 - moved.at).length() < 1.0, "{back:?}");
+        // Only once, and that is no new place to remember.
+        let there = RunFrame {
+            at: moved.at,
+            ..elsewhere
+        };
+        assert_eq!(position(&run_frame(&mut h, &there, vec![])), None);
+        assert_eq!(builder(&mut h).0, moved.at);
     }
 
     #[test]

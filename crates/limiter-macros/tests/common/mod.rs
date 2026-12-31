@@ -107,6 +107,13 @@ pub struct Menu {
     pub trembles: bool,
     pub slots: usize,
     pub picture: Picture,
+    /// The game ignores the loadout key while it is opening the page. Otherwise that
+    /// closes it again.
+    pub ignores_while_opening: bool,
+    /// The page still shows for so many ms after the press that closes it. Clicks on
+    /// it are lost then.
+    pub fades: u64,
+    fades_until: u64,
     open: bool,
     presses: usize,
     page_since: Option<u64>,
@@ -122,6 +129,9 @@ impl Menu {
             trembles: false,
             slots: 20,
             picture: Picture::Good,
+            ignores_while_opening: false,
+            fades: 0,
+            fades_until: 0,
             open: false,
             presses: 0,
             page_since: None,
@@ -134,9 +144,15 @@ impl Menu {
             self.page_since = None;
         } else if input == LEFT_KEY && self.open {
             self.presses += 1;
-            if self.presses > self.deaf {
+            let opening = self.page_since.is_some_and(|since| time < since);
+            if self.presses > self.deaf && !(opening && self.ignores_while_opening) {
                 self.page_since = match self.page_since {
-                    Some(_) => None,
+                    Some(since) => {
+                        if time >= since {
+                            self.fades_until = time + self.fades;
+                        }
+                        None
+                    }
                     None => Some(time + self.page_delay),
                 };
             }
@@ -162,7 +178,8 @@ impl Menu {
         let left = since.map_or(0, |since| self.slides.saturating_sub(time - since));
         let shift = i32::try_from(left / 10).unwrap();
         let shift = shift + i32::from(self.trembles && time / 20 % 2 == 0) * 6;
-        loadout_page(since.map(|_| shift), self.slots)
+        let shows = since.is_some() || time < self.fades_until;
+        loadout_page(shows.then_some(shift), self.slots)
     }
 }
 
@@ -246,6 +263,13 @@ pub struct World {
     pub guns: Option<Guns>,
     /// The loadout page, if there are no `guns`.
     pub menu: Menu,
+    /// Every answer comes this many ms after it was asked for, and shows how it was
+    /// then.
+    pub latency: u64,
+    /// So many searches for loadout slots fail first.
+    pub failed_searches: usize,
+    /// Answers on their way, and when they arrive.
+    coming: Vec<(u64, Event)>,
     clicks_here: u32,
     mouse: Point,
     equipped: Option<Point>,
@@ -268,6 +292,9 @@ impl World {
             inventory_opens: Some(0),
             guns: None,
             menu: Menu::new(),
+            latency: 0,
+            failed_searches: 0,
+            coming: Vec::new(),
             clicks_here: 0,
             mouse: ORIGIN,
             equipped: None,
@@ -305,6 +332,10 @@ impl World {
                         Picture::Never => None,
                     });
                 }
+                Action::SearchSlots { id, .. } if self.failed_searches > 0 => {
+                    self.failed_searches -= 1;
+                    answers.push(Event::ImageFailed { id });
+                }
                 Action::SearchSlots { id, ref search } => {
                     let seen = search_slots(search);
                     answers.push(Event::SlotsSeen { id, seen });
@@ -334,7 +365,10 @@ impl World {
                     self.mouse = to;
                     self.clicks_here = 0;
                 }
-                Action::Click(_) => self.clicked_here(),
+                Action::Click(_) => {
+                    assert!(self.menu.page_is_open(time), "no page at {time} ms");
+                    self.clicked_here();
+                }
                 Action::RequestSample {
                     id,
                     area: SampleArea::SlotBorder(point),
@@ -380,6 +414,11 @@ impl World {
                 _ => {}
             }
             self.log.push((time, action));
+        }
+        if self.latency > 0 {
+            let at = time + self.latency;
+            self.coming.extend(answers.into_iter().map(|a| (at, a)));
+            return;
         }
         for answer in answers {
             self.send(m, answer);
@@ -454,14 +493,29 @@ impl World {
         self.send(m, Event::Module { module, on });
     }
 
-    /// Polls at each deadline up to `time` ms after the start.
+    /// Polls at each deadline and delivers answers up to `time` ms after the start.
     pub fn run_to(&mut self, m: &mut dyn Macro, time: u64) {
         let end = self.t0 + ms(time);
         let mut polls = 0;
-        while let Some(due) = m.next_deadline().filter(|due| *due <= end) {
-            self.now = self.now.max(due);
-            let actions = m.poll(self.now);
-            self.apply(m, actions);
+        loop {
+            let due = m.next_deadline().filter(|due| *due <= end);
+            // The first of those that arrive next.
+            let next = (0..self.coming.len()).min_by_key(|index| self.coming[*index].0);
+            let next = next.filter(|index| {
+                let at = self.t0 + ms(self.coming[*index].0);
+                at <= end && due.is_none_or(|due| at <= due)
+            });
+            if let Some(index) = next {
+                let (at, answer) = self.coming.remove(index);
+                self.now = self.now.max(self.t0 + ms(at));
+                self.send(m, answer);
+            } else if let Some(due) = due {
+                self.now = self.now.max(due);
+                let actions = m.poll(self.now);
+                self.apply(m, actions);
+            } else {
+                break;
+            }
             polls += 1;
             assert!(polls < 1_000_000, "poll makes no progress");
         }
@@ -622,6 +676,8 @@ pub struct Guns {
     mouse: Point,
     /// Clicks on a gun.
     pub clicks: Vec<u64>,
+    /// What each one was on, what was equipped then, and whether 7500 was held.
+    pub targets: Vec<(Weapon, Weapon, bool)>,
     /// How many clicks do nothing, and which, counted from the first.
     pub deaf_clicks: usize,
     pub lost_clicks: Vec<usize>,
@@ -638,7 +694,8 @@ pub struct Guns {
     /// Finds the guns with the real matcher in a drawn picture. In the order of
     /// [`Weapon`].
     pub icons: Option<[GunIcon; 3]>,
-    area: Option<ImageArea>,
+    /// What the last picture showed.
+    pictured: GunsSeen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -663,6 +720,7 @@ impl Guns {
             blocked: false,
             mouse: ORIGIN,
             clicks: Vec::new(),
+            targets: Vec::new(),
             deaf_clicks: 0,
             lost_clicks: Vec::new(),
             user_holds: false,
@@ -672,7 +730,7 @@ impl Guns {
             hide_beside: false,
             picture: Picture::Good,
             icons: None,
-            area: None,
+            pictured: GunsSeen::default(),
         }
     }
 
@@ -714,6 +772,8 @@ impl Guns {
                 let place = place.unwrap_or_else(|| panic!("clicked at {:?}", self.mouse));
                 let number = self.clicks.len();
                 self.clicks.push(time);
+                let target = self.beside[place].0;
+                self.targets.push((target, self.equipped, self.blocked));
                 let lost = number < self.deaf_clicks || self.lost_clicks.contains(&number);
                 if !lost && !self.user_holds {
                     self.swap = Some((place, None));
@@ -724,7 +784,7 @@ impl Guns {
                 self.settle(time);
             }
             Action::RequestImage { id, area } => {
-                self.area = Some(*area);
+                self.pictured = self.known(*area);
                 return match self.picture {
                     Picture::Good => Some(Event::Image {
                         id: *id,
@@ -738,7 +798,7 @@ impl Guns {
                 let seen = if self.icons.is_some() {
                     search.run()
                 } else {
-                    self.known()
+                    self.pictured
                 };
                 return Some(Event::GunsSeen { id: *id, seen });
             }
@@ -763,9 +823,9 @@ impl Guns {
     }
 
     /// What the matcher would find, without the work.
-    fn known(&self) -> GunsSeen {
+    fn known(&self, area: ImageArea) -> GunsSeen {
         let mut seen = GunsSeen::default();
-        for (weapon, area) in self.shown(self.area.unwrap()) {
+        for (weapon, area) in self.shown(area) {
             let gun = match weapon {
                 Weapon::Duality => &mut seen.duality,
                 Weapon::Lorentz => &mut seen.lorentz,

@@ -271,7 +271,8 @@ pub enum Event {
         image: Arc<ScreenImage>,
     },
     /// The other answer to [`Action::RequestImage`]: the screen could not be
-    /// read, or there is no game window.
+    /// read, or there is no game window. Also the answer to
+    /// [`Action::SearchSlots`] if the search failed.
     ImageFailed {
         /// The id from the request.
         id: u64,

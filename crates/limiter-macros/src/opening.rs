@@ -2,10 +2,13 @@
 //! [`SlotFinder`].
 //!
 //! The inventory key comes first. Once the inventory is seen, or after a short
-//! wait, it presses the loadout key and looks for the page all the time. A second
+//! wait, it presses the loadout key and looks for the page all the time. Another
 //! press could close a page that is open, or one that the game is still opening. So
 //! it only presses again if the page is not there after longer than a slow game
-//! needs, and the newest picture shows no page.
+//! needs, and a picture from after that time shows no page. The page can still open
+//! between that picture and the press. Then the next press opens it again: a swap has
+//! time for three. The closed page can still show for a moment, so after a repeated
+//! press only a picture from after a longer wait counts.
 //!
 //! [`SwapMacro`]: crate::SwapMacro
 //! [`SlotFinder`]: crate::SlotFinder
@@ -33,10 +36,20 @@ const INVENTORY_AGAIN: Duration = Duration::from_millis(150);
 /// From one press of the loadout key to the next. A slow game can take a second to
 /// open the page, and then it has to be found.
 const PRESS_AGAIN: Duration = Duration::from_millis(1300);
-/// The key is not pressed again if there is less time than this for the page.
+/// The key is not pressed again if there is less time than this left for the page.
 const LAST_PRESS: Duration = Duration::from_millis(1000);
-/// How long to look for the page after the wait for the inventory: two presses.
-const PAGE_LIMIT: Duration = Duration::from_millis(2700);
+/// How long to look for the page after the wait for the inventory. Enough for three
+/// presses and a page that takes 1400 ms after the last one, if a picture and its
+/// search take 60 ms each. Less than three times PRESS_AGAIN and LAST_PRESS, so there
+/// is never a fourth press.
+const PAGE_LIMIT: Duration = Duration::from_millis(4800);
+/// Shortest wait after a repeated press, from when the key comes up. It may have
+/// closed a page that had just opened, and that one must not be clicked while it still
+/// shows.
+const CLOSING: Duration = Duration::from_millis(400);
+/// How much longer than the wait after a press it goes on if the page shows, for one
+/// more picture and its search. Only matters if that wait ends after the limit.
+const LAST_LOOK: Duration = Duration::from_millis(300);
 /// Between two pictures, counted from the request, and after one that failed.
 const LOOK_GAP: Duration = Duration::from_millis(15);
 const FAILED_GAP: Duration = Duration::from_millis(100);
@@ -125,8 +138,12 @@ pub(crate) struct Opening {
     presses: u32,
     /// Not before this.
     press_at: Instant,
+    /// No click before this.
     click_at: Instant,
-    /// The last picture was asked for after the last press.
+    /// When the last picture was asked for.
+    asked_at: Instant,
+    /// The last picture was asked for when the next press was already due. The first
+    /// press takes any.
     fresh: bool,
     /// And there was no page on it.
     closed: bool,
@@ -171,6 +188,7 @@ impl Opening {
             presses: 0,
             press_at: now,
             click_at: now,
+            asked_at: now,
             fresh: true,
             closed: false,
             page_limit: PAGE_LIMIT,
@@ -235,7 +253,7 @@ impl Opening {
         if self.key_until.is_some_and(|until| now >= until) {
             self.key_until = None;
             core.release(self.menu.loadout_key);
-        } else if now >= self.limit {
+        } else if now >= self.end() {
             core.release(self.menu.loadout_key);
             if self.inventory_seen || self.page_seen {
                 return Err(self.give_up());
@@ -247,16 +265,26 @@ impl Opening {
                 until: after(now, INVENTORY_AGAIN),
             };
         } else if self.press_due().is_some_and(|due| now >= due) {
+            if self.presses > 0 && after(now, LAST_PRESS) > self.limit {
+                // Too late. It only goes on looking.
+                self.closed = false;
+                return Ok(true);
+            }
             core.press(self.menu.loadout_key);
             let up = after(now, self.menu.hold());
             self.key_until = Some(up);
+            let settle = match self.presses {
+                0 => self.menu.loadout_settle,
+                _ => self.menu.loadout_settle.max(CLOSING),
+            };
             self.presses += 1;
             self.press_at = after(now, PRESS_AGAIN);
-            self.click_at = after(up, self.menu.loadout_settle);
+            self.click_at = after(up, settle);
             self.fresh = false;
             self.closed = false;
         } else if matches!(self.waiting, Waiting::Pause(until) if now >= until) {
-            self.fresh = true;
+            self.fresh = self.presses == 0 || now >= self.press_at;
+            self.asked_at = now;
             self.waiting = Waiting::Image(core.request_image(ImageArea::Loadouts));
         } else {
             return Ok(false);
@@ -264,12 +292,20 @@ impl Opening {
         Ok(true)
     }
 
+    /// When it gives up. If the page shows and only the wait after the press is not over,
+    /// that is not a reason to.
+    fn end(&self) -> Instant {
+        match self.steady {
+            Some(_) => self.limit.max(after(self.click_at, LAST_LOOK)),
+            None => self.limit,
+        }
+    }
+
     /// When the loadout key is pressed, unless the page is seen before. `None`
     /// while a newer picture is on its way: the page may be on it.
     fn press_due(&self) -> Option<Instant> {
         let looked = matches!(self.waiting, Waiting::Pause(_));
-        let in_time = self.presses == 0 || after(self.press_at, LAST_PRESS) <= self.limit;
-        let may = self.closed && looked && in_time && self.key_until.is_none();
+        let may = self.closed && looked && self.key_until.is_none();
         may.then_some(self.press_at)
     }
 
@@ -307,7 +343,10 @@ impl Opening {
                     thorough: self.looks.is_multiple_of(THOROUGH),
                 }));
             }
-            Event::ImageFailed { id } if self.waiting == Waiting::Image(*id) => {
+            // Also the answer to a search that failed.
+            Event::ImageFailed { id }
+                if [Waiting::Image(*id), Waiting::Search(*id)].contains(&self.waiting) =>
+            {
                 core.accept_sample(*id);
                 self.best = None;
                 self.closed = false;
@@ -332,7 +371,7 @@ impl Opening {
             Page::Closed(best) => {
                 self.steady = None;
                 self.best = Some(best.clone());
-                // One from before the last press says nothing.
+                // An older one could be from before the page opened.
                 self.closed = self.fresh;
                 return Ok(true);
             }
@@ -343,7 +382,9 @@ impl Opening {
             _ => now,
         };
         let steady = matches!(seen, Seen::Known) || now >= since + STEADY;
-        if steady && now >= self.click_at && self.key_until.is_none() {
+        // After a repeated press, an older picture can show the page before it closed.
+        let shown_at = if self.presses > 1 { self.asked_at } else { now };
+        if steady && shown_at >= self.click_at && self.key_until.is_none() {
             return Err(self.open(seen));
         }
         self.steady = Some((since, seen));
@@ -423,7 +464,7 @@ impl Opening {
                     Waiting::Image(_) | Waiting::Search(_) => None,
                 };
                 let others = [pause, self.press_due(), self.key_until];
-                others.into_iter().flatten().chain([self.limit]).min()
+                others.into_iter().flatten().chain([self.end()]).min()
             }
         }
     }

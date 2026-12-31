@@ -36,7 +36,7 @@ Keybinds only work while Destiny is in front, unless you turn on Background bind
 
 ## Loadout positions
 
-Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear within 3 to 4 seconds (up to about 5.5 for QuickSwap), nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed. If Limiter did not recognise the inventory, it leaves it alone, and the message says that it may still be open.
+Every swap finds the loadout slots on your screen by itself when the loadout page opens. You do not have to set anything. It only clicks once it has seen the page. If the page does not appear, it presses the loadout key again, at most 3 times in all. It gives up after 5 to 6 seconds (5.4 to 7.6 for QuickSwap). Then nothing is clicked and the ports are released. The message, also on the Swaps page, says which step failed. If Limiter did not recognise the inventory, it leaves it alone, and the message says that it may still be open.
 
 If a swap says that it did not find them, go to **Swaps > Advanced** and click **Test detection** with a character loaded in Destiny. It opens the loadout page, shows how many slots, columns and rows it found, and never clicks. On the same page you can capture click points by hand with **Edit** or **Capture all**, for each profile. They are only used if the detection fails.
 

@@ -406,8 +406,10 @@ fn a_slow_page_and_a_missed_key_both_work() {
                 assert_eq!(presses.len(), deaf + 1, "{name}");
                 let clicks = world.times(|a| matches!(a, Action::MoveMouse(_)));
                 let last = presses[deaf];
-                // As soon as it is seen, but not before the usual wait is over.
-                let open = (last + page_delay).max(last + 70 + 150);
+                // As soon as it is seen, but not before the wait is over, which is longer
+                // after a repeated press.
+                let wait = if deaf == 0 { 150 } else { 400 };
+                let open = (last + page_delay).max(last + 70 + wait);
                 assert!(
                     (open..=open + 80).contains(&clicks[0]),
                     "{name}: {}, {open}",
@@ -418,6 +420,7 @@ fn a_slow_page_and_a_missed_key_both_work() {
         }
     }
 }
+
 #[test]
 fn a_page_that_does_not_open_is_never_clicked() {
     type Change = fn(&mut World);
@@ -425,7 +428,7 @@ fn a_page_that_does_not_open_is_never_clicked() {
         (
             |w| w.menu.deaf = 99,
             2,
-            &["The inventory opened", "pressed 2 times"],
+            &["The inventory opened", "pressed 3 times"],
         ),
         // It opened later than expected, which only shows at the end.
         (
@@ -464,26 +467,24 @@ fn a_page_that_does_not_open_is_never_clicked() {
             assert!(world.times(click).is_empty(), "{}", status.text);
             assert!(status.text.contains("before the first click"));
             for text in texts {
-                if !(quick && text.contains("times")) {
-                    assert!(status.text.contains(text), "{}", status.text);
-                }
+                assert!(status.text.contains(text), "{}", status.text);
             }
             let presses = world.times(|a| *a == Action::Press(F1));
             assert_eq!(presses.len(), inventory, "{}", status.text);
             assert!(!world.menu.is_open(), "{}", status.text);
             let end = world.log.last().unwrap().0;
             // Two seconds more to see the inventory and 400 ms more for it to settle.
-            let limit = if quick { 5400 } else { 3600 };
+            let limit = if quick { 7600 } else { 5700 };
             assert!(end <= limit, "{end} ms: {}", status.text);
             // The ports are free as soon as it gives up.
             if !quick {
                 let free = world.set_times(BLOCK_3074_UL, false);
-                assert!((2870..=3470).contains(&free[0]), "{free:?}");
+                assert!((4970..=5570).contains(&free[0]), "{free:?}");
                 assert_eq!(world.set_times(BLOCK_3074_DL, false), free);
             }
             world.assert_clean(&m);
         }
-        stop_everywhere(3600, 37, |until| with_menu(all_ports(), change, until));
+        stop_everywhere(5700, 37, |until| with_menu(all_ports(), change, until));
     }
 }
 
@@ -719,4 +720,505 @@ fn can_run_again() {
     assert_eq!(m.progress(world.now).confirmed, 2);
     assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
     world.assert_clean(&m);
+}
+
+/// Presses of the loadout key.
+fn loadout_presses(world: &World) -> Vec<u64> {
+    world.times(|a| *a == Action::Press(LEFT))
+}
+
+/// It gave up: nothing was clicked, and the ports are free. Whether the inventory
+/// key was pressed again to close it.
+fn gave_up(m: &SwapMacro, world: &World, closed: bool, name: &str) {
+    let text = m.status().text;
+    let state = m.status().state;
+    assert_eq!(state, RunState::Ended(EndReason::TimedOut), "{name}");
+    let click = |a: &Action| {
+        matches!(a, Action::MoveMouse(_) | Action::Click(_)) || *a == Action::Press(LMB)
+    };
+    assert!(world.times(click).is_empty(), "{name}");
+    let inventory = world.times(|a| *a == Action::Press(F1)).len();
+    assert_eq!(inventory, 1 + usize::from(closed), "{name}: {text}");
+    world.assert_clean(m);
+}
+
+/// It never opens.
+#[test]
+fn the_loadout_key_is_pressed_three_times_at_least_1300_ms_apart() {
+    for latency in [0, 10, 40, 60, 90] {
+        for opens in [Some(0), None] {
+            let change = |world: &mut World| {
+                world.menu.deaf = 99;
+                world.latency = latency;
+                world.inventory_opens = opens;
+            };
+            let (m, world) = with_menu(all_ports(), change, 20_000);
+            let name = format!("{latency} ms, {opens:?}");
+            gave_up(&m, &world, opens.is_some(), &name);
+            let presses = loadout_presses(&world);
+            assert_eq!(presses.len(), 3, "{name}: {presses:?}");
+            for pair in presses.windows(2) {
+                // It waits for the picture that is on its way, and for a new one.
+                let latest = 1300 + 15 + 4 * latency;
+                let gap = pair[1] - pair[0];
+                assert!((1300..=latest).contains(&gap), "{name}: {gap}");
+            }
+            // At least a second is left for the page.
+            let gave_up = world.set_times(BLOCK_3074_UL, false)[0];
+            assert!(gave_up - presses[2] >= 1000, "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_open_page_is_not_closed_by_the_second_press() {
+    let change = |world: &mut World| {
+        world.latency = 30;
+        world.menu.page_delay = 1295;
+    };
+    let (m, world) = with_menu(profile(), change, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(loadout_presses(&world).len(), 1);
+}
+
+/// The answer that would allow a third press comes too late.
+fn late_answer(m: &mut SwapMacro, world: &mut World, run: fn(&mut World, &mut SwapMacro, u64)) {
+    run(world, m, 2780);
+    world.latency = 1300;
+    run(world, m, 2800);
+    world.latency = 0;
+    run(world, m, 20_000);
+}
+
+#[test]
+fn every_press_leaves_a_second_for_the_page() {
+    let (mut m, mut world) = with_menu(all_ports(), |w| w.menu.deaf = 99, 0);
+    late_answer(&mut m, &mut world, |world, m, time| world.run_to(m, time));
+    let free = world.set_times(BLOCK_3074_UL, false)[0];
+    let presses = loadout_presses(&world);
+    assert_eq!(presses.len(), 2, "{presses:?}, {free}");
+    // It went on looking after that answer.
+    let pictures = world.times(|a| matches!(a, Action::RequestImage { .. }));
+    assert!(*pictures.last().unwrap() > free - 20);
+    gave_up(&m, &world, true, "late answer");
+}
+
+/// Polling only at the deadlines does the same at the same times as polling all the
+/// time, and a deadline is never one that has passed.
+#[test]
+fn the_deadlines_while_opening_are_right() {
+    let often = |world: &mut World, m: &mut SwapMacro, until| {
+        for time in world.elapsed()..=until {
+            world.run_to(m, time);
+            let actions = m.poll(world.now);
+            world.apply(m, actions);
+            assert!(m.next_deadline().is_none_or(|due| due > world.now));
+        }
+    };
+    let log = |world: &World| {
+        let short = |(time, action): &(u64, Action)| match action {
+            Action::SearchSlots { id, .. } => (*time, format!("search {id}")),
+            other => (*time, format!("{other:?}")),
+        };
+        world.log.iter().map(short).collect::<Vec<_>>()
+    };
+    let deaf = |world: &mut World| world.menu.deaf = 99;
+    for latency in [0, 40] {
+        let change = |world: &mut World| {
+            deaf(world);
+            world.latency = latency;
+        };
+        let (_, seldom) = with_menu(all_ports(), change, 6000);
+        let (mut m, mut world) = with_menu(all_ports(), change, 0);
+        often(&mut world, &mut m, 6000);
+        assert_eq!(log(&world), log(&seldom), "{latency} ms");
+    }
+    let (mut m, mut seldom) = with_menu(all_ports(), deaf, 0);
+    late_answer(&mut m, &mut seldom, |world, m, time| world.run_to(m, time));
+    let (mut m, mut world) = with_menu(all_ports(), deaf, 0);
+    late_answer(&mut m, &mut world, often);
+    assert_eq!(log(&world), log(&seldom));
+}
+
+/// The page comes up at about the time of the second press, or later. If that closes
+/// it, the third press opens it again.
+#[test]
+fn a_page_that_opens_around_the_second_press() {
+    for latency in [0, 30, 60] {
+        for page_delay in (1200..=1700).step_by(5) {
+            for ignores in [false, true] {
+                let change = |world: &mut World| {
+                    world.latency = latency;
+                    world.menu.page_delay = page_delay;
+                    world.menu.ignores_while_opening = ignores;
+                };
+                let (m, world) = with_menu(all_ports(), change, 20_000);
+                let name = format!("page after {page_delay} ms, {latency} ms, {ignores}");
+                let presses = loadout_presses(&world);
+                if page_delay <= 1300 {
+                    assert_eq!(presses.len(), 1, "{name}");
+                }
+                assert!(presses.len() <= 3, "{name}");
+                // The game starts anew at every press. With slow answers, the third
+                // one leaves less time than such a page needs.
+                if !ignores && latency == 60 && page_delay > 1500 {
+                    assert_eq!(presses.len(), 3, "{name}");
+                    gave_up(&m, &world, true, &name);
+                    continue;
+                }
+                let state = m.status().state;
+                assert_eq!(state, RunState::Ended(EndReason::Completed), "{name}");
+                assert_eq!(world.clicked()[..3], [2, 3, 4], "{name}");
+                world.assert_clean(&m);
+            }
+        }
+    }
+}
+
+/// The second press closes a page that had just opened, and it still shows for a
+/// moment. The simulated game panics at a click on it.
+#[test]
+fn a_page_that_is_closing_is_not_clicked() {
+    let mut known = profile();
+    let (mut m, _) = with_menu(known.clone(), |_| {}, 20_000);
+    known.found = m.take_found();
+    assert!(known.found.is_some());
+    let mut closed = 0;
+    for settings in [profile(), known] {
+        for latency in [15, 30, 60] {
+            for fades in [50, 140] {
+                for page_delay in (1300..=1400).step_by(5) {
+                    let change = |world: &mut World| {
+                        world.latency = latency;
+                        world.menu.page_delay = page_delay;
+                        world.menu.fades = fades;
+                    };
+                    let (m, world) = with_menu(settings.clone(), change, 20_000);
+                    let name = format!("{page_delay} ms, {latency} ms, fades {fades}");
+                    let state = m.status().state;
+                    assert_eq!(state, RunState::Ended(EndReason::Completed), "{name}");
+                    closed += usize::from(loadout_presses(&world).len() == 3);
+                }
+            }
+        }
+    }
+    assert!(closed > 20, "hardly ever closed: {closed}");
+}
+/// After the second press, there is still time for a page as slow as this.
+#[test]
+fn a_slow_page_after_the_second_press_is_found() {
+    for page_delay in [1000, 1150, 1290] {
+        let change = |world: &mut World| {
+            world.menu.deaf = 1;
+            world.menu.page_delay = page_delay;
+        };
+        let (m, world) = with_menu(all_ports(), change, 20_000);
+        assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+        assert_eq!(loadout_presses(&world).len(), 2);
+        world.assert_clean(&m);
+    }
+}
+
+/// The pictures and the search take their time, as they do in the app.
+#[test]
+fn slow_answers_do_not_matter() {
+    for latency in [5, 30, 80, 200] {
+        for (page_delay, slides) in [(0, 0), (500, 0), (100, 400)] {
+            let change = |world: &mut World| {
+                world.latency = latency;
+                world.menu.page_delay = page_delay;
+                world.menu.slides = slides;
+            };
+            let (m, world) = with_menu(all_ports(), change, 20_000);
+            let name = format!("{latency} ms, {page_delay}, {slides}");
+            let status = m.status();
+            assert_eq!(
+                status.state,
+                RunState::Ended(EndReason::Completed),
+                "{name}: {}",
+                status.text
+            );
+            assert_eq!(loadout_presses(&world).len(), 1, "{name}");
+            // This panics if one is not on a slot.
+            assert_eq!(world.clicked()[..3], [2, 3, 4], "{name}");
+            world.assert_clean(&m);
+        }
+    }
+    // Stopped with an answer on its way.
+    let change = |world: &mut World| {
+        world.latency = 40;
+        world.menu.deaf = 1;
+    };
+    stop_everywhere(2200, 23, |until| with_menu(all_ports(), change, until));
+}
+
+/// Before it gives up, it looks for the inventory once more, for up to 150 ms.
+#[test]
+fn the_inventory_is_looked_for_again_before_giving_up() {
+    for (opens, latency, seen) in [
+        // Seen only by the last look.
+        (Some(2900), 20, true),
+        (Some(2900), 140, true),
+        // The answer is too late.
+        (Some(2900), 160, false),
+        // It is open, but nothing says so. The key is not pressed on a guess.
+        (Some(99_999), 20, false),
+        (None, 0, false),
+    ] {
+        let change = |world: &mut World| {
+            world.menu.deaf = 99;
+            world.inventory_opens = opens;
+            world.latency = latency;
+        };
+        let (m, world) = with_menu(all_ports(), change, 20_000);
+        let name = format!("{opens:?}, {latency} ms");
+        gave_up(&m, &world, seen, &name);
+        assert_eq!(world.menu.is_open(), !seen, "{name}");
+        let text = m.status().text;
+        let unsure = text.contains("may still be open");
+        assert_eq!(unsure, !seen, "{name}: {text}");
+        let looks = world.times(|a| {
+            let area = SampleArea::Inventory;
+            matches!(a, Action::RequestSample { area: of, .. } if *of == area)
+        });
+        let last = *looks.last().unwrap();
+        let free = world.set_times(BLOCK_3074_UL, false)[0];
+        // The last look comes when the time for the page is over: 600 ms for the
+        // inventory after its key, 100 ms more, and 4800 ms.
+        assert_eq!(last, 70 + 600 + 100 + 4800, "{name}");
+        // An answer ends it, also if it is no.
+        let wait = opens.map_or(150, |_| latency.min(150));
+        assert_eq!(free, last + wait, "{name}");
+        assert_eq!(looks.iter().filter(|at| **at > 670).count(), 1, "{name}");
+        stop_everywhere(5800, 41, |until| with_menu(all_ports(), change, until));
+    }
+}
+
+/// The app answers a search that failed as it does a picture that failed.
+#[test]
+fn a_failed_search_is_tried_again() {
+    for latency in [0, 40] {
+        let change = |world: &mut World| {
+            world.failed_searches = 1;
+            world.latency = latency;
+        };
+        let (m, world) = with_menu(all_ports(), change, 20_000);
+        assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+        assert_eq!(loadout_presses(&world).len(), 1);
+        world.assert_clean(&m);
+
+        // All of them.
+        let change = |world: &mut World| {
+            world.failed_searches = usize::MAX;
+            world.latency = latency;
+        };
+        let (m, world) = with_menu(all_ports(), change, 20_000);
+        gave_up(&m, &world, true, "every search fails");
+        assert!(loadout_presses(&world).is_empty());
+        assert!(m.status().text.contains("could not be read"));
+    }
+}
+
+/// The page is proof enough that something has to be closed.
+#[test]
+fn a_page_without_a_recognised_inventory_is_closed() {
+    for opens in [Some(99_999), None] {
+        let change = |world: &mut World| {
+            world.menu.trembles = true;
+            world.inventory_opens = opens;
+        };
+        let (m, world) = with_menu(all_ports(), change, 20_000);
+        gave_up(&m, &world, true, &format!("{opens:?}"));
+        assert!(!world.menu.is_open());
+        assert!(m.status().text.contains("did not keep still"));
+    }
+}
+
+/// An answer for a run that was stopped says nothing about the next one.
+#[test]
+fn late_answers_of_a_stopped_run_are_ignored() {
+    // Stopped while a picture of the open page was on its way, or its search.
+    for stop in (550..850).step_by(25) {
+        let change = |world: &mut World| world.latency = 150;
+        let (mut m, mut world) = with_menu(all_ports(), change, stop);
+        assert_eq!(m.status().state, RunState::Running);
+        assert!(world.menu.page_is_open(stop));
+        world.cancel(&mut m);
+        world.menu.close();
+        world.menu.inventory_works = false;
+        world.log.clear();
+        world.start(&mut m);
+        world.run_to(&mut m, 20_000);
+        gave_up(&m, &world, false, &format!("stopped at {stop} ms"));
+    }
+}
+
+/// Too few slots to tell apart, so the points by hand count, if there are any.
+#[test]
+fn points_by_hand_are_only_used_where_the_page_is() {
+    let few = |world: &mut World| world.menu.slots = 5;
+    let without = |slot: usize| {
+        let mut settings = all_ports();
+        for unused in &mut settings.slots[5..] {
+            unused.point = None;
+        }
+        settings.slots[slot - 1].point = None;
+        settings
+    };
+    // One that is needed was not captured. The last is the ending loadout.
+    for slot in [3, 1] {
+        let (mut m, world) = with_menu(without(slot), few, 20_000);
+        gave_up(&m, &world, true, &format!("without {slot}"));
+        let text = m.status().text;
+        let part = format!("loadout {slot} was not captured by hand");
+        assert!(text.contains(&part), "{text}");
+        assert!(!world.menu.is_open());
+        assert_eq!(m.take_found(), None);
+    }
+    // One that is not needed does not matter, and points are not slots to save.
+    let (mut m, world) = with_menu(without(5), few, 20_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(world.clicked()[..3], [2, 3, 4]);
+    assert_eq!(m.take_found(), None);
+    world.assert_clean(&m);
+
+    // Captured somewhere else, or not at all.
+    let mut elsewhere = without(5);
+    for slot in &mut elsewhere.slots {
+        slot.point = slot.point.map(|p| Point {
+            x: p.x + 75,
+            y: p.y + 125,
+        });
+    }
+    let mut nothing = without(5);
+    for slot in &mut nothing.slots {
+        slot.point = None;
+    }
+    for settings in [elsewhere, nothing] {
+        let (m, world) = with_menu(settings, few, 20_000);
+        gave_up(&m, &world, true, "no useful points");
+    }
+}
+
+/// With this wait after the loadout key, and with or without the slots from before.
+fn settled(settle: u64, known: bool) -> SwapProfile {
+    let mut settings = all_ports();
+    settings.menu.loadout_settle = ms(settle);
+    if known {
+        let (mut m, _) = with_menu(profile(), |_| {}, 20_000);
+        settings.found = m.take_found();
+        assert!(settings.found.is_some());
+    }
+    settings
+}
+
+/// The second press closes an open page that was not recognised until then, which
+/// goes on showing for a while. The simulated game panics at a click on it.
+#[test]
+fn a_page_closed_by_a_repeated_press_is_never_clicked() {
+    for known in [false, true] {
+        for settle in [0, 100, 150] {
+            let settings = settled(settle, known);
+            for latency in [0, 15, 30, 60] {
+                // Up to 70 ms for the key and 400 ms more.
+                for fades in (0..=350).step_by(10).chain([470]) {
+                    let change = |world: &mut World| {
+                        world.latency = latency;
+                        world.menu.page_delay = 1000;
+                        world.menu.slots = 0;
+                        world.menu.fades = fades;
+                    };
+                    let name = format!("{known}, {settle}, {latency} ms, fades {fades}");
+                    let (mut m, mut world) = with_menu(settings.clone(), change, 1300);
+                    while loadout_presses(&world).len() < 2 {
+                        let next = world.elapsed() + 1;
+                        assert!(next < 3000, "{name}: no second press");
+                        world.run_to(&mut m, next);
+                    }
+                    world.menu.slots = 20;
+                    world.run_to(&mut m, 20_000);
+                    // The third one opens it again.
+                    let presses = loadout_presses(&world);
+                    assert_eq!(presses.len(), 3, "{name}");
+                    let state = m.status().state;
+                    assert_eq!(state, RunState::Ended(EndReason::Completed), "{name}");
+                    let first = world.times(|a| matches!(a, Action::MoveMouse(_)))[0];
+                    assert!(first >= presses[2] + 1000, "{name}");
+                    world.assert_clean(&m);
+                }
+            }
+        }
+    }
+}
+
+/// The longer wait is only for a repeated press.
+#[test]
+fn the_wait_after_the_first_press_is_the_one_that_was_set() {
+    // The first click with answers after 0, 15, 30 and 60 ms.
+    for (known, settle, page_delay, clicks) in [
+        (false, 0, 0, [250, 340, 385, 520]),
+        (false, 150, 0, [400, 430, 460, 520]),
+        (false, 150, 600, [835, 925, 985, 1195]),
+        (true, 0, 0, [250, 295, 310, 385]),
+        (true, 150, 0, [400, 430, 460, 520]),
+        (true, 150, 600, [775, 835, 910, 1060]),
+    ] {
+        let settings = settled(settle, known);
+        for (latency, click) in [0, 15, 30, 60].into_iter().zip(clicks) {
+            let change = |world: &mut World| {
+                world.latency = latency;
+                world.menu.page_delay = page_delay;
+            };
+            let (_, world) = with_menu(settings.clone(), change, 20_000);
+            let first = world.times(|a| matches!(a, Action::MoveMouse(_)))[0];
+            let name = format!("{known}, {settle}, {page_delay}, {latency} ms");
+            assert_eq!(first, click, "{name}");
+        }
+    }
+    // After a repeated one, 70 ms for the key and 400 ms, or longer if that was set.
+    for (settle, wait) in [(0, 400), (150, 400), (600, 600)] {
+        let change = |world: &mut World| world.menu.deaf = 1;
+        let (_, world) = with_menu(settled(settle, true), change, 20_000);
+        let first = world.times(|a| matches!(a, Action::MoveMouse(_)))[0];
+        let since = first - loadout_presses(&world)[1];
+        assert!((70 + wait..=70 + wait + 15).contains(&since), "{since}");
+    }
+}
+
+/// The time for the page is over at 4970 ms, but it is open, and only the wait is not
+/// over yet.
+#[test]
+fn a_long_wait_does_not_fail_an_open_page() {
+    for latency in [0, 60] {
+        for (deaf, settle) in [(0, 5000), (2, 2500)] {
+            let change = |world: &mut World| {
+                world.latency = latency;
+                world.menu.deaf = deaf;
+            };
+            let (m, world) = with_menu(settled(settle, false), change, 20_000);
+            let state = m.status().state;
+            assert_eq!(state, RunState::Ended(EndReason::Completed), "{latency}");
+            let first = world.times(|a| matches!(a, Action::MoveMouse(_)))[0];
+            assert!(first >= loadout_presses(&world)[deaf] + 70 + settle);
+            world.assert_clean(&m);
+
+            // Not for ever if it does not keep still. Slow answers could miss that.
+            if latency > 0 {
+                continue;
+            }
+            let trembles = |world: &mut World| {
+                change(world);
+                world.menu.trembles = true;
+            };
+            let (m, world) = with_menu(settled(settle, false), trembles, 20_000);
+            gave_up(&m, &world, true, "trembles");
+            let free = world.set_times(BLOCK_3074_UL, false)[0];
+            let waited = loadout_presses(&world)[deaf] + 70 + settle;
+            assert!((waited..=waited + 300).contains(&free), "{free}");
+        }
+    }
+    let never = |world: &mut World| world.menu.deaf = 99;
+    let (m, world) = with_menu(settled(5000, false), never, 20_000);
+    gave_up(&m, &world, true, "never opens");
+    assert_eq!(world.set_times(BLOCK_3074_UL, false), [4970]);
 }

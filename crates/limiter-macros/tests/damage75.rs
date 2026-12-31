@@ -268,8 +268,8 @@ fn it_waits_for_the_users_left_button_before_the_shot() {
 
 #[test]
 fn a_lost_swap_starts_again_from_duality() {
-    // The click on Lorentz Driver is lost in the third round, 4 rounds in a row,
-    // and always.
+    // The click on Lorentz Driver is lost in the third round, in the first 4, and
+    // always.
     for (lost, shots, ends) in [
         (vec![4], 0, false),
         ((0..4).collect(), 0, false),
@@ -299,16 +299,25 @@ fn a_lost_swap_starts_again_from_duality() {
             world.cancel(&mut m);
         }
         // Both ports are free at each new try, and nothing is pressed.
-        let mut free = std::collections::BTreeSet::new();
+        let mut on = std::collections::BTreeSet::new();
+        let mut down = std::collections::BTreeSet::new();
         for (_, action) in &world.log {
             match action {
                 Action::SetModule { module, on: true } if matches!(module, Module::Block(..)) => {
-                    free.insert(*module);
+                    on.insert(*module);
                 }
                 Action::SetModule { module, on: false } => {
-                    free.remove(module);
+                    on.remove(module);
                 }
-                Action::Status(text) if text.contains("try") => assert!(free.is_empty()),
+                Action::Press(input) | Action::PressIfUp(input) => {
+                    down.insert(*input);
+                }
+                Action::Release(input) => {
+                    down.remove(input);
+                }
+                Action::Status(text) if text.contains("try") => {
+                    assert!(on.is_empty() && down.is_empty(), "{on:?} {down:?}");
+                }
                 _ => {}
             }
         }
@@ -655,5 +664,185 @@ fn the_closing_key_comes_up_at_once_if_needed() {
         }
         world.assert_clean(&m);
         assert!(m.configure(config()));
+    }
+}
+
+/// Every click on Lorentz Driver comes with Duality equipped and 7500 held, and
+/// every click on Duality with 7500 free.
+fn clicks_are_in_order(world: &World, name: &str) {
+    for (n, (target, equipped, blocked)) in guns(world).targets.iter().enumerate() {
+        match target {
+            Weapon::Lorentz => assert_eq!(
+                (*equipped, *blocked),
+                (Weapon::Duality, true),
+                "click {n}, {name}"
+            ),
+            Weapon::Duality => {
+                assert_ne!(*equipped, Weapon::Duality, "click {n}, {name}");
+                assert!(!blocked, "click {n}, {name}");
+            }
+            Weapon::Third => panic!("click {n} on another gun, {name}"),
+        }
+    }
+}
+
+/// Every try that the user is told about.
+fn tries(world: &World) -> Vec<String> {
+    let text = |(_, action): &(u64, Action)| match action {
+        Action::Status(text) if text.contains("try") => Some(text.clone()),
+        _ => None,
+    };
+    world.log.iter().filter_map(text).collect()
+}
+
+const STARTS: [fn() -> Guns; 3] = [|| Guns::new(false), || Guns::new(true), Guns::third];
+
+/// From each gun, with every one of the first clicks lost in turn, and with answers
+/// that take their time.
+#[test]
+fn every_start_gets_back_to_duality_after_a_failure() {
+    for (start, scene) in STARTS.into_iter().enumerate() {
+        for latency in [0, 25, 60] {
+            for lost in 0..6 {
+                let mut scene = scene();
+                // Twice, since a click on Duality is repeated once.
+                scene.lost_clicks = vec![lost, lost + 1];
+                let (mut m, mut world) = ready(scene);
+                world.latency = latency;
+                world.start(&mut m);
+                world.run_to(&mut m, 40_000);
+                let name = format!("start {start}, {latency} ms, lost {lost}");
+                let status = m.status();
+                assert_eq!(status.state, RunState::Running, "{name}: {}", status.text);
+                assert!(status.text.contains("shot"), "{name}: {}", status.text);
+                assert!(!tries(&world).is_empty(), "{name}");
+                clicks_are_in_order(&world, &name);
+                world.cancel(&mut m);
+                ends_clean(m, world, EndReason::Cancelled);
+            }
+        }
+    }
+}
+
+/// Four failures are allowed again after each success, and the fifth is the last.
+#[test]
+fn the_count_starts_over_after_a_success() {
+    let mut scene = Guns::new(false);
+    // A failed round is one click on Lorentz Driver. After a good one, there is one
+    // more on Duality.
+    scene.lost_clicks = (0..4).chain(6..10).chain(12..99).collect();
+    let (m, world) = run(scene, 90_000);
+    let tries: Vec<_> = tries(&world)
+        .iter()
+        .map(|text| text.split_once("try ").unwrap().1[..1].to_owned())
+        .collect();
+    assert_eq!(tries.concat(), "234523452345");
+    // Two good rounds and 13 failed ones.
+    assert_eq!(world.set_times(BLOCK_3074_UL, true).len(), 15);
+    assert!(m.status().text.contains("5 failures in a row"));
+    clicks_are_in_order(&world, "4 failures, twice");
+    ends_clean(m, world, EndReason::TimedOut);
+}
+
+/// The user holds the left button until `up` ms, from `down` on.
+fn hold_left(scene: Guns, down: u64, up: u64, until: u64) -> (Damage75, World) {
+    let (mut m, mut world) = run(scene, down);
+    world.guns.as_mut().unwrap().user_holds = true;
+    world.input(&mut m, LMB, true, ORIGIN);
+    world.run_to(&mut m, up);
+    world.guns.as_mut().unwrap().user_holds = false;
+    world.input(&mut m, LMB, false, ORIGIN);
+    world.run_to(&mut m, until);
+    (m, world)
+}
+
+#[test]
+fn the_left_button_can_come_up_just_before_the_limit() {
+    // Before the click on Lorentz Driver, which is due at 475 ms.
+    let (m, world) = hold_left(Guns::new(false), 300, 2474, 4000);
+    assert_eq!(guns(&world).clicks[0], 2474 + 35);
+    assert!(tries(&world).is_empty(), "{:?}", m.status());
+    let (_, world) = hold_left(Guns::new(false), 300, 2476, 4000);
+    assert!(tries(&world)[0].contains("try 2 of 5. the left mouse button"));
+
+    // Before the shot, which is due at 2130 ms.
+    let (m, world) = hold_left(Guns::new(false), 1500, 4129, 4500);
+    assert_eq!(world.set_times(BLOCK_3074_UL, true), [4129 + 35]);
+    assert_eq!(world.set_times(BLOCK_7500, false), [4129 + 35 + 50]);
+    assert!(tries(&world).is_empty(), "{:?}", m.status());
+    let (_, world) = hold_left(Guns::new(false), 1500, 4131, 4500);
+    assert!(world.set_times(BLOCK_3074_UL, true).is_empty());
+    assert!(tries(&world)[0].contains("the shot was not possible"));
+}
+
+#[test]
+fn it_waits_for_the_left_button_before_it_equips_duality() {
+    for scene in [STARTS[1], STARTS[2]] {
+        // When the first click is due, without the button.
+        let (_, world) = run(scene(), 3000);
+        let due = guns(&world).clicks[0];
+        let (m, world) = hold_left(scene(), due - 100, due + 1999, due + 9000);
+        assert_eq!(guns(&world).clicks[0], due + 1999 + 35);
+        assert_eq!(guns(&world).targets[0].0, Weapon::Duality);
+        assert!(tries(&world).is_empty(), "{:?}", m.status());
+        assert!(m.status().text.contains("shot"));
+        clicks_are_in_order(&world, "held");
+
+        // For good: no click, no shot, and 7500 is free after the end.
+        let (mut m, mut world) = run(scene(), due - 100);
+        world.guns.as_mut().unwrap().user_holds = true;
+        world.input(&mut m, LMB, true, ORIGIN);
+        world.run_to(&mut m, 40_000);
+        assert!(guns(&world).clicks.is_empty());
+        assert!(world.set_times(BLOCK_3074_UL, true).is_empty());
+        assert_eq!(tries(&world).len(), 4);
+        assert!(m.status().text.contains("the left mouse button was held"));
+        ends_clean(m, world, EndReason::TimedOut);
+    }
+}
+
+/// Pressed again before the game has noticed that it came up: it waits again.
+#[test]
+fn a_short_release_of_the_left_button_is_not_enough() {
+    for (down, up) in [(300, 1000), (1500, 3000)] {
+        let (mut m, mut world) = hold_left(Guns::new(false), down, up, up + 20);
+        world.guns.as_mut().unwrap().user_holds = true;
+        world.input(&mut m, LMB, true, ORIGIN);
+        world.run_to(&mut m, up + 1000);
+        let later = |world: &World| held(world, LMB).iter().filter(|p| p.0 > up).count();
+        assert_eq!(later(&world), 0);
+        world.guns.as_mut().unwrap().user_holds = false;
+        world.input(&mut m, LMB, false, ORIGIN);
+        world.run_to(&mut m, up + 1100);
+        assert_eq!(later(&world), 1);
+        assert!(tries(&world).is_empty());
+    }
+}
+
+/// With answers on their way, from every gun and also between two tries.
+#[test]
+fn stopping_with_an_answer_on_its_way_cleans_up() {
+    for scene in STARTS {
+        for lost in [vec![], vec![0, 1, 2]] {
+            for time in (0..7000).step_by(35) {
+                for lose_focus in [false, true] {
+                    let mut scene = scene();
+                    scene.lost_clicks.clone_from(&lost);
+                    let (mut m, mut world) = ready(scene);
+                    world.latency = 45;
+                    world.start(&mut m);
+                    world.run_to(&mut m, time);
+                    assert_eq!(m.status().state, RunState::Running);
+                    let reason = if lose_focus {
+                        world.send(&mut m, Event::Focus(false));
+                        EndReason::FocusLost
+                    } else {
+                        world.cancel(&mut m);
+                        EndReason::Cancelled
+                    };
+                    ends_clean(m, world, reason);
+                }
+            }
+        }
     }
 }

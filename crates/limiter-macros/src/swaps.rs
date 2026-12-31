@@ -189,7 +189,8 @@ pub struct MenuTiming {
     pub inventory_watch: Option<Duration>,
     /// Shortest wait after the inventory was seen to open.
     pub inventory_settle: Duration,
-    /// Shortest wait after the loadout key, before the first click.
+    /// Shortest wait after the loadout key, before the first click. At least 400 ms if
+    /// the key had to be pressed again.
     pub loadout_settle: Duration,
 }
 

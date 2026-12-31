@@ -19,6 +19,21 @@ fn play(change: impl Fn(&mut World), until: u64) -> (SlotFinder, World) {
     (m, world)
 }
 
+/// Not even to move it.
+fn never_uses_the_mouse(world: &World) {
+    let mouse = |a: &Action| {
+        matches!(
+            a,
+            Action::MoveMouse(_)
+                | Action::MoveMouseBy { .. }
+                | Action::Click(_)
+                | Action::Press(Input::Mouse(_))
+                | Action::PressIfUp(Input::Mouse(_))
+        )
+    };
+    assert!(world.times(mouse).is_empty());
+}
+
 /// It must fail with these texts, save nothing and leave the page closed.
 fn fails(change: impl Fn(&mut World), texts: &[&str]) -> World {
     let (mut m, world) = play(change, 60_000);
@@ -30,6 +45,7 @@ fn fails(change: impl Fn(&mut World), texts: &[&str]) -> World {
     assert_eq!(m.status().text, failure);
     assert_eq!(m.take_found(), None);
     assert!(!world.menu.is_open(), "the inventory is still open");
+    never_uses_the_mouse(&world);
     world.assert_clean(&m);
     world
 }
@@ -56,8 +72,7 @@ fn finds_all_slots_without_touching_the_mouse() {
             };
             assert_eq!(slot_at(place), slot);
         }
-        let mouse = |a: &Action| matches!(a, Action::MoveMouse(_) | Action::Click(_));
-        assert!(world.times(mouse).is_empty());
+        never_uses_the_mouse(&world);
         assert_eq!(world.times(|a| *a == Action::Press(F1)).len(), 2);
         assert!(!world.menu.is_open());
         let end = world.log.last().unwrap().0;
@@ -198,6 +213,14 @@ fn can_search_again() {
     assert_eq!(m.take_found(), None, "the old result is gone");
     world.cancel(&mut m);
     world.assert_clean(&m);
+    // And with the right keys it finds them again.
+    assert!(m.set_menu(MenuTiming::default()));
+    world.start(&mut m);
+    world.run_to(&mut m, 120_000);
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(m.take_found().map(|found| found.points.len()), Some(20));
+    assert!(!world.menu.is_open());
+    world.assert_clean(&m);
 }
 
 fn found() -> FoundSlots {
@@ -258,4 +281,68 @@ fn found_points_are_for_one_window_size() {
         ..found
     };
     assert!(!empty.fits(game(0, 1280, 720)));
+}
+
+#[test]
+fn it_presses_the_loadout_key_every_1300_ms_at_most() {
+    for latency in [0, 40] {
+        let world = fails(
+            |world| {
+                world.menu.deaf = 99;
+                world.latency = latency;
+            },
+            &[],
+        );
+        let presses = world.times(|a| *a == Action::Press(LEFT_KEY));
+        // Fewer with slow answers: it always waits for the newest picture.
+        assert_eq!(presses.len(), if latency == 0 { 4 } else { 3 });
+        assert!(presses.windows(2).all(|p| p[1] - p[0] >= 1300));
+    }
+}
+
+/// The inventory is open, but is never recognised.
+#[test]
+fn an_inventory_that_was_not_recognised_is_left_alone() {
+    for opens in [Some(99_999), None] {
+        let change = |world: &mut World| {
+            world.menu.deaf = 99;
+            world.inventory_opens = opens;
+        };
+        let (m, world) = play(change, 60_000);
+        assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
+        assert!(m.failure().unwrap().contains("may still be open"));
+        assert_eq!(world.times(|a| *a == Action::Press(F1)).len(), 1);
+        assert!(world.menu.is_open());
+        never_uses_the_mouse(&world);
+        world.assert_clean(&m);
+    }
+}
+
+#[test]
+fn stopping_with_an_answer_on_its_way_cleans_up() {
+    // The page opens at the third press, or never.
+    for deaf in [2, 99] {
+        let change = |world: &mut World| {
+            world.menu.deaf = deaf;
+            world.latency = 45;
+        };
+        let (_, world) = play(change, 60_000);
+        let closing = world.times(|a| *a == Action::Press(F1))[1];
+        stop_everywhere(closing - 1, 53, |time| {
+            let (m, world) = play(change, time);
+            never_uses_the_mouse(&world);
+            (m, world)
+        });
+    }
+}
+
+#[test]
+fn a_result_is_kept_until_the_next_start() {
+    let (mut m, mut world) = play(|_| {}, 60_000);
+    // Nothing is running any more, so there is nothing to stop.
+    for stop in STOPS {
+        stop(&mut world, &mut m);
+    }
+    assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
+    assert_eq!(m.take_found().map(|found| found.points.len()), Some(20));
 }
