@@ -1,7 +1,5 @@
 # <img src="assets/logo-256.png" width="40" alt=""> Paracausal
 
-Called Limiter before version 1.0.0.
-
 A Windows desktop app for testing how Destiny 2 reacts to network problems. It can block, delay and replay the game's traffic by port group (3074, 27K, 30K, 7500). It also has loadout swap macros, Game Pause, timers, an overlay, a crosshair and an AutoHotkey script manager.
 
 Everything runs on your PC: no sign-in, no uploads, no automatic updates. The app makes no internet requests of its own, with two exceptions, both only to Bungie:
