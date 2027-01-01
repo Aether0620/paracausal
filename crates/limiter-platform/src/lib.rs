@@ -22,7 +22,6 @@ pub mod keys;
 pub mod media;
 pub mod mouse_raw;
 pub mod screen;
-pub mod secret;
 pub mod sound;
 pub mod suspend;
 pub mod system;

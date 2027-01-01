@@ -89,8 +89,6 @@
 //!   [`Event::Input`]. [`SlotFinder::failure`] says which step failed; then keep what
 //!   was saved before.
 //! - [`slot_points`] is only for showing the points to the user.
-//!   [`MenuTiming::loadout_presses`] and [`MenuTiming::loadout_key_gap`] are only for
-//!   Quick Open.
 //!
 //! # Pace of a swap
 //!

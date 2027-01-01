@@ -460,7 +460,6 @@ fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
     let file: serde_json::Value = serde_json::from_str(include_str!("preview5.json")).unwrap();
     let loaded: Settings = serde_json::from_value(file.clone()).unwrap();
     assert_eq!(loaded.modules.p30k.slow_delay_secs, 4.5);
-    assert_eq!(loaded.swaps.quick_open.delay_ms, 650);
     assert_eq!(loaded.keybinds.active().name, "Raids");
     // Those of all modules, the crosshair has none, and that of a swap profile.
     assert_eq!(loaded.hotkeys().len(), ModuleId::ALL.len() + 1);
@@ -475,6 +474,7 @@ fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
             "/modules/p30k/timed_block_secs",
             "/modules/p30k/deploy_",
             "/swaps/quick_swap/",
+            "/swaps/quick_open/",
             // Only in Overlay now.
             "/general/run_timer",
             "/general/first_input_timer",
@@ -521,7 +521,9 @@ fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
     }
     assert_eq!(new.remove("/general/test_log"), Some(json!(false)));
     assert_eq!(old.remove("/version"), Some(json!(2)));
-    assert_eq!(new.remove("/version"), Some(json!(3)));
+    assert_eq!(new.remove("/version"), Some(json!(4)));
+    // The file has no name for them.
+    assert_eq!(new.remove("/general/bungie_lookups"), Some(json!(false)));
     type Values = BTreeMap<String, serde_json::Value>;
     let only = |a: &Values, b: &Values| -> Vec<String> {
         let other = a
@@ -536,6 +538,38 @@ fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
     // Saved and loaded again, nothing more happens.
     let text = serde_json::to_string(&loaded).unwrap();
     assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), loaded);
+}
+
+/// Before version 4, a name was all that the lookups at Bungie needed here.
+#[test]
+fn old_settings_with_a_bungie_name_start_with_the_lookups_on() {
+    let load = |file: serde_json::Value| serde_json::from_value::<Settings>(file).unwrap();
+    for version in [None, Some(2), Some(3)] {
+        for (general, on) in [
+            (json!({ "bungie_name": "Me#0042" }), true),
+            (json!({ "bungie_name": "" }), false),
+            (json!({ "bungie_name": "  " }), false),
+            (json!({ "bungie_name": 5 }), false),
+            (json!({}), false),
+            (json!(null), false),
+        ] {
+            let mut file = json!({ "general": general });
+            if let Some(version) = version {
+                file["version"] = version.into();
+            }
+            let mut loaded = load(file.clone());
+            assert_eq!(loaded.general.bungie_lookups, on, "{file}");
+
+            // Turned off, it stays off.
+            loaded.general.bungie_lookups = false;
+            let saved = serde_json::to_value(&loaded).unwrap();
+            assert!(!load(saved).general.bungie_lookups, "{file}");
+        }
+    }
+    assert!(!Settings::default().general.bungie_lookups);
+    // From version 4 on, the name decides nothing.
+    let new = load(json!({ "version": 4, "general": { "bungie_name": "Me#0042" } }));
+    assert!(!new.general.bungie_lookups);
 }
 
 /// A timer had a switch in General and one in Overlay, and both had to be on.

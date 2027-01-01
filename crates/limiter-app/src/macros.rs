@@ -12,7 +12,6 @@ use limiter_model::{Settings, SwapProfileId, TimerState};
 
 use crate::configure::{self, Found};
 use crate::map::MacroId;
-use crate::quick_open::{QuickOpen, QuickOpenConfig};
 use crate::world::Bests;
 
 pub struct Macros {
@@ -25,7 +24,6 @@ pub struct Macros {
     pub damage_75: Damage75,
     pub slot_finder: SlotFinder,
     pub throttle: Throttle,
-    pub quick_open: QuickOpen,
     pub capture: Capture,
     pub activity: ActivityTimer,
     pub run: RunTimer,
@@ -34,16 +32,6 @@ pub struct Macros {
     first_input_config: limiter_macros::FirstInputConfig,
     /// Whether `run` starts by itself.
     run_auto: bool,
-}
-
-fn quick_open_config(settings: &Settings) -> QuickOpenConfig {
-    let s = &settings.swaps.quick_open;
-    QuickOpenConfig {
-        enabled: s.enabled,
-        inventory_key: configure::inventory_key(settings),
-        loadout_key: configure::loadout_key(settings),
-        delay: Duration::from_millis(s.delay_ms.into()),
-    }
 }
 
 impl Macros {
@@ -62,7 +50,6 @@ impl Macros {
             damage_75: Damage75::new(configure::damage_75(settings, &found)),
             slot_finder: SlotFinder::new(configure::menu(settings)),
             throttle: Throttle::new(),
-            quick_open: QuickOpen::new(quick_open_config(settings)),
             capture: Capture::new(
                 CaptureRequest::One(CaptureTarget::WatchPoint),
                 CaptureConfig::default(),
@@ -86,7 +73,6 @@ impl Macros {
             MacroId::Damage75 => &self.damage_75,
             MacroId::SlotFinder => &self.slot_finder,
             MacroId::Throttle => &self.throttle,
-            MacroId::QuickOpen => &self.quick_open,
             MacroId::Capture => &self.capture,
             MacroId::Activity => &self.activity,
             MacroId::Run => &self.run,
@@ -105,7 +91,6 @@ impl Macros {
             MacroId::Damage75 => &mut self.damage_75,
             MacroId::SlotFinder => &mut self.slot_finder,
             MacroId::Throttle => &mut self.throttle,
-            MacroId::QuickOpen => &mut self.quick_open,
             MacroId::Capture => &mut self.capture,
             MacroId::Activity => &mut self.activity,
             MacroId::Run => &mut self.run,
@@ -138,7 +123,6 @@ impl Macros {
             | MacroId::WishWall
             | MacroId::SlotFinder
             | MacroId::Throttle
-            | MacroId::QuickOpen
             | MacroId::Capture
             | MacroId::Activity
             | MacroId::Run
@@ -150,7 +134,6 @@ impl Macros {
     /// once it has ended. The swap macro gets its profile when it starts.
     pub fn configure(&mut self, settings: &Settings, found: &Found) -> bool {
         let skip = configure::swap(settings, SwapProfileId::Skip);
-        self.quick_open.configure(quick_open_config(settings));
         let first_input = configure::first_input(settings);
         let first_input_done = if self.first_input_config == first_input {
             true
@@ -245,8 +228,7 @@ impl Macros {
 
     /// Whether a macro needs to see keys and mouse buttons.
     pub fn needs_input(&self) -> bool {
-        self.quick_open.enabled()
-            || self.first_input.state() == FirstInputState::Armed
+        self.first_input.state() == FirstInputState::Armed
             || self.running(MacroId::WishWall)
             || self.running(MacroId::SlotFinder)
             || self.running(MacroId::Capture)
@@ -264,15 +246,8 @@ impl Macros {
 
     /// Whether waits have to be accurate to the millisecond.
     pub fn needs_precision(&self) -> bool {
-        use MacroId::{Damage75, GroundSkate, QuickOpen, SlotFinder, SmoothRelease, WishWall};
-        let timed = [
-            SmoothRelease,
-            GroundSkate,
-            WishWall,
-            Damage75,
-            SlotFinder,
-            QuickOpen,
-        ];
+        use MacroId::{Damage75, GroundSkate, SlotFinder, SmoothRelease, WishWall};
+        let timed = [SmoothRelease, GroundSkate, WishWall, Damage75, SlotFinder];
         self.needs_packets()
             || timed.into_iter().any(|id| self.running(id))
             // After its end it still has to let go of the inventory key.

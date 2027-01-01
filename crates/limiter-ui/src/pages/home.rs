@@ -8,6 +8,7 @@ use limiter_model::{Chord, KeyTarget, ModuleGroup, ModuleId, ModuleKind, Port};
 use super::{instance, Cx};
 use crate::icons::{direction_arrows, Icon};
 use crate::now_playing::{paint_tile, TILE_HEIGHT};
+use crate::search;
 use crate::theme::*;
 use crate::widgets::{bytes, click_area, clock, section, text, text_elided, Card};
 
@@ -109,6 +110,7 @@ fn tiles(card: &mut Card<'_>, cx: &mut Cx<'_>, modules: &[ModuleId]) {
             vec2(width, HEIGHT),
         );
         let info = module.info();
+        search::mark(card.ui, info.label, rect);
         let state = cx.snapshot.module(module);
         let on = state.is_active();
         let ui = &*card.ui;

@@ -17,11 +17,11 @@ use limiter_macros::{
     Macro, MouseButton, Pace, RunState, SampleArea,
 };
 use limiter_model::{
-    AppError, AppEvent, AppSnapshot, AppWindow, BindAction, BungieState, CrashLog, DriverState,
-    FileTarget, GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause, LogChange,
-    MacroStatus, ModuleId, ModuleKind, ModuleState, Notification, NowPlaying, PixelTarget, Port,
-    ScriptInfo, Secret, Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, UiCommand,
-    WindowReason,
+    AppError, AppEvent, AppSnapshot, AppWindow, BindAction, BungieState, BungieStatus, CrashLog,
+    DriverState, FileTarget, GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause,
+    LogChange, MacroStatus, ModuleId, ModuleKind, ModuleState, Notification, NowPlaying,
+    PixelTarget, Port, ScriptInfo, Secret, Settings, SlotSearch, SwapProfileId, SwapResult,
+    SwapStatus, UiCommand, WindowReason,
 };
 use limiter_net::{NetError, NetEvent, Notice};
 use limiter_platform::hotkeys::HotkeyEvent;
@@ -79,7 +79,7 @@ const ONE_AT_A_TIME: [(MacroId, &str); 6] = [
     (MacroId::SlotFinder, "Test detection"),
 ];
 
-const NO_ADMIN: &str = "Limiter has no administrator rights, so nothing can be captured. Close \
+const NO_ADMIN: &str = "The app has no administrator rights, so nothing can be captured. Close \
     it, right-click the program and choose Run as administrator.";
 
 const TRAFFIC_PAUSED: &str =
@@ -161,6 +161,8 @@ pub struct Start {
     pub settings: Settings,
     pub bests: Bests,
     pub admin: bool,
+    /// From the file `.env`. Only used while the lookups are switched on.
+    pub bungie_key: Option<Secret>,
     /// Problems from before the controller started.
     pub problems: Vec<String>,
 }
@@ -303,7 +305,7 @@ impl Controller {
             on_gun: false,
             window_rows: BTreeMap::new(),
             instance: InstanceTracker::default(),
-            bungie_key: None,
+            bungie_key: start.bungie_key,
             bungie: Arc::default(),
             cause: LogCause::default(),
             notes: VecDeque::new(),
@@ -361,14 +363,9 @@ impl Controller {
         self.list_scripts(now);
         self.list_backups();
         self.crash_logs = Arc::new(self.world.crash_logs());
-        match self.world.bungie_key() {
-            Ok(None) => {}
-            Ok(key) => {
-                self.bungie_key = key;
-                self.set_account();
-                self.tell_bungie(limiter_bungie::Command::Playing(self.game.running));
-            }
-            Err(error) => self.error(error),
+        if self.bungie_on() {
+            self.set_account();
+            self.tell_bungie(limiter_bungie::Command::Playing(self.game.running));
         }
         self.settle(now);
         self.publish(now);
@@ -395,8 +392,8 @@ impl Controller {
             Message::Picked(target, result) => self.picked(target, result, now),
 
             Message::Bungie(state) => {
-                // An answer can still arrive after the key was removed.
-                if self.bungie_key.is_some() {
+                // An answer can still arrive after the lookups were turned off.
+                if self.bungie_on() {
                     self.bungie = Arc::new(state);
                     self.dirty = true;
                 }
@@ -453,10 +450,6 @@ impl Controller {
             cursor,
         };
         self.broadcast(event, None, now);
-        // It starts by itself, but not while another macro runs.
-        if self.macros.running(MacroId::QuickOpen) && self.input_macro_runs() {
-            self.cancel(MacroId::QuickOpen, now);
-        }
     }
 
     /// Why this macro cannot start now, if another of [`ONE_AT_A_TIME`] runs.
@@ -470,12 +463,6 @@ impl Controller {
             first.make_ascii_uppercase();
         }
         Some(text)
-    }
-
-    /// Whether one of [`ONE_AT_A_TIME`] is running.
-    fn input_macro_runs(&self) -> bool {
-        let mut all = ONE_AT_A_TIME.iter();
-        all.any(|(id, _)| self.macros.running(*id))
     }
 
     fn fire(&mut self, target: KeyTarget, now: Instant) {
@@ -592,9 +579,6 @@ impl Controller {
             return false;
         }
         if ONE_AT_A_TIME.iter().any(|(one, _)| *one == id) {
-            // The user wants this now, so what Quick Open still has to press is
-            // called off.
-            self.cancel(MacroId::QuickOpen, now);
             if id != MacroId::Damage75 {
                 // It can hold the inventory key for a moment after its end.
                 self.cancel(MacroId::Damage75, now);
@@ -625,7 +609,11 @@ impl Controller {
                      key under Modules > Destiny's keys.",
                     key.label()
                 );
-                self.note("A key is missing, see Limiter".into(), Level::Warning, now);
+                self.note(
+                    format!("A key is missing, see {}", limiter_ui::APP_NAME),
+                    Level::Warning,
+                    now,
+                );
                 self.error(text);
                 return false;
             }
@@ -801,36 +789,18 @@ impl Controller {
                 }
                 self.check(result);
             }
-            UiCommand::SetBungieKey(key) => {
-                let entered = key.is_some();
-                let key = key.and_then(|key| limiter_bungie::parse_key(key.expose()));
-                if entered && key.is_none() {
-                    return self.error("That does not look like a Bungie API key.".into());
-                }
-                let result = self.world.save_bungie_key(key.as_ref());
-                self.check(result);
-                self.bungie_key = key;
-                self.bungie = Arc::default();
-                self.set_account();
-                if self.bungie_key.is_some() {
-                    // The worker may just have started.
-                    self.tell_bungie(limiter_bungie::Command::Playing(self.game.running));
-                    // So that the user sees at once whether it works.
-                    self.tell_bungie(limiter_bungie::Command::Refresh);
-                }
-            }
             UiCommand::RefreshBungie => {
-                if self.bungie_key.is_some() {
+                if self.bungie_on() {
                     self.tell_bungie(limiter_bungie::Command::Refresh);
                 }
             }
             UiCommand::OpenRun(run) => {
-                if self.bungie_key.is_some() {
+                if self.bungie_on() {
                     self.tell_bungie(limiter_bungie::Command::OpenRun(run));
                 }
             }
             UiCommand::OpenPlayer(player) => {
-                if self.bungie_key.is_some() {
+                if self.bungie_on() {
                     self.tell_bungie(limiter_bungie::Command::OpenPlayer(player));
                 }
             }
@@ -840,7 +810,7 @@ impl Controller {
             }
             UiCommand::PauseTraffic(on) => self.pause_traffic(on, now),
             UiCommand::MainWindowFocus(focused) => {
-                self.trace("limiter_window", |_| vec![("focused", focused.into())]);
+                self.trace("app_window", |_| vec![("focused", focused.into())]);
             }
             UiCommand::WindowShown { name, real } => self.trace("window_shown", |_| {
                 let shown = real.is_some_and(|real| real.is_shown());
@@ -863,10 +833,21 @@ impl Controller {
         self.world.bungie(command);
     }
 
-    /// Without a key this only stops the lookups.
+    /// Whether anything may be looked up at Bungie.
+    fn bungie_on(&self) -> bool {
+        self.settings.general.bungie_lookups && self.bungie_key.is_some()
+    }
+
+    /// Forgets what is known. While the lookups are off, this only stops them.
     fn set_account(&mut self) {
+        let mut state = BungieState::default();
+        if self.bungie_on() {
+            // The first answer can take a while.
+            state.status = BungieStatus::Loading;
+        }
+        self.bungie = Arc::new(state);
         self.tell_bungie(limiter_bungie::Command::Account {
-            key: self.bungie_key.clone(),
+            key: self.bungie_key.clone().filter(|_| self.bungie_on()),
             name: self.settings.general.bungie_name.clone(),
         });
     }
@@ -935,6 +916,7 @@ impl Controller {
         let (was, is) = (&old.general, &self.settings.general);
         let sound_changed = was.tick_sound != is.tick_sound || was.volume != is.volume;
         let new_name = was.bungie_name != is.bungie_name;
+        let bungie_switched = was.bungie_lookups != is.bungie_lookups;
         // Only these switches count, not whether the overlay shows.
         let (had, has) = (&old.overlay, &self.settings.overlay);
         let first_input_off = had.first_input_timer.enabled && !has.first_input_timer.enabled;
@@ -945,9 +927,15 @@ impl Controller {
         if first_input_off {
             self.cancel(MacroId::FirstInput, now);
         }
-        if new_name && self.bungie_key.is_some() {
+        let on = self.bungie_on();
+        if self.bungie_key.is_some() && (bungie_switched || on && new_name) {
             self.set_account();
-            self.tell_bungie(limiter_bungie::Command::Refresh);
+            if on {
+                // The worker may just have started.
+                self.tell_bungie(limiter_bungie::Command::Playing(self.game.running));
+                // So that the user sees at once whether it works.
+                self.tell_bungie(limiter_bungie::Command::Refresh);
+            }
         }
         let bindings = map::bindings(&self.settings);
         if bindings != map::bindings(&old) {
@@ -1998,7 +1986,7 @@ impl Controller {
         if game.focused && !before.focused {
             self.read_destiny_keys();
         }
-        if before.running != game.running && self.bungie_key.is_some() {
+        if before.running != game.running && self.bungie_on() {
             self.tell_bungie(limiter_bungie::Command::Playing(game.running));
         }
         if before.running && !game.running {
@@ -2512,6 +2500,7 @@ impl Controller {
             run_best: self.macros.best(),
             instance: self.instance.state(),
             bungie_key: self.bungie_key.is_some(),
+            bungie_on: self.bungie_on(),
             bungie: self.bungie.clone(),
             first_input_timer: self.macros.first_input_state(now),
             swap: self.swap_status(now),
@@ -2720,7 +2709,6 @@ fn macro_name(id: MacroId) -> Option<&'static str> {
         MacroId::Damage75 => "75 Damage",
         MacroId::SlotFinder => "Test detection",
         MacroId::Throttle => "Game Pause",
-        MacroId::QuickOpen => "Quick Open",
         MacroId::Capture | MacroId::Activity | MacroId::Run | MacroId::FirstInput => return None,
     })
 }

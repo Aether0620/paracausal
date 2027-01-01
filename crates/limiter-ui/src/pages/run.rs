@@ -18,6 +18,7 @@ use limiter_model::{
 use super::instance::{age, result_color};
 use super::Cx;
 use crate::icons::Icon;
+use crate::logo;
 use crate::overlay::{lock, Shared};
 use crate::theme::*;
 use crate::widgets::{
@@ -102,7 +103,7 @@ fn close(ctx: &Context, shared: &Shared) {
 
 fn find(snapshot: &AppSnapshot, id: i64) -> Option<&BungieRun> {
     let run = snapshot.bungie.runs.iter().find(|run| run.id == id);
-    run.filter(|_| snapshot.bungie_key)
+    run.filter(|_| snapshot.bungie_on)
 }
 
 /// Opens, keeps or closes the window. Call on every frame of the main window.
@@ -221,7 +222,7 @@ fn draw(ui: &mut Ui, shared: &Shared) {
         Stroke::new(1.0, DROP_BORDER),
         StrokeKind::Inside,
     );
-    if title_bar(ui, window, run, accent) {
+    if title_bar(ui, window, run) {
         return close(&ctx, shared);
     }
     let body = Rect::from_min_max(
@@ -264,7 +265,7 @@ fn remember_place(ctx: &Context, shared: &Shared, size: Vec2) {
 }
 
 /// True if the user closes the window.
-fn title_bar(ui: &Ui, window: Rect, run: &BungieRun, accent: Accent) -> bool {
+fn title_bar(ui: &Ui, window: Rect, run: &BungieRun) -> bool {
     let bar = window.with_max_y(window.top() + TITLE_HEIGHT);
     let id = ui.scope_id();
     let drag = ui.interact(bar, id.with("title bar"), Sense::click_and_drag());
@@ -273,7 +274,7 @@ fn title_bar(ui: &Ui, window: Rect, run: &BungieRun, accent: Accent) -> bool {
     }
     let painter = ui.painter();
     let y = bar.center().y;
-    Icon::Logo.paint(painter, pos2(bar.left() + 24.0, y), 0.8, accent.main);
+    logo::paint(painter, pos2(bar.left() + 24.0, y), 18.0);
     let at = pos2(bar.left() + 40.0, y);
     let name = run.name.as_deref().unwrap_or("Loading");
     let room = bar.width() - 90.0;

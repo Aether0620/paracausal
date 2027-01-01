@@ -29,7 +29,6 @@ use limiter_model::{
 use self::content::{Content, Drawing, Live};
 use crate::backend::Backend;
 use crate::crosshair;
-use crate::icons::Icon;
 use crate::images::Images;
 use crate::inputs;
 use crate::pages::run::{run_viewport, RunWindow};
@@ -684,7 +683,7 @@ impl Panel {
                 let images = &mut lock(&shared.images);
                 crosshair::paint(ctx, ui.painter(), center, &settings.crosshair, images);
             }
-            Some(Content::Logo) => logo(ui, &settings, screen.translate(offset)),
+            Some(Content::Logo) => logo(ui, screen.translate(offset)),
             _ => {
                 if let Some(widget) = widget {
                     if let Some(delay) = widget.repaint {
@@ -716,15 +715,10 @@ fn widget_scale(chosen: f32, height: f32, pixels_per_point: f32) -> f32 {
     (automatic * chosen).max(MIN_SIZE) / pixels_per_point
 }
 
-fn logo(ui: &Ui, settings: &Settings, screen: Rect) {
+fn logo(ui: &Ui, screen: Rect) {
     let scale = widget_scale(1.0, screen.height(), ui.ctx().pixels_per_point());
-    let color = settings.overlay.color.unwrap_or(settings.general.accent);
-    Icon::Logo.paint(
-        ui.painter(),
-        screen.min + Vec2::splat(16.0) * scale,
-        1.6 * scale,
-        crate::theme::color(color),
-    );
+    let center = screen.min + Vec2::splat(16.0) * scale;
+    crate::logo::paint(ui.painter(), center, 25.0 * scale);
 }
 
 /// A widget that only has to be painted.
@@ -850,7 +844,7 @@ fn edit(
     ui.painter()
         .rect_filled(screen, 0.0, Color32::from_black_alpha(90));
     if settings.overlay.app_icon {
-        logo(ui, settings, screen);
+        logo(ui, screen);
     }
     for (id, content) in widgets {
         if let Some(widget) = prepare(ui, shared, settings, *id, content, screen, input) {

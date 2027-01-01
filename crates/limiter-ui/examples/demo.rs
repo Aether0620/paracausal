@@ -23,6 +23,7 @@ fn main() -> eframe::Result {
     let mut settings = demo_settings();
     // The clicks of the tour are in page coordinates.
     settings.general.sidebar_collapsed = shots.is_some();
+    settings.general.bungie_lookups = true;
     eframe::run_native(
         limiter_ui::APP_NAME,
         limiter_ui::native_options(&settings),
@@ -213,11 +214,6 @@ impl Backend for FakeApp {
             UiCommand::ResetStats => self.update(|s| s.stats.clear()),
             UiCommand::DismissError(id) => self.update(|s| s.errors.retain(|e| e.id != id)),
             UiCommand::ClearPersonalBest => self.update(|s| s.run_best = None),
-            UiCommand::SetBungieKey(key) => self.update(|s| {
-                s.bungie_key = key.is_some();
-                let state = key.map(|_| demo_bungie());
-                s.bungie = Arc::new(state.unwrap_or_default());
-            }),
             UiCommand::CreateBackup => self.update(|s| {
                 let name = format!("Backup {}", s.backups.len() + 1);
                 s.backups.insert(0, name);
@@ -381,6 +377,7 @@ fn first_snapshot() -> AppSnapshot {
             .into_iter()
             .collect(),
         bungie_key: true,
+        bungie_on: true,
         bungie: Arc::new(demo_bungie()),
         swap: Some(SwapStatus {
             profile: SwapProfileId::Numbered(0),

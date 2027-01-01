@@ -6,7 +6,7 @@ mod help;
 mod home;
 mod instance;
 mod keybinds;
-mod log;
+pub(crate) mod log;
 mod modules;
 mod overlay;
 pub(crate) mod run;
@@ -117,6 +117,7 @@ pub struct UiState {
     pub label_key: &'static str,
     /// The cover on Home.
     pub(crate) cover: CoverTexture,
+    pub(crate) search: crate::search::State,
 }
 
 impl Default for UiState {
@@ -132,6 +133,7 @@ impl Default for UiState {
             gun_icons_wanted: false,
             label_key: "W",
             cover: CoverTexture::default(),
+            search: Default::default(),
         }
     }
 }

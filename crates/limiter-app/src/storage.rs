@@ -8,10 +8,9 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use limiter_bungie::GUN_LOOKS;
-use limiter_model::{CrashLog, Gun, GunPicture, Secret, Settings, GUN_PICTURE_SIZE};
+use limiter_model::{CrashLog, Gun, GunPicture, Settings, GUN_PICTURE_SIZE};
 use limiter_platform::backup::BackupFolder;
 use limiter_platform::config::{self, AutoSaver, ConfigError, Source};
-use limiter_platform::secret;
 use limiter_platform::system::local_time;
 use serde::de::DeserializeOwned;
 
@@ -94,40 +93,6 @@ impl Storage {
 
     pub fn backups(&self) -> &BackupFolder {
         &self.backups
-    }
-
-    /// `None` if there is none. The error does not say more than that.
-    pub fn bungie_key(&self) -> Result<Option<Secret>, String> {
-        let encrypted = match fs::read(key_path(&self.folder)) {
-            Ok(encrypted) => encrypted,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err("The Bungie API key could not be read.".into()),
-        };
-        let key = secret::decrypt(&encrypted).ok();
-        let key = key.and_then(|key| limiter_bungie::parse_key(&String::from_utf8(key).ok()?));
-        key.map(Some)
-            .ok_or_else(|| "The saved Bungie API key cannot be used. Enter it again.".into())
-    }
-
-    /// Saves the key encrypted for this Windows user, or deletes it.
-    pub fn save_bungie_key(&self, key: Option<&Secret>) -> Result<(), String> {
-        let path = key_path(&self.folder);
-        let Some(key) = key else {
-            return match fs::remove_file(path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    Err(format!("The Bungie API key could not be deleted: {error}."))
-                }
-                _ => Ok(()),
-            };
-        };
-        let save = || -> io::Result<()> {
-            let encrypted = secret::encrypt(key.expose().as_bytes())?;
-            fs::create_dir_all(&self.folder)?;
-            let new = path.with_extension("new");
-            fs::write(&new, encrypted)?;
-            fs::rename(new, path)
-        };
-        save().map_err(|error| format!("The Bungie API key could not be saved: {error}."))
     }
 
     /// The picture the user took of a gun. `None` if there is none.
@@ -213,10 +178,6 @@ impl Storage {
 
 fn bests_path(folder: &Path) -> PathBuf {
     folder.join("run-times.json")
-}
-
-fn key_path(folder: &Path) -> PathBuf {
-    folder.join("bungie-key.dat")
 }
 
 fn gun_path(folder: &Path, gun: Gun) -> PathBuf {
@@ -366,7 +327,7 @@ fn write_crash(folder: &Path, text: &str) -> io::Result<()> {
                 let version = env!("CARGO_PKG_VERSION");
                 return io::Write::write_all(
                     &mut file,
-                    format!("Limiter {version}\n{text}").as_bytes(),
+                    format!("{} {version}\n{text}", limiter_ui::APP_NAME).as_bytes(),
                 );
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -401,20 +362,21 @@ mod tests {
     }
 
     #[test]
-    fn the_bungie_key_is_only_kept_encrypted() {
+    fn the_bungie_key_gets_into_no_file_of_the_app() {
         const KEY: &str = "0123456789abcdef0123456789abcdef";
-        let dir = tempfile::tempdir().unwrap();
-        let (mut storage, loaded) = open(dir.path());
-        assert_eq!(storage.bungie_key(), Ok(None));
-        let key = Secret::new(KEY);
-        storage.save_bungie_key(Some(&key)).unwrap();
+        let app = tempfile::tempdir().unwrap();
+        fs::write(app.path().join(".env"), format!("BUNGIE_API_KEY={KEY}")).unwrap();
+        let key = crate::env_file::bungie_key(app.path()).unwrap();
+        assert_eq!(key.expose(), KEY);
+
+        let data = app.path().join("Data");
+        let (mut storage, loaded) = open(&data);
         storage.save_settings(&loaded.settings);
         storage.backups().create(&loaded.settings).unwrap();
+        write_crash(&crash_folder(&data), &format!("panicked at {key:?}")).unwrap();
         storage.finish();
-        assert_eq!(open(dir.path()).0.bungie_key(), Ok(Some(key)));
 
-        // Not in any file, the backups included.
-        let mut folders = vec![dir.path().to_owned()];
+        let mut folders = vec![data];
         let mut files = 0;
         while let Some(folder) = folders.pop() {
             for path in fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
@@ -422,20 +384,12 @@ mod tests {
                     folders.push(path);
                 } else {
                     files += 1;
-                    let content = fs::read(&path).unwrap();
-                    let text = String::from_utf8_lossy(&content).replace('\0', "");
+                    let text = fs::read_to_string(&path).unwrap();
                     assert!(!text.contains(KEY), "{}", path.display());
                 }
             }
         }
-        assert_eq!(files, 3, "settings, a backup and the key");
-
-        fs::write(key_path(dir.path()), KEY).unwrap();
-        let error = storage.bungie_key().unwrap_err();
-        assert!(!error.contains(KEY), "{error}");
-        storage.save_bungie_key(None).unwrap();
-        storage.save_bungie_key(None).unwrap();
-        assert!(!key_path(dir.path()).exists());
+        assert_eq!(files, 3, "settings, a backup and a crash log");
     }
 
     #[test]
@@ -512,13 +466,15 @@ mod tests {
         fs::write(&path, file).unwrap();
         let (mut storage, loaded) = open(dir.path());
         assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
-        assert_eq!(loaded.settings.swaps.quick_open.delay_ms, 650);
         // The first save keeps the old file as the previous version.
         storage.save_settings(&loaded.settings);
         storage.finish();
         let kept = fs::read_to_string(dir.path().join("settings.json.bak")).unwrap();
         assert_eq!(kept, file);
-        assert!(!fs::read_to_string(&path).unwrap().contains("drip_flush"));
+        let saved = fs::read_to_string(&path).unwrap();
+        for removed in ["drip_flush", "quick_open"] {
+            assert!(file.contains(removed) && !saved.contains(removed));
+        }
         assert_eq!(open(dir.path()).1.settings, loaded.settings);
         let names = fs::read_dir(dir.path()).unwrap();
         let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -599,6 +555,6 @@ mod tests {
         let logs = storage.crash_logs();
         assert_eq!(logs.len(), 3);
         assert_eq!(logs[2].name, "0000 old");
-        assert!(logs[0].text.starts_with("Limiter "));
+        assert!(logs[0].text.starts_with("Paracausal "));
     }
 }

@@ -15,8 +15,10 @@ use limiter_model::{
 
 use crate::backend::{Backend, Waker};
 use crate::icons::Icon;
+use crate::logo;
 use crate::overlay::{lock, Shared, Wanted, Windows};
 use crate::pages::{self, run, Capture, Cx, Page, UiState};
+use crate::search;
 use crate::theme::*;
 use crate::widgets::{click_area, text, text_elided};
 use crate::APP_NAME;
@@ -26,6 +28,8 @@ const SIZE: egui::Vec2 = vec2(760.0, 800.0);
 /// How much wider the names make the sidebar, and so the window.
 const NAMES_WIDTH: f32 = 100.0;
 const TITLE_HEIGHT: f32 = 48.0;
+/// Middle of the first page in the sidebar, below the search.
+const PAGES_TOP: f32 = 113.0;
 
 /// Room for the names in the sidebar.
 fn names_width(settings: &Settings) -> f32 {
@@ -49,6 +53,7 @@ pub fn native_options(settings: &Settings) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_icon(logo::window_icon())
             .with_inner_size(window_size(settings))
             .with_resizable(false)
             .with_maximize_button(false)
@@ -237,7 +242,7 @@ impl UiApp {
         let painter = ui.painter();
         let y = window.top() + 24.0;
         let at = |x: f32| pos2(window.left() + x, y);
-        Icon::Logo.paint(painter, at(26.0), 1.0, self.accent.main);
+        logo::paint(painter, at(25.0), 20.0);
         let name = text(
             painter,
             at(41.0),
@@ -290,11 +295,14 @@ impl UiApp {
         }
     }
 
-    fn sidebar(&mut self, ui: &Ui, window: Rect) {
+    /// Returns true if the search is to be opened.
+    fn sidebar(&mut self, ui: &mut Ui, window: Rect) -> bool {
         let collapsed = self.settings.general.sidebar_collapsed;
         let size = vec2(38.0 + names_width(&self.settings), 38.0);
         let tile = |y: f32| Rect::from_min_size(window.min + vec2(9.0, y - 19.0), size);
         let accent = self.accent;
+        let open = &mut self.state.search;
+        let search = search::button(ui, tile(71.0), collapsed, open, accent);
         let draw = |rect: Rect, icon: Icon, name: &str, icon_color, name_color| {
             let left = rect.left_center();
             icon.paint(ui.painter(), left + vec2(19.0, 0.0), 1.0, icon_color);
@@ -313,7 +321,7 @@ impl UiApp {
             }
         };
         for (i, (page, icon)) in Page::SIDEBAR.into_iter().enumerate() {
-            let rect = tile(71.0 + 42.0 * i as f32);
+            let rect = tile(PAGES_TOP + 42.0 * i as f32);
             let response = click_area(ui, ui.scope_id().with(("page", i)), rect, true);
             let active = self.state.page == page;
             let on_tile = active || response.hovered();
@@ -357,6 +365,7 @@ impl UiApp {
         if clicked(response, name) {
             *visible = !*visible;
         }
+        search
     }
 
     /// Makes the window as wide as the sidebar needs, also after a backup was
@@ -510,11 +519,20 @@ impl eframe::App for UiApp {
         let origin = window.min + vec2(names_width(&self.settings), 0.0);
         let old_page = self.state.page;
 
+        let mut commands = Vec::new();
+        // Before anything on the page reads the keys.
+        search::shortcut(&ctx, &mut self.state, &snapshot, &mut commands);
         self.accent.backdrop = self.background(ui, window);
         self.title_bar(ui, window, &snapshot);
-        self.sidebar(ui, window);
+        if self.sidebar(ui, window) {
+            search::open(&ctx, &mut self.state, &snapshot, &mut commands);
+        }
+        let beside = window.min + vec2(15.0 + 38.0 + names_width(&self.settings), 52.0);
+        if let Some(entry) = search::popup(&ctx, beside, &mut self.state.search, self.accent) {
+            search::go(&ctx, &mut self.state, &self.settings, entry);
+        }
+        search::begin_page(&ctx);
 
-        let mut commands = Vec::new();
         let mut cx = Cx {
             settings: &mut self.settings,
             snapshot: &snapshot,
@@ -525,6 +543,7 @@ impl eframe::App for UiApp {
             origin,
         };
         pages::show(ui, &mut cx);
+        search::end_page(ui, self.state.page, self.accent);
         if self.state.page != Page::Home || !self.settings.overlay.now_playing.enabled {
             self.state.cover.clear();
         }
@@ -1619,7 +1638,7 @@ mod tests {
                 o.paint(ACTIVITY);
             }
             // The first time the window is not found at once.
-            let title = "Limiter Overlay: Activity timer";
+            let title = "Paracausal Overlay: Activity timer";
             assert_eq!(titles(&o), vec![title; expected]);
             o.publish(|s| s.game.running = false);
             o.h.frame(vec![]);
@@ -1627,7 +1646,7 @@ mod tests {
         o.publish(|s| s.game.running = true);
         o.h.frame(vec![]);
         o.paint(Part::Crosshair);
-        assert_eq!(titles(&o), ["Limiter Crosshair"]);
+        assert_eq!(titles(&o), ["Paracausal Crosshair"]);
     }
 
     #[test]
@@ -1944,7 +1963,7 @@ mod tests {
         let output = h.frame(vec![]);
         assert_eq!(h.sent(), [], "nobody wants to know");
 
-        let hint = "writes what Limiter does to a file. Saved only on this PC";
+        let hint = "writes what the app does to a file. Saved only on this PC";
         let (hint, folder) = (find(&output, hint), find(&output, "Folder"));
         assert!(hint.right() < folder.left());
         h.click(folder.center().x, folder.center().y);
@@ -2451,7 +2470,7 @@ mod tests {
         {
             let mut snapshot = lock(&h.fake.snapshot);
             snapshot.admin = true;
-            snapshot.bungie_key = true;
+            snapshot.bungie_on = true;
             snapshot.bungie = Arc::new(limiter_model::BungieState {
                 status: limiter_model::BungieStatus::Ready,
                 history: limiter_model::HistoryState::Ready,
@@ -2710,7 +2729,7 @@ mod tests {
                 lock(&h.app.shared.run).open = None;
                 User
             } else {
-                lock(&h.fake.snapshot).bungie_key = false;
+                lock(&h.fake.snapshot).bungie_on = false;
                 NothingToShow
             };
             h.frame(vec![]);
@@ -2837,7 +2856,7 @@ mod tests {
     }
 
     #[test]
-    fn the_run_window_stays_on_every_page_and_goes_with_the_key() {
+    fn the_run_window_stays_on_every_page_and_goes_with_the_lookups() {
         let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
         open_run(&mut h, 5);
         for page in Page::ALL {
@@ -2848,12 +2867,12 @@ mod tests {
         }
         let closed = |h: &Harness| h.sent().contains(&UiCommand::OpenRun(None));
         assert!(!closed(&h));
-        lock(&h.fake.snapshot).bungie_key = false;
+        lock(&h.fake.snapshot).bungie_on = false;
         h.frame(vec![]);
         assert!(!is_run_open(&mut h));
         assert!(closed(&h), "or its report would still be looked up");
-        // A new key does not bring it back.
-        lock(&h.fake.snapshot).bungie_key = true;
+        // Turning them on again does not bring it back.
+        lock(&h.fake.snapshot).bungie_on = true;
         assert!(!is_run_open(&mut h));
     }
 
@@ -3266,14 +3285,16 @@ mod tests {
     }
 
     #[test]
-    fn without_a_key_home_only_shows_the_connection_and_a_hint() {
+    fn without_lookups_home_only_shows_the_connection_and_a_hint() {
         let began = Instant::now();
         let mut h = Harness::new(Settings::default());
         let shown = texts(&h.frame(vec![]));
         for wanted in ["INSTANCE", "not in one", "Activity and fireteam"] {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
-        assert!(shown.iter().any(|t| t.contains("bungie.net/developer")));
+        assert!(shown
+            .iter()
+            .any(|t| t == "needs Bungie lookups, in General"));
         for hidden in ["BUNGIE", "Fireteam"] {
             assert!(!shown.iter().any(|t| t == hidden), "{shown:?}");
         }
@@ -3293,7 +3314,7 @@ mod tests {
     }
 
     #[test]
-    fn with_a_key_home_shows_what_bungie_says() {
+    fn with_lookups_home_shows_what_bungie_says() {
         let began = Instant::now();
         use limiter_model::{
             BungieActivity, BungieRun, BungieState, BungieStatus, HistoryState, RunDetails,
@@ -3335,7 +3356,7 @@ mod tests {
         };
         {
             let mut snapshot = lock(&h.fake.snapshot);
-            snapshot.bungie_key = true;
+            snapshot.bungie_on = true;
             snapshot.game.running = true;
             // The connection came 10 s after the activity.
             snapshot.instance.since = Instant::now().checked_sub(Duration::from_secs(590));
@@ -3485,69 +3506,50 @@ mod tests {
     }
 
     #[test]
-    fn the_api_key_field_is_masked_and_keeps_nothing() {
-        const KEY: &str = "0123456789abcdef0123456789abcdef";
-        let mut h = Harness::new(Settings::default());
-        h.app.open_page(Page::General);
-        // Scrolls until the field is in view.
-        let mut field = None;
-        for _ in 0..60 {
-            let output = h.frame(vec![
-                Event::PointerMoved(pos2(400.0, 400.0)),
-                Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, -20.0),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Wheel,
-                    modifiers: Modifiers::NONE,
-                },
-            ]);
-            let found = output
-                .shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    Shape::Text(t) if t.galley.job.text == "paste it here" => {
-                        Some(t.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                });
-            field = found.filter(|at| at.y < 600.0);
-            if field.is_some() {
-                break;
+    fn the_switch_for_bungie_lookups_says_if_the_key_is_missing() {
+        const NO_KEY: &str = "the .env file has no usable BUNGIE_API_KEY";
+        let has = |output: &FullOutput, text: &str| texts(output).iter().any(|t| t == text);
+        for (on, key) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut h = Harness::new(Settings::default());
+            h.app.settings.general.bungie_lookups = on;
+            {
+                let mut snapshot = lock(&h.fake.snapshot);
+                snapshot.admin = true;
+                snapshot.bungie_key = key;
+                snapshot.bungie_on = on && key;
             }
-        }
-        for _ in 0..20 {
             h.frame(vec![]);
+            let home = h.frame(vec![]);
+            assert_eq!(has(&home, "Set up"), !(on && key), "{on} {key}");
+            assert_eq!(has(&home, NO_KEY), on && !key, "{on} {key}");
+
+            h.app.open_page(Page::General);
+            let mut general = h.frame(vec![]);
+            // Scrolls until all of it is in view.
+            for _ in 0..80 {
+                general = h.frame(vec![
+                    Event::PointerMoved(pos2(400.0, 400.0)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -20.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert!(has(&general, "Bungie lookups") && !has(&general, "API key"));
+            assert_eq!(has(&general, NO_KEY), on && !key, "{on} {key}");
+            assert_eq!(has(&general, "Get a key"), on && !key, "{on} {key}");
+            let name = if on { TEXT } else { HINT };
+            assert_eq!(text_colors(&general, "Bungie name"), [name]);
+
+            let row = find(&general, "Bungie lookups").center().y;
+            h.sent();
+            h.click(688.0, row);
+            assert_eq!(h.app.settings.general.bungie_lookups, !on);
+            assert!(matches!(&h.sent()[..], [UiCommand::SettingsChanged(_)]));
         }
-        let output = h.frame(vec![]);
-        let at = output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
-                Shape::Text(t) if t.galley.job.text == "paste it here" => {
-                    Some(t.visual_bounding_rect().center())
-                }
-                _ => None,
-            });
-        let at = at.or(field).expect("the field is on the page");
-        h.click(at.x, at.y);
-        h.sent();
-        h.frame(vec![Event::Paste(KEY.into())]);
-        let shown = texts(&h.frame(vec![]));
-        assert!(!shown.iter().any(|t| t.contains("0123")), "{shown:?}");
-        let enter = |pressed| Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
-        h.frame(vec![enter(true)]);
-        h.frame(vec![enter(false)]);
-        let sent = h.sent();
-        let key = limiter_model::Secret::new(KEY);
-        assert_eq!(sent, [UiCommand::SetBungieKey(Some(key))]);
-        assert!(!format!("{sent:?} {:?}", h.app.settings).contains(KEY));
     }
 
     #[test]
@@ -3560,7 +3562,7 @@ mod tests {
                 Tab::Ports,
                 ["27K DL", "The Skip profile never holds ports."],
             ),
-            (Tab::Timing, ["Loadout menu key", "Quick open"]),
+            (Tab::Timing, ["Loadout menu key", "Hover confirm"]),
         ] {
             for (profile, expected) in both.into_iter().zip(expected) {
                 let mut h = Harness::new(Settings::default());
@@ -4011,7 +4013,7 @@ mod tests {
     #[test]
     fn toggles_and_sidebar_react_to_clicks() {
         let mut h = Harness::new(Settings::default());
-        h.click(28.0, 113.0);
+        h.click(28.0, PAGES_TOP + 42.0);
         assert_eq!(h.app.state.page, Page::Modules);
         // 3074 > Buffering, at its place in the reference.
         h.click(680.0, 106.0);
@@ -4068,24 +4070,6 @@ mod tests {
         assert_eq!(h.app.state.capture, None);
     }
 
-    #[test]
-    fn quick_open_is_on_the_timing_tab_of_every_profile() {
-        let mut h = swaps_page(crate::pages::swaps::Tab::Timing);
-        for profile in SwapProfileId::ALL {
-            h.app.state.swaps.profile = profile;
-            let row = find(&h.frame(vec![]), "Quick open").center().y;
-            let before = h.app.settings.swaps.quick_open.enabled;
-            h.click(688.0, row);
-            assert_ne!(h.app.settings.swaps.quick_open.enabled, before);
-            assert!(matches!(&h.sent()[..], [UiCommand::SettingsChanged(_)]));
-        }
-        h.app.settings.swaps.quick_open.enabled = false;
-        let output = h.frame(vec![]);
-        assert_eq!(text_colors(&output, "Inventory open delay"), [HINT]);
-        // Everything is above the lower edge of the other pages.
-        assert!(find(&output, "Inventory open delay").bottom() < 771.0);
-    }
-
     // ---- Sidebar ----
 
     fn text_places(output: &FullOutput) -> Vec<(String, Rect)> {
@@ -4133,7 +4117,8 @@ mod tests {
                 let by = to.min - from.min;
                 assert!((by - vec2(100.0, 0.0)).length() < 0.6, "{page:?} {a}: {by}");
             }
-            let mut wanted: Vec<_> = Page::SIDEBAR.map(|(page, _)| page.title()).into();
+            let mut wanted = vec!["Search"];
+            wanted.extend(Page::SIDEBAR.map(|(page, _)| page.title()));
             wanted.extend(["Collapse", "Hide overlay"]);
             let shown: Vec<_> = names.iter().map(|(name, _)| name.as_str()).collect();
             assert_eq!(shown, wanted);
@@ -4158,7 +4143,7 @@ mod tests {
         let mut h = Harness::with_sidebar(Settings::default());
         for (i, (page, _)) in Page::SIDEBAR.into_iter().enumerate() {
             // On the name.
-            h.click(130.0, 71.0 + 42.0 * i as f32);
+            h.click(130.0, PAGES_TOP + 42.0 * i as f32);
             assert_eq!(h.app.state.page, page);
         }
         h.click(772.0, 24.0);
@@ -4225,7 +4210,7 @@ mod tests {
             let mut h = Harness::with_sidebar(Settings::default());
             h.app.settings.general.sidebar_collapsed = collapsed;
             h.frame(vec![]);
-            for (y, tip) in [(113.0, "Modules"), (767.0, "Hide overlay")] {
+            for (y, tip) in [(PAGES_TOP + 42.0, "Modules"), (767.0, "Hide overlay")] {
                 h.frame(vec![Event::PointerMoved(pos2(28.0, y))]);
                 for _ in 0..15 {
                     h.frame(vec![]);
@@ -4323,7 +4308,7 @@ mod tests {
         let mut h = Harness::new(Settings::default());
         h.app.open_page(Page::Keybinds);
         h.app.state.capture = Some(Capture::Key(KeyTarget::Bind(BindAction::ArmTimer)));
-        h.click(28.0, 71.0);
+        h.click(28.0, PAGES_TOP);
         assert_eq!(h.app.state.page, Page::Home);
         assert_eq!(h.sent(), [UiCommand::CancelCapture]);
     }
@@ -4412,5 +4397,339 @@ mod tests {
     fn cover_crops_the_longer_side() {
         let uv = cover_uv(vec2(200.0, 100.0), vec2(100.0, 100.0));
         assert_eq!(uv, Rect::from_min_max(pos2(0.25, 0.0), pos2(0.75, 1.0)));
+    }
+
+    // ---- Search ----
+
+    fn key(key: egui::Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn press(h: &mut Harness, k: egui::Key) -> FullOutput {
+        h.frame(vec![key(k, Modifiers::NONE)]);
+        h.frame(vec![])
+    }
+
+    fn ctrl_f(h: &mut Harness) {
+        h.frame(vec![key(egui::Key::F, Modifiers::COMMAND)]);
+        h.frame(vec![]);
+    }
+
+    fn type_text(h: &mut Harness, typed: &str) -> FullOutput {
+        h.frame(vec![Event::Text(typed.into())]);
+        h.frame(vec![]);
+        h.frame(vec![])
+    }
+
+    /// Every widget on, so that every card and row can be drawn. `variant`
+    /// covers the rows that exclude each other.
+    fn everything(variant: usize) -> Harness {
+        let mut settings = Settings::default();
+        if variant > 0 {
+            for id in WidgetId::ALL {
+                settings.overlay.widget_mut(id).enabled = true;
+            }
+            settings.overlay.inputs.layout = InputLayout::WasdMouse;
+            settings.overlay.inputs.mouse_pad = true;
+            settings.general.bungie_lookups = true;
+            settings.general.traffic_log = true;
+            let profile = settings.swaps.get_mut(SwapProfileId::Numbered(0));
+            profile.end_on = if variant == 1 {
+                limiter_model::SwapEnd::Time
+            } else {
+                limiter_model::SwapEnd::Sent
+            };
+            profile.order = limiter_model::SwapOrder::Custom;
+        }
+        let h = Harness::new(settings);
+        if variant > 0 {
+            let mut snapshot = lock(&h.fake.snapshot);
+            snapshot.bungie_on = true;
+            snapshot.backups = vec!["backup.json".into()];
+            snapshot.scripts = vec![limiter_model::ScriptInfo {
+                name: "jump.ahk".into(),
+                running: false,
+            }];
+            if variant == 1 {
+                snapshot.instance.since = Some(Instant::now());
+            }
+        }
+        h
+    }
+
+    const VARIANTS: usize = 3;
+
+    /// Where the flash is a few frames after an entry was opened.
+    fn open_entry(h: &mut Harness, entry: &search::Entry) -> (FullOutput, bool) {
+        let ctx = h.ctx.clone();
+        h.frame(vec![]);
+        search::go(&ctx, &mut h.app.state, &h.app.settings, entry.clone());
+        let mut output = h.frame(vec![]);
+        for _ in 0..3 {
+            output = h.frame(vec![]);
+        }
+        let name = format!("{} ({})", entry.name, entry.path());
+        assert_eq!(h.app.state.page, entry.page, "{name}");
+        match entry.tab {
+            search::Tab::None => {}
+            search::Tab::Swaps(tab) => assert_eq!(h.app.state.swaps.tab, tab, "{name}"),
+            search::Tab::Log(tab) => assert_eq!(h.app.state.log.tab, tab, "{name}"),
+        }
+        let (target, rect, clip) = search::flashing(&ctx).unwrap_or_else(|| panic!("no {name}"));
+        let window = Rect::from_min_size(Pos2::ZERO, h.app.size);
+        let seen = clip.intersect(window).expand(0.5);
+        // A card can be taller than the view. Then its top is shown.
+        if rect.height() <= seen.height() {
+            assert!(seen.contains_rect(rect), "{name}: {rect} in {seen}");
+        } else {
+            assert!(seen.y_range().contains(rect.top()), "{name}: {rect}");
+        }
+        let outlined = output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, Shape::Rect(r)
+                if r.rect == rect.shrink(2.0) && r.fill == Color32::TRANSPARENT
+                    && r.stroke.width > 0.0)
+        });
+        assert!(outlined, "no outline for {name} at {rect}");
+        (output, target == entry.targets[0])
+    }
+
+    #[test]
+    fn every_entry_of_the_search_leads_to_its_row_and_flashes_it() {
+        let count = search::index(&lock(&everything(1).fake.snapshot)).len();
+        let mut itself = vec![false; count];
+        for variant in 0..VARIANTS {
+            // With and without the optional rows.
+            let entries = search::index(&lock(&everything(1).fake.snapshot));
+            // One window for all, so that each starts where the last one was.
+            let mut h = everything(variant);
+            for (i, entry) in entries.iter().enumerate() {
+                h.app.state.swaps.profile = SwapProfileId::Numbered(0);
+                itself[i] |= open_entry(&mut h, entry).1;
+            }
+        }
+        let entries = search::index(&lock(&everything(1).fake.snapshot));
+        let never: Vec<String> = entries
+            .iter()
+            .zip(itself)
+            .filter(|(_, itself)| !itself)
+            .map(|(e, _)| format!("{} ({})", e.name, e.path()))
+            .collect();
+        // Every one of them is there in some state.
+        assert!(never.is_empty(), "{never:#?}");
+    }
+
+    #[test]
+    fn every_row_that_a_page_draws_is_found_by_the_search() {
+        use crate::pages::{log, swaps};
+        let mut tabs = vec![search::Tab::None];
+        tabs.extend(
+            [
+                swaps::Tab::Sequence,
+                swaps::Tab::Ports,
+                swaps::Tab::Timing,
+                swaps::Tab::Advanced,
+            ]
+            .map(search::Tab::Swaps),
+        );
+        tabs.extend([log::Tab::Log, log::Tab::Stats, log::Tab::Crashes].map(search::Tab::Log));
+        let mut missing = std::collections::BTreeSet::new();
+        for variant in 0..VARIANTS {
+            for page in Page::ALL {
+                for &tab in &tabs {
+                    let mut h = everything(variant);
+                    match tab {
+                        search::Tab::None if matches!(page, Page::Swaps | Page::Log) => continue,
+                        search::Tab::None => {}
+                        search::Tab::Swaps(t) if page == Page::Swaps => h.app.state.swaps.tab = t,
+                        search::Tab::Log(t) if page == Page::Log => h.app.state.log.tab = t,
+                        _ => continue,
+                    }
+                    h.app.open_page(page);
+                    h.frame(vec![]);
+                    h.frame(vec![]);
+                    let snapshot = lock(&h.fake.snapshot).clone();
+                    let entries = search::index(&snapshot);
+                    let drawn = search::drawn(&h.ctx);
+                    assert!(!drawn.is_empty(), "{page:?}");
+                    for (card, label) in drawn {
+                        // The exceptions: what is wrong right now, and the
+                        // files of the backups.
+                        let backup = card == "Backups" && label == "backup.json";
+                        if label == "Problem" || card == "Problem" || backup {
+                            continue;
+                        }
+                        let target = (card.clone(), label.clone());
+                        let found = search::search(&entries, &label).into_iter().any(|i| {
+                            let e = &entries[i];
+                            // The profile buttons are above every tab.
+                            let any_tab = label == "Swap profiles";
+                            e.page == page && (e.tab == tab || any_tab) && e.targets[0] == target
+                        });
+                        if !found {
+                            missing.insert(format!("{page:?} {tab:?}: {card:?} {label:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    #[test]
+    fn the_search_is_used_with_the_keys() {
+        let mut h = Harness::new(Settings::default());
+        h.frame(vec![]);
+        ctrl_f(&mut h);
+        assert!(h.app.state.search.open);
+        let shown = texts(&type_text(&mut h, "ground skate"));
+        assert!(shown.iter().any(|t| t == "GroundSkate"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Modules"), "{shown:?}");
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.app.state.search.open);
+        // Cleared.
+        ctrl_f(&mut h);
+        let shown = texts(&h.frame(vec![]));
+        assert!(!shown.iter().any(|t| t == "ground skate"), "{shown:?}");
+        let shown = texts(&type_text(&mut h, "zzz"));
+        assert!(shown.iter().any(|t| t == "nothing found"), "{shown:?}");
+        press(&mut h, egui::Key::Enter);
+        assert!(h.app.state.search.open, "nothing to open");
+        press(&mut h, egui::Key::Escape);
+
+        // Down and up choose, Enter opens.
+        let entries = search::index(&AppSnapshot::default());
+        let results = search::search(&entries, "delay");
+        let second = &entries[results[1]];
+        ctrl_f(&mut h);
+        type_text(&mut h, "delay");
+        press(&mut h, egui::Key::ArrowDown);
+        press(&mut h, egui::Key::ArrowDown);
+        press(&mut h, egui::Key::ArrowUp);
+        press(&mut h, egui::Key::Enter);
+        assert!(!h.app.state.search.open);
+        assert_eq!(h.app.state.page, second.page);
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let (target, ..) = search::flashing(&h.ctx).unwrap();
+        assert!(second.targets.contains(&target));
+        assert!(h.sent().is_empty(), "typing did something else");
+    }
+
+    #[test]
+    fn the_list_of_results_scrolls_along_with_the_keys() {
+        let mut h = Harness::new(Settings::default());
+        h.frame(vec![]);
+        ctrl_f(&mut h);
+        type_text(&mut h, "a");
+        let entries = search::index(&AppSnapshot::default());
+        let results = search::search(&entries, "a");
+        for _ in 0..20 {
+            press(&mut h, egui::Key::ArrowDown);
+        }
+        let shown = texts(&h.frame(vec![]));
+        let chosen = &entries[results[20]];
+        assert!(shown.contains(&chosen.path()), "{shown:?}");
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(h.app.state.page, chosen.page);
+    }
+
+    #[test]
+    fn ctrl_f_leaves_captures_and_text_fields_alone() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Keybinds);
+        h.app.state.capture = Some(Capture::Key(KeyTarget::Bind(BindAction::ArmTimer)));
+        h.frame(vec![]);
+        ctrl_f(&mut h);
+        assert!(!h.app.state.search.open);
+        assert!(h.sent().is_empty());
+        // Clicking the field ends the capture, so that typing is not taken.
+        h.click(28.0, 71.0);
+        assert!(h.app.state.search.open);
+        assert_eq!(h.app.state.capture, None);
+        assert_eq!(h.sent(), [UiCommand::CancelCapture]);
+
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Modules);
+        h.frame(vec![]);
+        // 3074 > DL Slow gap, a text field.
+        h.click(644.0, 186.0);
+        h.frame(vec![]);
+        ctrl_f(&mut h);
+        assert!(!h.app.state.search.open);
+    }
+
+    #[test]
+    fn a_collapsed_sidebar_searches_without_opening() {
+        let mut h = Harness::new(Settings::default());
+        h.frame(vec![]);
+        h.click(28.0, 71.0);
+        assert!(h.app.state.search.open);
+        let shown = texts(&type_text(&mut h, "spotify"));
+        assert!(shown.iter().any(|t| t == "Now playing"), "{shown:?}");
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(h.app.state.page, Page::Home);
+        assert!(h.app.settings.general.sidebar_collapsed);
+        assert!(h.sent().is_empty());
+
+        // The same with the names, where the field is in the sidebar.
+        let mut h = Harness::with_sidebar(Settings::default());
+        h.frame(vec![]);
+        h.click(80.0, 71.0);
+        assert!(h.app.state.search.open);
+        type_text(&mut h, "crosshair");
+        press(&mut h, egui::Key::Enter);
+        assert_eq!(h.app.state.page, Page::Crosshair);
+    }
+
+    #[test]
+    fn a_click_on_a_result_opens_it_and_does_not_reach_the_page() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Crosshair);
+        h.frame(vec![]);
+        ctrl_f(&mut h);
+        type_text(&mut h, "spotify");
+        // The second result is over "Show crosshair", which is not switched.
+        h.click(421.0, 150.0);
+        assert!(!h.app.settings.crosshair.enabled);
+        assert!(!h.app.state.search.open);
+        assert_ne!(h.app.state.page, Page::Crosshair);
+        assert!(h.sent().is_empty());
+
+        // A click elsewhere closes.
+        ctrl_f(&mut h);
+        type_text(&mut h, "spotify");
+        h.click(700.0, 700.0);
+        assert!(!h.app.state.search.open);
+    }
+
+    #[test]
+    fn the_flash_ends_and_then_nothing_is_painted_again() {
+        let mut h = Harness::new(Settings::default());
+        h.frame(vec![]);
+        let entries = search::index(&AppSnapshot::default());
+        let i = search::search(&entries, "3074 perma")[0];
+        let ctx = h.ctx.clone();
+        search::go(&ctx, &mut h.app.state, &h.app.settings, entries[i].clone());
+        let mut output = h.frame(vec![]);
+        // 1.5 seconds, of frames that are 0.1 apart.
+        for _ in 0..14 {
+            let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+            assert_eq!(delay, Duration::ZERO);
+            output = h.frame(vec![]);
+        }
+        assert!(search::flashing(&ctx).is_some());
+        for _ in 0..8 {
+            output = h.frame(vec![]);
+        }
+        assert!(search::flashing(&ctx).is_none());
+        let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+        assert!(delay > Duration::from_secs(60), "repaints after {delay:?}");
     }
 }

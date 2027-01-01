@@ -7,6 +7,7 @@ use limiter_model::{
 
 use super::{bind_field, Cx, DAMAGE_75_WARNING};
 use crate::icons::Icon;
+use crate::search;
 use crate::theme::*;
 use crate::widgets::{
     accent_button_at, button_at, click_area, fixed_row, header, is_editing, name_field_at, scroll,
@@ -36,12 +37,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
                 title,
                 HINT,
             );
+            search::mark_section(ui, title, head);
             for (i, action) in actions.into_iter().enumerate() {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
                 if action == BindAction::Module(ModuleId::Damage75) {
                     warning(ui, DAMAGE_75_WARNING);
                 }
                 if !ui.is_rect_visible(rect) {
+                    search::mark(ui, action.label(), rect);
                     continue;
                 }
                 let is_timer = matches!(
@@ -77,6 +80,7 @@ fn tabs(ui: &mut Ui, cx: &mut Cx<'_>) {
     // Eight tabs must fit in the content width.
     let width = (92.0_f32).min(612.0 / count as f32 - 6.0);
     let mut delete = None;
+    search::mark(ui, "Keybind profiles", cx.at(76.0, 62.0, 646.0, 30.0));
     for index in 0..count {
         let rect = cx.at(x, 64.0, width, 26.0);
         x += width + 6.0;

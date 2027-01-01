@@ -2,11 +2,12 @@
 
 use eframe::egui::{vec2, Align2, Rect, Ui, Vec2};
 use limiter_model::{
-    FoundSlots, GameKey, KeyTarget, PixelPoint, PixelTarget, QuickOpenSettings, SwapEnd, SwapOrder,
-    SwapPace, SwapProfile, SwapProfileId, UiCommand, SLOT_COUNT,
+    FoundSlots, GameKey, KeyTarget, PixelPoint, PixelTarget, SwapEnd, SwapOrder, SwapPace,
+    SwapProfile, SwapProfileId, UiCommand, SLOT_COUNT,
 };
 
 use super::{bind_field, Capture, Cx};
+use crate::search;
 use crate::theme::*;
 use crate::widgets::{
     accent_button_at, button_at, click_area, fixed_card, fixed_row, header, segmented_at, text,
@@ -81,6 +82,7 @@ fn profile<'a>(cx: &'a mut Cx<'_>) -> &'a mut SwapProfile {
 }
 
 fn profile_buttons(ui: &Ui, cx: &mut Cx<'_>) {
+    search::mark(ui, "Swap profiles", cx.at(76.0, 62.0, 296.0, 32.0));
     let mut x = 78.0;
     for id in SwapProfileId::ALL {
         let width = if id == SwapProfileId::Skip {
@@ -327,6 +329,7 @@ fn advanced(ui: &mut Ui, cx: &mut Cx<'_>) {
         ("Test detection", UiCommand::FindSlots)
     };
     let button = cx.at(576.0, 214.0, 132.0, 28.0);
+    search::mark(ui, "Test detection", button.expand(4.0));
     let id = ui.scope_id().with("test detection");
     if button_at(ui, id, button, label, true).clicked() {
         cx.send(command);
@@ -386,6 +389,7 @@ fn loadouts(ui: &Ui, cx: &mut Cx<'_>) {
     painter.rect_filled(card, CARD_RADIUS, CARD);
     let title = if by_hand { "By hand" } else { "Loadouts" };
     header(painter, card.min + vec2(14.0, 19.5), title, HINT);
+    search::mark_section(ui, title, card);
     let all = Capture::Pixel(PixelTarget::AllSlots { profile: id });
     let capturing_all = cx.state.capture == Some(all);
     let (note, color) = match (by_hand, capturing_all) {
@@ -403,6 +407,7 @@ fn loadouts(ui: &Ui, cx: &mut Cx<'_>) {
     text(painter, at, Align2::LEFT_CENTER, note, ui_font(11.5), color);
     if by_hand {
         let start = cx.at(576.0, 463.0, 132.0, 28.0);
+        search::mark(ui, "Capture all", start.expand(4.0));
         let label = if capturing_all {
             "Stop capturing"
         } else {
@@ -629,24 +634,6 @@ fn timing(ui: &mut Ui, cx: &mut Cx<'_>) {
         ui_font(11.0),
         HINT,
     );
-
-    const QUICK_OPEN: f32 = 692.0;
-    fixed_card(
-        ui,
-        cx.at(78.0, 658.0, 644.0, 108.0),
-        "Quick open, the same for all profiles",
-    );
-    let quick_open = &mut cx.settings.swaps.quick_open;
-    let (mut enabled, mut delay_ms) = (quick_open.enabled, quick_open.delay_ms);
-    let hint = "open your loadouts whenever you open the inventory";
-    timing_row(ui, cx, QUICK_OPEN, 0, "Quick open", hint, true).toggle(&mut enabled);
-    let hint = "wait before pressing the loadout menu key";
-    timing_row(ui, cx, QUICK_OPEN, 1, "Inventory open delay", hint, enabled).value(
-        &mut delay_ms,
-        Unit::Millis,
-        None,
-    );
-    cx.settings.swaps.quick_open = QuickOpenSettings { enabled, delay_ms };
 }
 
 #[cfg(test)]

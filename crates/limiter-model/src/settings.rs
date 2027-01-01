@@ -17,7 +17,7 @@ pub const SLOT_COUNT: usize = 20;
 pub const SWAP_PROFILE_COUNT: usize = 5;
 /// Version of the settings file. Raise it when a default changes, and replace
 /// the old one in `Settings::migrate`.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// The wishes of Wish Wall, in the order of [`WishWallSettings::wish`].
 pub const WISHES: [&str; 14] = [
     "Ethereal Key (once per account)",
@@ -550,15 +550,6 @@ impl SwapProfile {
     }
 }
 
-settings! {
-    /// Opens the loadouts whenever the user opens the inventory.
-    pub struct QuickOpenSettings {
-        enabled: bool = false;
-        /// Wait between the inventory key and the loadout menu key.
-        delay_ms: u32 = 400, in 0, 10_000;
-    }
-}
-
 /// A position in the game window, in pixels from its top left corner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowPoint {
@@ -616,7 +607,6 @@ settings! {
         /// Destiny's key for opening loadouts from the inventory. Always one
         /// key.
         loadout_key: Chord = Chord::new(["Left"]);
-        quick_open: QuickOpenSettings = QuickOpenSettings::default();
         /// For all profiles. `None` until they were recognised once.
         found_slots: Option<FoundSlots> = None;
     }
@@ -864,8 +854,10 @@ settings! {
         volume: u32 = 30, in 0, 100; // chosen
         /// Custom badge image per module.
         badge_icons: BadgeIcons = BadgeIcons::default();
-        /// The user's `Name#1234`, for lookups at Bungie. The API key is not a
-        /// setting: it must not get into this file or its backups.
+        /// Look up the activity, fireteam and runs at Bungie. The API key is not
+        /// a setting: it must not get into this file or its backups.
+        bungie_lookups: bool = false;
+        /// The user's `Name#1234`, for these lookups.
         bungie_name: String = String::new();
         /// Leave runs that were not completed out of the recent ones.
         completed_runs_only: bool = false;
@@ -911,6 +903,17 @@ impl Settings {
                     }
                     widget["enabled"] = false.into();
                 }
+            }
+        }
+        if version.is_none_or(|version| version < 4) {
+            // There was no switch. Who had set a name wanted the lookups.
+            let general = file.get_mut("general").and_then(|g| g.as_object_mut());
+            if let Some(general) = general {
+                let name = general.get("bungie_name").and_then(|name| name.as_str());
+                let named = name.is_some_and(|name| !name.trim().is_empty());
+                general
+                    .entry("bungie_lookups")
+                    .or_insert_with(|| named.into());
             }
         }
     }

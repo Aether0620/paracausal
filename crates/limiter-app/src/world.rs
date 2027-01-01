@@ -9,7 +9,7 @@ use limiter_core::{Command, ProviderId, Snapshot};
 use limiter_macros::{Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea, SlotSearch};
 use limiter_model::{
     BungieState, CrashLog, DestinyKeys, FileTarget, GameState, Gun, GunPicture, ScreenRect,
-    ScriptInfo, Secret, Settings, UiCommand,
+    ScriptInfo, Settings, UiCommand,
 };
 use limiter_net::NetEvent;
 use limiter_platform::health::Health;
@@ -168,10 +168,6 @@ pub trait World: Send {
     /// Saves the picture, or deletes it.
     fn save_gun_picture(&mut self, gun: Gun, picture: Option<&GunPicture>) -> Outcome;
 
-    /// The saved Bungie API key.
-    fn bungie_key(&mut self) -> Outcome<Option<Secret>>;
-    /// Saves the key encrypted, or deletes it.
-    fn save_bungie_key(&mut self, key: Option<&Secret>) -> Outcome;
     /// Answered with [`Message::Bungie`]. Contacts nobody before the first
     /// command with a key.
     fn bungie(&mut self, command: limiter_bungie::Command);

@@ -81,7 +81,7 @@ impl BungieStatus {
     /// What it means for the user.
     pub fn help(self) -> &'static str {
         match self {
-            Self::NoKey => "enter an API key in General > Bungie",
+            Self::NoKey => "turn on Bungie lookups in General > Bungie",
             Self::NoName => "enter your Bungie name in General > Bungie",
             Self::BadName => "write the name with its number, like Name#1234",
             Self::Waiting => "starts when Destiny runs",

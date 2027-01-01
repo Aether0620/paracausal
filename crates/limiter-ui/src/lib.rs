@@ -1,4 +1,4 @@
-//! Main window, overlay and crosshair of the limiter app.
+//! Main window, overlay and crosshair of the app.
 //!
 //! The UI never touches packets, hotkeys or processes. It draws the
 //! [`limiter_model::AppSnapshot`] a [`Backend`] provides and sends
@@ -11,9 +11,11 @@ mod crosshair;
 mod icons;
 mod images;
 mod inputs;
+mod logo;
 mod now_playing;
 mod overlay;
 mod pages;
+mod search;
 mod status;
 mod theme;
 mod widgets;
@@ -23,5 +25,5 @@ pub use app::{native_options, run, UiApp};
 pub use backend::{Backend, Waker};
 pub use pages::Page;
 
-/// Product name. Placeholder: the final name is not decided.
-pub const APP_NAME: &str = "Limiter";
+/// The name that the user sees, also in the titles of all windows.
+pub const APP_NAME: &str = "Paracausal";

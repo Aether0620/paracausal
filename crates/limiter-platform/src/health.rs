@@ -1,4 +1,4 @@
-//! Numbers about Limiter, Destiny and the PC, to find out what makes the game
+//! Numbers about the app, Destiny and the PC, to find out what makes the game
 //! slow. Only reads, and never asks for more rights than that needs.
 
 use std::time::Duration;

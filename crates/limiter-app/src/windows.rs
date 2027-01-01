@@ -15,7 +15,7 @@ use limiter_macros::{
 };
 use limiter_model::{
     CrashLog, DestinyKeys, FileTarget, FoundKey, GameKey, GameState, Gun, GunPicture, ScreenRect,
-    ScriptInfo, Secret, Settings,
+    ScriptInfo, Settings,
 };
 use limiter_net::Limiter;
 use limiter_platform::ahk::ScriptFolder;
@@ -748,14 +748,6 @@ impl World for WindowsWorld {
         in_background(&self.messages, "gun icons", load, |error| {
             Message::GunIcons(Err(error))
         });
-    }
-
-    fn bungie_key(&mut self) -> Outcome<Option<Secret>> {
-        self.storage.bungie_key()
-    }
-
-    fn save_bungie_key(&mut self, key: Option<&Secret>) -> Outcome {
-        self.storage.save_bungie_key(key)
     }
 
     fn bungie(&mut self, command: limiter_bungie::Command) {

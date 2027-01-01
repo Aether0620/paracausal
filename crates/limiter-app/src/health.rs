@@ -1,7 +1,7 @@
-//! The line that the test log gets once a minute: how much Limiter, Destiny and
-//! the PC use, and what Limiter was doing. To find out what makes the game slow.
+//! The line that the test log gets once a minute: how much the app, Destiny and
+//! the PC use, and what the app was doing. To find out what makes the game slow.
 //!
-//! Only numbers, and names that Limiter itself gives to things. The name of the
+//! Only numbers, and names that the app itself gives to things. The name of the
 //! graphics card is the only one from the PC.
 
 use std::collections::BTreeMap;
@@ -88,7 +88,7 @@ pub fn engine(ports: impl IntoIterator<Item = (Port, limiter_net::Health)>) -> V
     Value::Object(ports.collect())
 }
 
-/// What Windows says about a window, which can differ from what Limiter thinks.
+/// What Windows says about a window, which can differ from what the app thinks.
 pub fn real_window(real: Option<RealWindow>) -> Value {
     real.map_or(Value::Null, |real| {
         let place = real.place;
@@ -113,7 +113,7 @@ pub fn line(
     engine: Option<Value>,
 ) -> Fields {
     let own = health.own;
-    let mut limiter = json!({
+    let mut app = json!({
         "handles": own.handles,
         "gdi": own.gdi,
         "user": own.user,
@@ -121,10 +121,10 @@ pub fn line(
         "cpu_ms": milliseconds(own.cpu),
     });
     if let Some(used) = health.memory {
-        limiter["private_mb"] = megabytes(used.private);
-        limiter["working_set_mb"] = megabytes(used.working_set);
+        app["private_mb"] = megabytes(used.private);
+        app["working_set_mb"] = megabytes(used.working_set);
     }
-    let mut fields = vec![("limiter", limiter)];
+    let mut fields = vec![("app", app)];
     fields.extend(health.game.map(|game| ("destiny", memory(game))));
     fields.extend(health.system.map(|(used, all)| {
         let system = json!({"used_mb": megabytes(used), "all_mb": megabytes(all)});
@@ -132,7 +132,7 @@ pub fn line(
     }));
     fields.extend(health.gpu.map(|gpu| {
         let mut card = json!({"name": gpu.name});
-        for (name, bytes) in [("used_mb", gpu.used), ("limiter_mb", gpu.own)] {
+        for (name, bytes) in [("used_mb", gpu.used), ("app_mb", gpu.own)] {
             if let Some(bytes) = bytes {
                 card[name] = megabytes(bytes);
             }
@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(
             text(&line),
             concat!(
-                r#""limiter":{"cpu_ms":1234.0,"gdi":20,"handles":700,"private_mb":123.5,"#,
+                r#""app":{"cpu_ms":1234.0,"gdi":20,"handles":700,"private_mb":123.5,"#,
                 r#""threads":40,"user":30,"working_set_mb":50.0},"#,
                 r#""destiny":{"private_mb":123.5,"working_set_mb":50.0},"#,
                 r#""memory":{"all_mb":16000.0,"used_mb":8000.0},"#,
@@ -297,7 +297,7 @@ mod tests {
 
         let line = super::line(Health::default(), &[], &Counts::default(), &on, None);
         let names: Vec<_> = line.iter().map(|(name, _)| *name).collect();
-        let expected = ["limiter", "windows", "packets", "controller", "on"];
+        let expected = ["app", "windows", "packets", "controller", "on"];
         assert_eq!(names, expected);
     }
 }

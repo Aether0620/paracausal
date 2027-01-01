@@ -47,20 +47,26 @@ impl Worker {
                         Some(due) => queue.recv_deadline(due),
                         None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
                     };
+                    // Who set an account has forgotten the state, so it is told again.
+                    let mut told = true;
+                    let mut command = |tracker: &mut Tracker, command: Command| {
+                        told &= !matches!(command, Command::Account { .. });
+                        tracker.command(command);
+                    };
                     match first {
-                        Ok(command) => tracker.command(command),
+                        Ok(first) => command(&mut tracker, first),
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => return,
                     }
                     loop {
                         match queue.try_recv() {
-                            Ok(command) => tracker.command(command),
+                            Ok(next) => command(&mut tracker, next),
                             Err(TryRecvError::Empty) => break,
                             Err(TryRecvError::Disconnected) => return,
                         }
                     }
                     due = tracker.step(Now::read());
-                    if *tracker.state() != published {
+                    if !told || *tracker.state() != published {
                         published = tracker.state().clone();
                         publish(published.clone());
                     }

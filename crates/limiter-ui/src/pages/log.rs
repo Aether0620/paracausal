@@ -6,6 +6,7 @@ use eframe::egui::{pos2, vec2, Align2, Color32, Rect, Ui, UiBuilder};
 use limiter_model::{LogCause, LogChange, LogRow, Port, UiCommand};
 
 use super::Cx;
+use crate::search;
 use crate::theme::*;
 use crate::widgets::{
     button_at, bytes, fixed_row, header, scroll, scroll_area, scrollbar, segmented_at, text,
@@ -86,7 +87,7 @@ fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
         row.translate(vec2(0.0, 40.0)),
         true,
         "Test log",
-        "writes what Limiter does to a file. Saved only on this PC",
+        "writes what the app does to a file. Saved only on this PC",
         true,
     );
     row.toggle(&mut cx.settings.general.test_log);
@@ -108,6 +109,7 @@ fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
         cx.send(UiCommand::PauseTraffic(paused));
     }
 
+    search::mark(ui, "Log filter", cx.at(78.0, 234.0, 638.0, 32.0));
     segmented_at(
         ui,
         ui.scope_id().with("log port"),
@@ -211,6 +213,7 @@ fn stats(ui: &Ui, cx: &mut Cx<'_>) {
     if button_at(ui, ui.scope_id().with("reset stats"), reset, "Reset", true).clicked() {
         cx.send(UiCommand::ResetStats);
     }
+    search::mark(ui, "Reset stats", reset.expand(4.0));
     let painter = ui.painter();
     for (i, port) in Port::ALL.into_iter().enumerate() {
         let area = cx.at(80.0, 126.0 + 132.0 * i as f32, 634.0, 98.0);
@@ -228,6 +231,8 @@ fn stats(ui: &Ui, cx: &mut Cx<'_>) {
         ];
         for (n, (label, value)) in cells.into_iter().enumerate() {
             let left = area.min + vec2(14.0 + 206.0 * (n % 3) as f32, 28.0 + 42.0 * (n / 3) as f32);
+            let cell = Rect::from_min_size(left - vec2(8.0, 14.0), vec2(200.0, 28.0));
+            search::mark(ui, label, cell);
             text(
                 painter,
                 left,
@@ -261,6 +266,7 @@ fn crashes(ui: &mut Ui, cx: &mut Cx<'_>) {
     let logs = cx.snapshot.crash_logs.clone();
     let list = cx.at(80.0, 104.0, 200.0, 667.0);
     let view = cx.at(292.0, 104.0, 422.0, 667.0);
+    search::mark(ui, "Crash logs", list.union(view));
     if logs.is_empty() {
         let area = list.union(view);
         card(ui, area);

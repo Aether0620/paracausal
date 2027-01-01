@@ -37,6 +37,7 @@ struct Fake {
     fail: Vec<&'static str>,
     panic: Vec<&'static str>,
     saved: Option<Settings>,
+    /// What was in the file `.env`.
     key: Option<Secret>,
     bungie: Vec<limiter_bungie::Command>,
     /// Held by the user, besides W.
@@ -391,15 +392,6 @@ impl World for FakeWorld {
     fn crash_logs(&mut self) -> Vec<CrashLog> {
         Vec::new()
     }
-    fn bungie_key(&mut self) -> Outcome<Option<Secret>> {
-        self.get().call("bungie key", String::new())?;
-        Ok(self.get().key.clone())
-    }
-    fn save_bungie_key(&mut self, key: Option<&Secret>) -> Outcome {
-        self.get().call("save bungie key", String::new())?;
-        self.get().key = key.cloned();
-        Ok(())
-    }
     fn bungie(&mut self, command: limiter_bungie::Command) {
         self.get().bungie.push(command);
     }
@@ -437,6 +429,7 @@ impl Test {
             settings,
             bests: Bests::new(),
             admin,
+            bungie_key: world.get().key.take(),
             problems: Vec::new(),
         };
         let controller = Controller::new(Box::new(world.clone()), shared.clone(), start, now);
@@ -1120,87 +1113,99 @@ fn the_instance_display_follows_the_30k_connection() {
     assert_eq!(test.snapshot().instance.server, None);
 }
 
-#[test]
-fn bungie_is_left_alone_without_a_key() {
-    use limiter_bungie::Command::{Account, Playing, Refresh};
-    let mut test = Test::new(Settings::default());
-    let mut settings = Settings::default();
-    settings.general.bungie_name = "Me#0042".into();
-    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+/// Everything that would make the app ask Bungie something.
+fn ask_bungie(test: &mut Test) {
     test.ui(UiCommand::RefreshBungie);
     test.ui(UiCommand::OpenRun(Some(5)));
     test.ui(UiCommand::OpenPlayer(Some(1)));
-    test.world.get().game = GameState::default();
-    test.wait(LOOK_CLOSED);
-    assert_eq!(test.world.get().bungie, []);
+    for running in [false, true] {
+        test.world.get().game.running = running;
+        test.wait(LOOK_CLOSED);
+    }
+}
 
-    let key = Secret::new("0123456789abcdef0123456789abcdef");
+fn a_bungie_answer() -> Message {
+    Message::Bungie(BungieState {
+        fireteam: Some(vec!["Friend".into()]),
+        ..BungieState::default()
+    })
+}
+
+#[test]
+fn bungie_is_left_alone_without_the_switch_or_a_key() {
+    for (key, lookups) in [(None, false), (None, true), (Some(Secret::new(KEY)), false)] {
+        let mut settings = Settings::default();
+        settings.general.bungie_lookups = lookups;
+        settings.general.bungie_name = "Me#0042".into();
+        let mut test = Test::with(settings, true, |f| f.key = key.clone());
+        change(&mut test, |s| s.general.bungie_name = "You#0042".into());
+        ask_bungie(&mut test);
+        test.controller.message(a_bungie_answer(), test.now);
+        assert_eq!(test.world.get().bungie, [], "{key:?} {lookups}");
+        let snapshot = test.snapshot();
+        assert_eq!(*snapshot.bungie, BungieState::default());
+        assert_eq!(
+            (snapshot.bungie_key, snapshot.bungie_on),
+            (key.is_some(), false)
+        );
+    }
+}
+
+#[test]
+fn the_switch_starts_and_stops_the_bungie_lookups() {
+    use limiter_bungie::Command::{Account, OpenPlayer, OpenRun, Playing, Refresh};
+    let key = Secret::new(KEY);
+    let mut settings = Settings::default();
+    settings.general.bungie_lookups = true;
     let account = |key: Option<&Secret>, name: &str| Account {
         key: key.cloned(),
         name: name.into(),
     };
-    test.ui(UiCommand::SetBungieKey(Some(key.clone())));
-    let sent = std::mem::take(&mut test.world.get().bungie);
-    let expected = [account(Some(&key), "Me#0042"), Playing(false), Refresh];
-    assert_eq!(sent, expected);
+    let sent = |test: &Test| std::mem::take(&mut test.world.get().bungie);
+    let mut test = Test::with(settings, true, |f| f.key = Some(key.clone()));
+    assert_eq!(sent(&test), [account(Some(&key), ""), Playing(true)]);
+    // Not "no key" until the first answer.
+    assert_eq!(
+        test.snapshot().bungie.status,
+        limiter_model::BungieStatus::Loading
+    );
+    change(&mut test, |s| s.general.bungie_name = "Me#0042".into());
+    let started = [account(Some(&key), "Me#0042"), Playing(true), Refresh];
+    assert_eq!(sent(&test), started);
     for run in [Some(5), None] {
         test.ui(UiCommand::OpenRun(run));
-        let sent = std::mem::take(&mut test.world.get().bungie);
-        assert_eq!(sent, [limiter_bungie::Command::OpenRun(run)]);
+        assert_eq!(sent(&test), [OpenRun(run)]);
     }
     for player in [Some(1), None] {
         test.ui(UiCommand::OpenPlayer(player));
-        let sent = std::mem::take(&mut test.world.get().bungie);
-        assert_eq!(sent, [limiter_bungie::Command::OpenPlayer(player)]);
+        assert_eq!(sent(&test), [OpenPlayer(player)]);
     }
-    let state = BungieState {
-        fireteam: Some(vec!["Friend".into()]),
-        ..BungieState::default()
-    };
-    let message = Message::Bungie(state);
-    test.controller.message(message, test.now);
+    change(&mut test, |s| s.general.volume = 1);
+    assert_eq!(sent(&test), []);
+    test.controller.message(a_bungie_answer(), test.now);
     assert!(test.snapshot().bungie.fireteam.is_some());
-    let saved = serde_json::to_string(test.world.get().saved.as_ref().unwrap()).unwrap();
-    assert!(!saved.contains(key.expose()) && saved.contains("Me#0042"));
-    assert!(!format!("{:?}", test.snapshot()).contains(key.expose()));
 
-    // A mistake changes nothing and is not repeated in the message.
-    test.ui(UiCommand::SetBungieKey(Some(Secret::new("my key!"))));
-    let snapshot = test.snapshot();
-    assert!(snapshot.bungie_key && test.world.get().bungie.is_empty());
-    assert!(!snapshot.errors[0].message.contains("my key!"));
-
-    // Removed: what was known is gone, and late answers do not bring it back.
-    test.ui(UiCommand::SetBungieKey(None));
-    let late = Message::Bungie(BungieState {
-        fireteam: Some(Vec::new()),
-        ..BungieState::default()
-    });
-    test.controller.message(late, test.now);
+    // Off: what was known is gone, and late answers do not bring it back.
+    change(&mut test, |s| s.general.bungie_lookups = false);
+    assert_eq!(sent(&test), [account(None, "Me#0042")]);
+    test.controller.message(a_bungie_answer(), test.now);
     assert_eq!(*test.snapshot().bungie, BungieState::default());
-    assert!(!test.snapshot().bungie_key);
-    assert_eq!(test.world.get().key, None);
-    let sent = std::mem::take(&mut test.world.get().bungie);
-    assert_eq!(sent, [account(None, "Me#0042")]);
-    test.ui(UiCommand::RefreshBungie);
-    assert_eq!(test.world.get().bungie, []);
-}
+    assert!(!test.snapshot().bungie_on);
+    ask_bungie(&mut test);
+    assert_eq!(sent(&test), []);
 
-#[test]
-fn a_saved_bungie_key_is_used_from_the_start() {
-    use limiter_bungie::Command::{Account, Playing};
-    let key = Secret::new("0123456789abcdef0123456789abcdef");
-    let test = Test::with(Settings::default(), true, |f| f.key = Some(key.clone()));
-    let name = String::new();
-    let account = Account {
-        key: Some(key),
-        name,
-    };
-    assert_eq!(test.world.get().bungie, [account, Playing(true)]);
+    change(&mut test, |s| s.general.bungie_lookups = true);
+    assert_eq!(sent(&test), started);
+    assert!(test.snapshot().bungie_on);
+    assert_eq!(
+        test.snapshot().bungie.status,
+        limiter_model::BungieStatus::Loading
+    );
 
-    let mut test = Test::with(Settings::default(), true, |f| f.fail = vec!["bungie key"]);
-    assert_eq!(test.world.get().bungie, []);
-    assert_eq!(test.snapshot().errors.len(), 1);
+    // The key is kept out of what is saved and shown.
+    let saved = serde_json::to_string(test.world.get().saved.as_ref().unwrap()).unwrap();
+    assert!(!saved.contains(KEY) && saved.contains("Me#0042"));
+    assert!(!format!("{:?}", test.snapshot()).contains(KEY));
 }
 
 /// From a packet to what the overlay reads.
@@ -2166,7 +2171,7 @@ fn end_of_damage_75(test: &mut Test, within: Duration) -> String {
         assert!(test.now < end, "it goes on");
         test.wait(Duration::from_millis(100));
     }
-    // Long enough to read it in the game, and in Limiter until it is dismissed.
+    // Long enough to read it in the game, and in the app until it is dismissed.
     test.wait(Duration::from_secs(10));
     let text = test.controller.macros.damage_75.status().text;
     assert_eq!(test.last_note(), text);
@@ -2577,34 +2582,6 @@ fn a_crash_during_a_smooth_release_frees_the_uploads() {
     let state = world.get();
     assert!(state.held.is_empty());
     assert_eq!(left_on(Vec::new(), &state.commands), []);
-}
-
-#[test]
-fn quick_open_gives_way_to_the_other_input_macros() {
-    let mut settings = ready_settings();
-    settings.swaps.quick_open.enabled = true;
-    let inventory = |test: &mut Test| {
-        let event = HotkeyEvent::Input {
-            key: Key::from_name("F1").unwrap(),
-            down: true,
-            cursor: (0, 0),
-        };
-        test.controller.hotkey(event, test.now);
-    };
-    let mut test = Test::with(settings.clone(), true, prepare);
-    inventory(&mut test);
-    assert!(test.running(MacroId::QuickOpen));
-    for (id, module, _) in ALONE {
-        // It is about to press something.
-        let mut test = Test::with(settings.clone(), true, prepare);
-        inventory(&mut test);
-        test.fire(bind(module));
-        assert!(test.running(id));
-        assert!(!test.running(MacroId::QuickOpen), "before {id:?}");
-        // The user opens the inventory during the other one.
-        inventory(&mut test);
-        assert!(!test.running(MacroId::QuickOpen), "during {id:?}");
-    }
 }
 
 /// Runs 75 Damage until the inventory is open, and stops it.
@@ -3112,7 +3089,7 @@ fn assert_kept(test: &mut Test, what: &str) {
 #[test]
 fn loadouts_are_found_saved_and_used() {
     let mut test = before_search();
-    // The user has clicked the button in Limiter's window.
+    // The user has clicked the button in the app's window.
     test.focus(false);
     assert_eq!(test.snapshot().slot_search, None);
     test.calls();
@@ -3389,24 +3366,10 @@ fn a_search_and_the_other_input_macros_exclude_each_other() {
 #[test]
 fn what_starts_by_itself_gives_way_to_a_search() {
     let mut settings = ready_settings();
-    settings.swaps.quick_open.enabled = true;
     settings.modules.dialogue_skip.enabled = true;
     let mut test = Test::with(settings, true, prepare);
-    let inventory = |test: &mut Test| {
-        let event = HotkeyEvent::Input {
-            key: Key::from_name("F1").unwrap(),
-            down: true,
-            cursor: (0, 0),
-        };
-        test.controller.hotkey(event, test.now);
-    };
-    inventory(&mut test);
-    assert!(test.running(MacroId::QuickOpen));
     test.ui(UiCommand::FindSlots);
     assert!(test.running(MacroId::SlotFinder));
-    assert!(!test.running(MacroId::QuickOpen));
-    inventory(&mut test);
-    assert!(!test.running(MacroId::QuickOpen));
     let remote = ([1, 2, 3, 4], 30_000).into();
     test.engine(ProviderId::Tcp30k, EngineEvent::NewInstance { remote });
     assert!(!test.running(MacroId::Dialogue));
@@ -3859,6 +3822,7 @@ struct Logged {
 impl Logged {
     fn new(mut settings: Settings) -> Self {
         settings.general.test_log = true;
+        settings.general.bungie_lookups = true;
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("TestLogs").join("log.jsonl");
         let test = Test::with(settings, true, |fake| {
@@ -4152,7 +4116,7 @@ fn the_test_log_has_blocks_windows_and_the_game() {
     // All of them, unlike on the Log page.
     assert_eq!(get("window", "window").len(), 40);
     assert_eq!(get("window", "reason")[0], "game started");
-    assert_eq!(get("limiter_window", "focused"), [true, false]);
+    assert_eq!(get("app_window", "focused"), [true, false]);
     assert_eq!(get("game", "running"), [false, true]);
     assert_eq!(get("game", "window")[1], serde_json::json!([1920, 1080]));
 }
@@ -4162,7 +4126,6 @@ fn nothing_about_the_user_gets_into_the_test_log() {
     let mut settings = ready_settings();
     settings.general.bungie_name = "Somebody#4321".into();
     settings.general.background = Some(r"C:\Users\somebody\picture.png".into());
-    settings.swaps.quick_open.enabled = true;
     let mut log = Logged::new(settings);
     let test = &mut log.test;
     let cursor = (54321, 65432);

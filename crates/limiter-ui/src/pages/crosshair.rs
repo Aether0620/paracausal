@@ -5,6 +5,7 @@ use limiter_model::{CrosshairStyle, FileTarget, Rgb, UiCommand};
 
 use super::Cx;
 use crate::overlay::lock;
+use crate::search;
 use crate::theme::*;
 use crate::widgets::{
     button_at, click_area, color_popup, file_name, fixed_card, fixed_row, header, text,
@@ -58,8 +59,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
 fn card(ui: &Ui, cx: &Cx<'_>, y: f32, height: f32, title: &str) {
     let left = cx.origin + vec2(82.0, y - 10.5);
     header(ui.painter(), left, title, cx.accent.readable(HINT));
-    ui.painter()
-        .rect_filled(cx.at(80.0, y, 375.0, height), CARD_RADIUS, CARD);
+    let rect = cx.at(80.0, y, 375.0, height);
+    ui.painter().rect_filled(rect, CARD_RADIUS, CARD);
+    search::mark_section(ui, title, rect.with_min_y(rect.top() - 18.0));
 }
 
 fn row<'u>(

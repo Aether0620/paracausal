@@ -219,7 +219,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         card.note(
             "It starts with any energy weapon equipped and equips Duality first. If Duality or \
              Lorentz Driver is missing, it stops, releases the ports and says so, over the game \
-             and in Limiter.",
+             and in the app.",
         );
         card.note(
             "Only the first round looks at the screen. Later rounds click the same places with \
@@ -227,7 +227,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
              and start it again.",
         );
         card.note(
-            "To recognise the guns, Limiter gets six pictures of them from www.bungie.net the \
+            "To recognise the guns, the app gets six pictures of them from www.bungie.net the \
              first time you look at this or start 75 Damage, and keeps them. No API key is \
              needed or sent.",
         );

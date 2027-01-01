@@ -51,7 +51,6 @@ pub enum MacroId {
     SlotFinder,
     /// Game Pause.
     Throttle,
-    QuickOpen,
     Capture,
     Activity,
     Run,
@@ -59,7 +58,7 @@ pub enum MacroId {
 }
 
 impl MacroId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::Swap,
         Self::Load,
         Self::SmoothRelease,
@@ -69,7 +68,6 @@ impl MacroId {
         Self::Damage75,
         Self::SlotFinder,
         Self::Throttle,
-        Self::QuickOpen,
         Self::Capture,
         Self::Activity,
         Self::Run,

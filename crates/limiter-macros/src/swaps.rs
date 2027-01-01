@@ -196,13 +196,8 @@ pub struct MenuTiming {
     pub inventory_key: Input,
     /// Destiny's key for opening loadouts from the inventory.
     pub loadout_key: Input,
-    /// How many times BobLimt presses the loadout key. A swap presses it once, and
-    /// again only while the page is not open.
-    pub loadout_presses: u8,
     /// How long each key is held, but at least 70 ms.
     pub key_hold: Duration,
-    /// Wait after each of `loadout_presses`.
-    pub loadout_key_gap: Duration,
     /// How long to look for the open inventory before it goes on without having
     /// seen it. `None` = 600 ms, as a swap does.
     pub inventory_watch: Option<Duration>,
@@ -229,9 +224,7 @@ impl Default for MenuTiming {
         Self {
             inventory_key: Input::Key(0x70), // F1
             loadout_key: Input::Key(0x25),   // Left arrow
-            loadout_presses: 5,
             key_hold: Duration::ZERO,
-            loadout_key_gap: Duration::from_millis(15),
             inventory_watch: None,
             inventory_settle: Duration::from_millis(100),
             loadout_settle: Duration::from_millis(150),
@@ -1597,7 +1590,7 @@ impl SwapMacro {
             // 30K alone does not tell: not every send is recognised.
             _ if !shown && (self.paced() || self.watching()) => (
                 EndReason::Completed,
-                "Swap ended. Limiter could not tell whether the loadouts changed.",
+                "Swap ended. The app could not tell whether the loadouts changed.",
             ),
             _ => (EndReason::Completed, "Swap done."),
         };

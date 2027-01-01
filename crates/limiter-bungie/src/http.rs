@@ -102,7 +102,7 @@ impl WinHttp {
             let proxy = WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
             // SAFETY: all texts are constant.
             let session = Handle::new(unsafe {
-                WinHttpOpen(w!("Limiter"), proxy, PCWSTR::null(), PCWSTR::null(), 0)
+                WinHttpOpen(w!("Paracausal"), proxy, PCWSTR::null(), PCWSTR::null(), 0)
             })?;
             // SAFETY: the handle is open.
             unsafe {
@@ -297,7 +297,13 @@ mod tests {
         let none = PCWSTR::null();
         // SAFETY: the texts are constant, and each handle outlives the next one.
         let (session, connection, handle) = unsafe {
-            let raw = WinHttpOpen(w!("Limiter"), WINHTTP_ACCESS_TYPE_NO_PROXY, none, none, 0);
+            let raw = WinHttpOpen(
+                w!("Paracausal"),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                none,
+                none,
+                0,
+            );
             let session = Handle::new(raw).unwrap();
             let raw = WinHttpConnect(session.0, w!("127.0.0.1"), port, 0);
             let connection = Handle::new(raw).unwrap();

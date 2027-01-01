@@ -1,11 +1,17 @@
 //! Behaviour, appearance, Bungie and backups.
 
 use eframe::egui::Ui;
-use limiter_model::{FileTarget, GeneralSettings, ImageFit, ModuleId, Secret, UiCommand};
+use limiter_model::{FileTarget, GeneralSettings, ImageFit, ModuleId, UiCommand};
 
-use super::{color_row, file_buttons, instance::KEY_PAGE, Cx};
+use super::{color_row, file_buttons, Cx};
 use crate::overlay::lock;
+use crate::theme::{HINT, WARNING};
 use crate::widgets::{file_name, section};
+
+/// Where the user gets an API key.
+const KEY_PAGE: &str = "https://www.bungie.net/developer";
+/// Shown while the lookups are switched on but cannot work.
+pub const NO_KEY: &str = "the .env file has no usable BUNGIE_API_KEY";
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
@@ -47,7 +53,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         ) {
             g.background = None;
         }
-        row.long_hint(&state, crate::theme::HINT);
+        row.long_hint(&state, HINT);
         card.row_if(g.background.is_some(), "Image fit", "")
             .segmented(
                 &mut g.background_fit,
@@ -68,7 +74,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         ) {
             g.tick_sound = None;
         }
-        row.long_hint(&sound, crate::theme::HINT);
+        row.long_hint(&sound, HINT);
         let has_sound = g.tick_sound.is_some();
         let mut volume = g.volume as f32;
         let shown = format!("{}%", g.volume);
@@ -97,43 +103,41 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             ModuleId::ALL.iter().map(|m| (m.label(), *m)),
         );
         let hint = icon.as_deref().map_or("custom image per module", file_name);
-        row.long_hint(hint, crate::theme::HINT);
+        row.long_hint(hint, HINT);
     });
 
     section(ui, accent, "Bungie", |card| {
-        let mut row = card.row("API key", "");
-        if row.button_if("Remove", snapshot.bungie_key).clicked() {
-            commands.push(UiCommand::SetBungieKey(None));
-        }
-        let shown = if snapshot.bungie_key {
-            "saved"
-        } else {
-            "paste it here"
+        let mut row = card.row("Bungie lookups", "");
+        row.toggle(&mut g.bungie_lookups);
+        let on = g.bungie_lookups;
+        let no_key = on && !snapshot.bungie_key;
+        let (state, color) = match on {
+            _ if no_key => (NO_KEY, WARNING),
+            true => (snapshot.bungie.status.label(), HINT),
+            false => ("activity, fireteam and recent runs on the Home page", HINT),
         };
-        if let Some(key) = row.secret_field(200.0, shown) {
-            if !key.trim().is_empty() {
-                commands.push(UiCommand::SetBungieKey(Some(Secret::new(key))));
-            }
-        }
-        let status = snapshot.bungie.status;
-        if snapshot.bungie_key {
-            row.long_hint(status.label(), crate::theme::HINT);
-        }
-        let mut row = card.row("Bungie name", "with its number, like Name#1234");
+        row.long_hint(state, color);
+        let mut row = card.row_if(on, "Bungie name", "with its number, like Name#1234");
         let name = g.bungie_name.clone();
         let shown = if name.is_empty() { "not set" } else { &name };
         if let Some(name) = row.text_field(200.0, shown, &name) {
             g.bungie_name = name.trim().to_owned();
         }
-        let mut row = card.row("Get a key", "");
-        if row.button("Copy link").clicked() {
-            row.ui.ctx().copy_text(KEY_PAGE.to_owned());
+        if no_key {
+            let mut row = card.row("Get a key", "");
+            if row.button("Copy link").clicked() {
+                row.ui.ctx().copy_text(KEY_PAGE.to_owned());
+            }
+            row.long_hint(KEY_PAGE, HINT);
+            card.warning(
+                "Put the line BUNGIE_API_KEY=your key into a file named .env beside \
+                 paracausal.exe, and start the app again.",
+            );
         }
-        row.long_hint(KEY_PAGE, crate::theme::HINT);
         card.note(
-            "Optional, for the activity, fireteam and recent runs on the Home page. Limiter then \
-             asks bungie.net, and only looks things up. Without a key it looks nothing up. The \
-             key is stored encrypted for your Windows account, not in the settings or backups.",
+            "Optional. While this is on, the app asks bungie.net, and only looks things up. While \
+             it is off, it looks nothing up. The key comes from the file .env beside \
+             paracausal.exe, which is read when the app starts.",
         );
     });
 

@@ -11,7 +11,7 @@ use crate::widgets::click_area;
 
 const HEIGHT: f32 = 20.0;
 const GAP: f32 = 6.0;
-const NO_ADMIN: &str = "Limiter does not run as administrator, so nothing can be captured. \
+const NO_ADMIN: &str = "The app does not run as administrator, so nothing can be captured. \
                         Close it and start it again, and choose Yes when Windows asks.";
 
 const PAUSED: &str =
@@ -55,7 +55,7 @@ fn chips(snapshot: &AppSnapshot, accent: Accent) -> [Chip; 3] {
             }
         },
         if snapshot.admin {
-            chip("Admin", on, false, "Limiter runs as administrator.")
+            chip("Admin", on, false, "The app runs as administrator.")
         } else {
             chip("No admin", WARNING, true, NO_ADMIN)
         },

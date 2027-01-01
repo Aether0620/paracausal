@@ -176,7 +176,7 @@ impl AppWindow {
     }
 }
 
-/// What one of Limiter's windows did since the last line of the test log.
+/// What one of the app's windows did since the last line of the test log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowNumbers {
     pub name: &'static str,
@@ -420,8 +420,10 @@ pub struct AppSnapshot {
     pub run_timer: TimerState,
     pub run_best: Option<Duration>,
     pub instance: InstanceState,
-    /// Whether there is a Bungie API key. The key itself is never in here.
+    /// Whether there is a usable Bungie API key. The key itself is never in here.
     pub bungie_key: bool,
+    /// Whether things are looked up at Bungie: with a key, and switched on.
+    pub bungie_on: bool,
     /// Shared, so that a snapshot stays cheap to clone.
     pub bungie: Arc<BungieState>,
     pub first_input_timer: TimerState,

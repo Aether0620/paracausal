@@ -58,10 +58,10 @@ mod real {
     };
 
     const WIDGETS: [&str; 4] = [
-        "Limiter Overlay: Logo",
-        "Limiter Overlay: Module badges",
-        "Limiter Overlay: Net monitor",
-        "Limiter Crosshair",
+        "Paracausal Overlay: Logo",
+        "Paracausal Overlay: Module badges",
+        "Paracausal Overlay: Net monitor",
+        "Paracausal Crosshair",
     ];
     /// A window as preview 6 made it, which the user could see in the game.
     const LIKE_PREVIEW_6: &str = "limiter screen test, as in preview 6";
@@ -634,7 +634,7 @@ mod real {
     fn repaints(fake: &Fake) -> Vec<String> {
         let mut failed = Vec::new();
         let time = Duration::from_secs(3);
-        let main = HWND(find("Limiter").expect("the main window") as _);
+        let main = HWND(find(limiter_ui::APP_NAME).expect("the main window") as _);
         // Only ever to a window of this test.
         assert_eq!(process_of(main), std::process::id());
 

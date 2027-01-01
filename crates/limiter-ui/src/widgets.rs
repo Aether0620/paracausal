@@ -11,6 +11,7 @@ use eframe::egui::{
 use limiter_model::Rgb;
 
 use crate::icons::Icon;
+use crate::search;
 use crate::theme::*;
 
 pub const ROW_HEIGHT: f32 = 40.0;
@@ -89,6 +90,7 @@ pub fn text_wrapped(
 
 /// A spaced uppercase header, centred vertically on `left_center`.
 pub fn header(painter: &Painter, left_center: Pos2, title: &str, color: Color32) {
+    search::heading(painter.ctx(), title);
     let format = egui::TextFormat {
         font_id: ui_font(10.0),
         color,
@@ -334,7 +336,6 @@ fn text_field_at(
     shown: &str,
     initial: &str,
     enabled: bool,
-    masked: bool,
 ) -> Option<String> {
     ui.painter().rect_filled(rect, FIELD_RADIUS, FIELD);
     let draft: Option<String> = ui.data(|d| d.get_temp(id));
@@ -362,7 +363,6 @@ fn text_field_at(
         rect.shrink2(vec2(8.0, 0.0)),
         TextEdit::singleline(&mut draft)
             .id(id)
-            .password(masked)
             .font(mono(12.0))
             .text_color(TEXT)
             .frame(Frame::NONE)
@@ -370,10 +370,6 @@ fn text_field_at(
             .cursor_at_end(true)
             .char_limit(200),
     );
-    if masked && !response.has_focus() {
-        // The undo history has the text as well.
-        ui.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
-    }
     if response.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
         let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
@@ -390,7 +386,7 @@ fn text_field_at(
 
 /// Editable name used by keybind profile tabs.
 pub fn name_field_at(ui: &mut Ui, id: egui::Id, rect: Rect, name: &str) -> Option<String> {
-    text_field_at(ui, id, rect, name, name, true, false)
+    text_field_at(ui, id, rect, name, name, true)
 }
 
 pub fn start_name_edit(ui: &Ui, id: egui::Id, name: &str) {
@@ -484,6 +480,7 @@ impl<'u> Row<'u> {
         enabled: bool,
         accent: Accent,
     ) -> Self {
+        search::mark(ui, label, rect);
         let y = rect.center().y;
         let color = if enabled { TEXT } else { HINT };
         let left = pos2(rect.left() + PADDING, y);
@@ -545,7 +542,7 @@ impl<'u> Row<'u> {
             Some(zero) if current == 0.0 => zero.to_owned(),
             _ => unit.format(current),
         };
-        if let Some(text) = text_field_at(self.ui, id, rect, &shown, &shown, self.enabled, false) {
+        if let Some(text) = text_field_at(self.ui, id, rect, &shown, &shown, self.enabled) {
             if let Some(new) = unit.parse(&text).filter(|_| text != shown) {
                 *value = Number::from_f64(new);
             }
@@ -556,14 +553,7 @@ impl<'u> Row<'u> {
     pub fn text_field(&mut self, width: f32, shown: &str, initial: &str) -> Option<String> {
         let height = self.control.map_or(28.0, |c| c.y);
         let (rect, id) = self.place(vec2(width, height));
-        text_field_at(self.ui, id, rect, shown, initial, self.enabled, false)
-    }
-
-    /// Field for something secret: it starts empty and shows only dots.
-    /// Returns the new text when editing ends.
-    pub fn secret_field(&mut self, width: f32, shown: &str) -> Option<String> {
-        let (rect, id) = self.place(vec2(width, 28.0));
-        text_field_at(self.ui, id, rect, shown, "", self.enabled, true)
+        text_field_at(self.ui, id, rect, shown, initial, self.enabled)
     }
 
     pub fn button(&mut self, label: &str) -> Response {
@@ -760,6 +750,7 @@ impl Card<'_> {
         let painter = self.ui.painter();
         let galley = painter.layout(help.to_owned(), ui_font(11.5), SEGMENT, width);
         let rect = self.next((galley.size().y + 20.0).max(ROW_HEIGHT));
+        search::mark(self.ui, label, rect);
         let painter = self.ui.painter();
         let y = rect.center().y;
         text(
@@ -798,6 +789,8 @@ pub fn section(ui: &mut Ui, accent: Accent, title: &str, add_rows: impl FnOnce(&
         accent.readable(HINT),
     );
     card(ui, accent, title, add_rows);
+    let whole = head.with_max_y(ui.cursor().top());
+    search::mark_section(ui, title, whole);
     ui.add_space(12.0);
 }
 
@@ -824,6 +817,7 @@ pub fn card(ui: &mut Ui, accent: Accent, id: &str, add_rows: impl FnOnce(&mut Ca
 pub fn fixed_card(ui: &Ui, rect: Rect, title: &str) {
     ui.painter().rect_filled(rect, CARD_RADIUS, CARD);
     header(ui.painter(), rect.min + vec2(PADDING, 19.0), title, HINT);
+    search::mark_section(ui, title, rect);
 }
 
 /// A row at a fixed position, optionally with a divider above it.

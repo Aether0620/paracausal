@@ -1,8 +1,8 @@
 //! Messages between the UI and the app.
 
 use crate::{
-    AppWindow, Chord, FoundSlots, Gun, KeyTarget, ModuleId, PixelPoint, Secret, Settings,
-    SwapProfileId, WindowReason,
+    AppWindow, Chord, FoundSlots, Gun, KeyTarget, ModuleId, PixelPoint, Settings, SwapProfileId,
+    WindowReason,
 };
 
 /// Which screen pixel to capture.
@@ -84,8 +84,6 @@ pub enum UiCommand {
     LoadGunIcons,
     /// Delete the user's own picture of a gun.
     ClearGunPicture(Gun),
-    /// Use and keep this Bungie API key, or forget it.
-    SetBungieKey(Option<Secret>),
     /// Look everything up at Bungie again.
     RefreshBungie,
     /// Show the details of this run, asking for them if needed. Again for one

@@ -8,7 +8,6 @@ use crate::theme::semibold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
-    Logo,
     Home,
     Switch,
     Swap,
@@ -17,6 +16,7 @@ pub enum Icon {
     Crosshair,
     Gear,
     Chart,
+    Search,
     /// Shows or hides the names in the sidebar.
     Sidebar,
     Eye,
@@ -68,7 +68,7 @@ impl Icon {
             )
         };
         match self {
-            Self::Logo => vec![ring(0.0, 0.0, 4.6), dot(0.0, 0.0, 1.6)],
+            Self::Search => vec![ring(-1.0, -1.0, 4.6), line(&[(2.4, 2.4), (6.0, 6.0)])],
             Self::Home => vec![line(&[
                 (-2.0, 6.0),
                 (-6.0, 6.0),

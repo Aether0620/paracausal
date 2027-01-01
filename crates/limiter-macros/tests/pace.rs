@@ -844,7 +844,7 @@ fn a_late_send_does_not_confirm_the_ending() {
     assert_eq!(p.ending, Some(EndingResult::NotSent), "{}", m.status().text);
 }
 
-const CANNOT_TELL: &str = "Swap ended. Limiter could not tell whether the loadouts changed.";
+const CANNOT_TELL: &str = "Swap ended. The app could not tell whether the loadouts changed.";
 
 /// The watch point was looked at, and showed nothing.
 #[test]

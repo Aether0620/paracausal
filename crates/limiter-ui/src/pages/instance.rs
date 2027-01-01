@@ -8,15 +8,12 @@ use limiter_model::{
     AppSnapshot, BungieActivity, BungieRun, BungieStatus, DriverState, HistoryState, UiCommand,
 };
 
-use super::{run, Cx, Page};
+use super::{general::NO_KEY, run, Cx, Page};
 use crate::theme::*;
 use crate::widgets::{
     click_area, clock, divider, scroll_area, scrollbar, section, text, text_elided, Card,
     ROW_HEIGHT,
 };
-
-/// Where the user gets an API key.
-pub const KEY_PAGE: &str = "https://www.bungie.net/developer";
 
 /// Runs shown at once. The rest can be scrolled to.
 const LIST_ROWS: usize = 7;
@@ -30,7 +27,7 @@ const LOOKUP: Duration = Duration::from_secs(90);
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     section(ui, cx.accent, "Instance", |card| connection(card, cx));
-    if cx.snapshot.bungie_key {
+    if cx.snapshot.bungie_on {
         section(ui, cx.accent, "Bungie", |card| bungie(card, cx));
     }
     let running = cx.snapshot.instance.since.is_some() || cx.snapshot.game.running;
@@ -47,7 +44,7 @@ fn connection(card: &mut Card<'_>, cx: &mut Cx<'_>) {
     if instance.since.is_some() {
         row.status("in an instance", cx.accent.main);
         let server = instance.server.as_deref().unwrap_or("");
-        if snapshot.bungie_key {
+        if snapshot.bungie_on {
             let (place, color) = place(snapshot, Instant::now(), SystemTime::now());
             row.long_hint(&place, color);
             card.row("Server", "").status(server, cx.accent.main);
@@ -65,12 +62,16 @@ fn connection(card: &mut Card<'_>, cx: &mut Cx<'_>) {
         row.status(&clock(time), cx.accent.main);
         row.long_hint(source, HINT);
     }
-    if !snapshot.bungie_key {
+    if !snapshot.bungie_on {
         let mut row = card.row("Activity and fireteam", "");
         if row.button("Set up").clicked() {
             cx.state.page = Page::General;
         }
-        row.long_hint(&format!("needs a free key from {}", &KEY_PAGE[12..]), HINT);
+        if cx.settings.general.bungie_lookups && !snapshot.bungie_key {
+            row.long_hint(NO_KEY, WARNING);
+        } else {
+            row.long_hint("needs Bungie lookups, in General", HINT);
+        }
     }
 }
 
@@ -81,7 +82,7 @@ fn connection(card: &mut Card<'_>, cx: &mut Cx<'_>) {
 /// later. An older activity can also be right, such as after a change of server
 /// in the middle of it. So it counts as well once Bungie made the answer some
 /// time after the connection started. If the connection was there before
-/// Limiter, its start is not known, and the answer is believed.
+/// the app, its start is not known, and the answer is believed.
 fn is_current(snapshot: &AppSnapshot, now: Instant, time: SystemTime) -> bool {
     let instance = &snapshot.instance;
     let Some(since) = instance.since.filter(|_| !instance.joined_late) else {
@@ -335,7 +336,7 @@ mod tests {
         let time = SystemTime::now();
         let now = Instant::now() + 10_000 * SECOND;
         let mut snapshot = AppSnapshot {
-            bungie_key: true,
+            bungie_on: true,
             ..AppSnapshot::default()
         };
         snapshot.instance.since = Some(now - connected * SECOND);
@@ -361,7 +362,7 @@ mod tests {
         assert_eq!(shown(5, 5, 1, |_| {}), "Shooting Range");
         assert_eq!(shown(5, 30, 1, |_| {}), "Shooting Range", "started first");
         assert_eq!(shown(500, 40, 1, |_| {}), "Shooting Range");
-        // The connection is older than Limiter.
+        // The connection is older than the app.
         let late = |s: &mut AppSnapshot| s.instance.joined_late = true;
         assert_eq!(shown(2, 3000, 1, late), "Shooting Range");
         // Names that were found stay if Bungie stops answering.

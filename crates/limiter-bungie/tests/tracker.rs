@@ -959,7 +959,7 @@ fn a_failed_report_says_why_and_can_be_tried_again() {
             body: Vec::new(),
         })
     };
-    let unreadable = "Limiter could not read Bungie's report.";
+    let unreadable = "The app could not read Bungie's report.";
     for (answer, part) in [
         (error(404, 1653, 0), "Bungie has no report for this run."),
         (error(500, 1665, 0), "The report is private."),
@@ -1122,7 +1122,7 @@ fn a_failure_at_the_second_host_is_shown_and_stops_nothing_else() {
         ),
         (
             page(302),
-            "Bungie points to another address (HTTP 302). Limiter does not follow.",
+            "Bungie points to another address (HTTP 302). The app does not follow.",
         ),
         (Err(Unreachable), BungieStatus::Offline.help()),
         (page(503), BungieStatus::Maintenance.help()),
@@ -2257,6 +2257,115 @@ fn a_late_report_belongs_to_the_run_it_was_asked_for() {
             other => assert!(matches!(other, RunReport::Failed(_)), "{other:?}"),
         }
     }
+}
+
+/// Turned off while a question is on its way: it is the last one.
+#[test]
+fn without_the_key_the_worker_asks_nothing_more() {
+    struct Slow {
+        fake: Fake,
+        asked: std::sync::mpsc::Sender<()>,
+        go_on: std::sync::mpsc::Receiver<bool>,
+    }
+    impl Transport for Slow {
+        fn send(&mut self, request: &Request, key: &Secret) -> Answer {
+            self.asked.send(()).unwrap();
+            if self.go_on.recv().unwrap() {
+                self.fake.send(request, key)
+            } else {
+                // Would be tried again.
+                Err(Unreachable)
+            }
+        }
+    }
+    let wait = Duration::from_secs(20);
+    for answered in [true, false] {
+        let (asked, questions) = std::sync::mpsc::channel();
+        let (answer, go_on) = std::sync::mpsc::channel();
+        let (sender, states) = std::sync::mpsc::channel::<BungieState>();
+        let transport = Slow {
+            fake: Test::new().bungie,
+            asked,
+            go_on,
+        };
+        let worker = Worker::start(Box::new(transport), move |state| {
+            let _ = sender.send(state);
+        })
+        .unwrap();
+        let account = |key| Command::Account {
+            key,
+            name: "Me#0042".into(),
+        };
+        worker.send(account(parse_key(KEY)));
+        worker.send(Command::Playing(true));
+        worker.send(Command::Refresh);
+        questions.recv_timeout(wait).unwrap();
+        worker.send(account(None));
+        worker.send(Command::Refresh);
+        answer.send(answered).unwrap();
+        while states.recv_timeout(wait).unwrap().status != BungieStatus::NoKey {}
+        // Longer than the first pause after an error is not needed: without a
+        // key there is no next time.
+        let more = questions.recv_timeout(Duration::from_millis(300));
+        assert!(more.is_err(), "{answered}");
+    }
+}
+
+/// The app forgets what it was told when the lookups are turned off.
+#[test]
+fn turned_off_and_on_during_a_question_the_worker_says_again_how_it_is() {
+    struct Unplugged {
+        asked: std::sync::mpsc::Sender<()>,
+        go_on: std::sync::mpsc::Receiver<()>,
+    }
+    impl Transport for Unplugged {
+        fn send(&mut self, _: &Request, _: &Secret) -> Answer {
+            self.asked.send(()).unwrap();
+            let _ = self.go_on.recv();
+            Err(Unreachable)
+        }
+    }
+    let wait = Duration::from_secs(20);
+    let (asked, questions) = std::sync::mpsc::channel();
+    let (answer, go_on) = std::sync::mpsc::channel();
+    let (sender, states) = std::sync::mpsc::channel();
+    let worker = Worker::start(Box::new(Unplugged { asked, go_on }), move |state| {
+        let _ = sender.send(state);
+    })
+    .unwrap();
+    let start = || {
+        worker.send(Command::Account {
+            key: parse_key(KEY),
+            name: "Me#0042".into(),
+        });
+        worker.send(Command::Playing(true));
+        worker.send(Command::Refresh);
+    };
+    let offline = || {
+        while states.recv_timeout(wait).expect("a state").status != BungieStatus::Offline {}
+    };
+    start();
+    questions.recv_timeout(wait).unwrap();
+    answer.send(()).unwrap();
+    offline();
+    // The next try is running.
+    worker.send(Command::Refresh);
+    worker.send(Command::Account {
+        key: None,
+        name: String::new(),
+    });
+    start();
+    questions.recv_timeout(wait).unwrap();
+    worker.send(Command::Account {
+        key: None,
+        name: "Me#0042".into(),
+    });
+    start();
+    answer.send(()).unwrap();
+    offline();
+    questions.recv_timeout(wait).unwrap();
+    answer.send(()).unwrap();
+    offline();
 }
 
 #[test]

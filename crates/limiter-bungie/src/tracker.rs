@@ -725,7 +725,7 @@ impl Tracker {
 /// a report, but not one that can be read.
 fn why_no_report(refusal: Option<Refusal>) -> String {
     let Some(refusal) = refusal else {
-        return "Limiter could not read Bungie's report.".to_owned();
+        return "The app could not read Bungie's report.".to_owned();
     };
     let numbers = refusal.numbers();
     let status = match refusal.failure {
@@ -733,7 +733,7 @@ fn why_no_report(refusal: Option<Refusal>) -> String {
         Failure::Private => return "The report is private.".to_owned(),
         Failure::Moved => {
             return format!(
-                "Bungie points to another address ({numbers}). Limiter does not follow."
+                "Bungie points to another address ({numbers}). The app does not follow."
             );
         }
         Failure::NotFound | Failure::Unexpected => {
