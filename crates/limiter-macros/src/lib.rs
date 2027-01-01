@@ -137,14 +137,17 @@
 //!
 //! # 75 Damage
 //!
-//! [`Damage75`] has the steps and times of preview 3. It starts with Duality or
-//! Lorentz Driver in the energy slot, and ends with [`EndReason::TimedOut`] otherwise.
-//! 7500 is ticked at the start, and in later rounds as soon as Duality is equipped,
-//! 185 ms before the click on Lorentz Driver. A step that does not work ends it and
-//! releases everything, and its status says what went wrong and what to do. Only after
-//! a lost click does it go on, and a new [`Action::Status`] says so, until 3 shots in
-//! a row were without a swap. It ignores [`Event::Input`], so a left button that the
-//! user holds does not make it wait.
+//! [`Damage75`] has the steps and times of preview 3. It starts with any energy weapon
+//! in the slot, if Duality and Lorentz Driver are in it or beside it, and equips Duality
+//! first. Only the first round looks at the screen. A step of it that does not work ends
+//! the run with [`EndReason::TimedOut`] and releases everything, and its status says what
+//! went wrong and what to do. Only after a lost click does it go on, and a new
+//! [`Action::Status`] says so.
+//!
+//! Later rounds ask for no picture. They click the places of the first round and wait
+//! as long as it had to look, so they do not notice a lost click. 7500 is ticked at the
+//! start, and in later rounds 185 ms before the click on Lorentz Driver. It ignores
+//! [`Event::Input`], so a left button that the user holds does not make it wait.
 //!
 //! [`Damage75Config::untick_after`] sets when 7500 unticks, from [`MIN_UNTICK_AFTER`]
 //! to [`MAX_UNTICK_AFTER`] after the inventory key that closes the inventory came up.

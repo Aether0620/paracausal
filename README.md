@@ -7,7 +7,7 @@ Everything runs on your PC: no sign-in, no uploads, no automatic updates. The ap
 - Six small pictures of the guns that 75 Damage uses, once, without a key. See [Gun pictures](#gun-pictures).
 - Only if you enter your own Bungie API key: your activity, fireteam and recent runs (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
-> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, the user has confirmed three in preview 6: swaps work, the shots of 75 Damage work, although weapon models stopped loading after a few rounds, and GroundSkate works most of the time. See [STATUS.txt](STATUS.txt).
+> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, the user has confirmed three: swaps and 75 Damage work (preview 7), and GroundSkate works most of the time (preview 6). See [STATUS.txt](STATUS.txt).
 
 > **Your account is at risk.** Changing game traffic can get an account banned. Use it at your own risk.
 
@@ -69,11 +69,12 @@ The result of the last swap stays at the top of the Swaps page: swaps, clicks, s
 
 ## 75 Damage
 
-**Start it with Duality or Lorentz Driver equipped and the other one in the energy slot's inventory. Keep your hands off the mouse while it runs.** It does not wait for you to let go of a button, and moving the mouse can make a click miss.
+**Have Duality and Lorentz Driver in the energy slot or the energy slot's inventory. Keep your hands off the mouse while it runs.** It does not wait for you to let go of a button, and moving the mouse can make a click miss.
 
-- It stops at the first step that fails, such as a gun that it does not find. It then releases the ports and says what to do, over the game and in Limiter.
-- A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot. 75 Damage then says so and goes on, but stops after 3 such shots in a row.
-- In preview 6, weapon models stopped loading after a couple of rounds. The cause is not proven. Preview 7 goes back to the steps and times of preview 3, which worked for the user. Whether that helps has not been tried yet.
+- It starts with any energy weapon equipped and equips Duality first. If Duality or Lorentz Driver is missing, it stops, releases the ports and says so, over the game and in Limiter.
+- Only the first round looks at the screen. Later rounds click the same places with fixed waits, so a lost click is not noticed: if the guns get out of step, stop it and start it again.
+- A later round takes at least 3.84 s with the default untick time.
+- In preview 6, weapon models stopped loading after a couple of rounds. Preview 7 went back to the steps and times of preview 3, and the user found it consistent. That only the first round looks is new in preview 8 and not tried yet.
 
 ### When 7500 is unticked
 
@@ -114,9 +115,9 @@ The key is stored encrypted for your Windows account, not in the settings or bac
 
 ## Now playing and Inputs
 
-Two overlay widgets, off by default, under **Overlay > Widgets**. Neither has been tried in the game yet.
+Two overlay widgets, off by default, under **Overlay > Widgets**. In preview 7 the overlay could not be seen in the game, so neither widget is confirmed there.
 
-**Now playing** shows the track in the Spotify desktop app, from what Windows knows about it: no account and no internet. Home has a tile for it while it is on. Still to check: whether it can be read while Limiter runs as administrator, and covers, adverts and closing Spotify.
+**Now playing** shows the track in the Spotify desktop app, from what Windows knows about it: no account and no internet. Home has a tile for it while it is on, which the user has confirmed. Still to check: adverts and closing Spotify.
 
 **Inputs** shows the keys and mouse buttons you hold, and with a mouse layout the wheel and the mouse's movement. The mouse pad redraws the overlay while the mouse moves, so it costs more than the other widgets. Macro input is not shown. Still to check: that keybinds can be set in Limiter's window while it is shown, and mouse movement in the game.
 
@@ -126,8 +127,8 @@ Titles, artists and the keys you press are not saved or logged.
 
 **Log > Test log** writes what Limiter does to a file, to find out afterwards what went wrong in the game. It is off by default. **Folder** opens the folder with the files, one for each start of Limiter.
 
-- Recorded, each with its time: a few settings for swaps, 75 Damage and GroundSkate, the start and result of each macro, the keys and clicks that 75 Damage and GroundSkate send, blocks turned on and off and by what, Limiter's windows opening and closing, whether Limiter is in front, and when Destiny starts, closes or changes its window size.
-- Once a minute, numbers that help to find out what slows the game down: memory and processor time of Limiter, memory of Destiny and the PC, memory and name of the graphics card, Limiter's windows and how often they were painted, and for each port its packets, whether they go through Limiter and how long they waited.
+- Recorded, each with its time: a few settings for swaps, 75 Damage and GroundSkate, the start and result of each macro, the keys and clicks that 75 Damage and GroundSkate send, blocks turned on and off and by what, Limiter's windows opening, getting on the screen and closing, whether Limiter is in front, and when Destiny starts, closes or changes its window size.
+- Once a minute, numbers that help to find out what slows the game down: memory and processor time of Limiter, memory of Destiny and the PC, memory and name of the graphics card, Limiter's windows, how often they were painted and what Windows says about them (visible, where, on top), and for each port its packets, whether they go through Limiter and how long they waited.
 - Not recorded: what you press or type, screenshots, IP addresses, packet contents, character or account names, your Bungie name or API key.
 
 The files stay on this PC in `%APPDATA%\Limiter\TestLogs`. Each is at most 5 MB, and the newest 10 are kept.

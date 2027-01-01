@@ -842,6 +842,14 @@ impl Controller {
             UiCommand::MainWindowFocus(focused) => {
                 self.trace("limiter_window", |_| vec![("focused", focused.into())]);
             }
+            UiCommand::WindowShown { name, real } => self.trace("window_shown", |_| {
+                let shown = real.is_some_and(|real| real.is_shown());
+                vec![
+                    ("window", name.into()),
+                    ("shown", shown.into()),
+                    ("windows_says", health::real_window(real)),
+                ]
+            }),
             UiCommand::WindowChanged {
                 window,
                 opened,

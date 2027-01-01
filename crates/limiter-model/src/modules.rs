@@ -189,7 +189,7 @@ modules! {
     WishWall: "wish_wall", "Wish Wall", "Wish Wall", Game, None, Toggle,
         "Shoots a wish into the wall in Last Wish. Choose the wish and read where to stand under Modules > Wish Wall. Press again, or Esc, to stop.";
     Damage75: "damage_75", "75 Damage", "75 Dmg", Game, None, Toggle,
-        "Swaps from Duality to Lorentz Driver in the inventory, aims and shoots, again and again, with 7500 and 3074 UL. Start with Duality or Lorentz Driver equipped and the other one in the energy slot's inventory, and keep your hands off the mouse while it runs. It recognises both guns by itself, also with an ornament. It stops and says what to do if a step fails, or after 3 shots in a row without a swap.";
+        "Swaps from Duality to Lorentz Driver in the inventory, aims and shoots, again and again, with 7500 and 3074 UL. Starts with any energy weapon equipped, if both guns are in the energy slot or beside it. Keep your hands off the mouse while it runs. Only the first round looks at the screen. If a gun is missing, it stops and says so. If the guns get out of step later, stop it and start it again.";
 }
 
 impl ModuleId {

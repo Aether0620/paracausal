@@ -181,14 +181,36 @@ impl AppWindow {
 pub struct WindowNumbers {
     pub name: &'static str,
     pub exists: bool,
-    /// It is on the screen.
-    pub shown: bool,
+    /// As Windows has it. `None` if that is not known.
+    pub real: Option<RealWindow>,
     /// In pixels, when it was painted last.
     pub width: u32,
     pub height: u32,
     pub repaints: u32,
     /// Without the time that the graphics driver takes.
     pub longest: Duration,
+}
+
+/// What Windows itself says about a window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RealWindow {
+    pub visible: bool,
+    /// Kept off the screen although it is visible.
+    pub cloaked: bool,
+    /// It is a layered window that was never told how to show its content, and
+    /// Windows shows nothing of such a window.
+    pub blank: bool,
+    /// Above all normal windows.
+    pub topmost: bool,
+    pub place: ScreenRect,
+}
+
+impl RealWindow {
+    /// The user can see it, unless something is over it.
+    pub fn is_shown(&self) -> bool {
+        let empty = self.place.width == 0 || self.place.height == 0;
+        self.visible && !self.cloaked && !self.blank && !empty
+    }
 }
 
 /// Why one of them was opened or closed.
@@ -278,7 +300,7 @@ pub enum DriverState {
 }
 
 /// A rectangle in physical screen pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScreenRect {
     pub x: i32,
     pub y: i32,

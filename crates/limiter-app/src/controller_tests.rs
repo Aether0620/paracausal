@@ -2227,22 +2227,38 @@ fn damage_75_stops_at_the_first_step_that_fails_and_says_what_to_do() {
 }
 
 #[test]
-fn damage_75_stops_after_3_shots_without_a_swap_and_lets_go_of_the_ports() {
-    let mut test = ready();
-    test.world.get().no_swap = true;
-    test.tap(ModuleId::Damage75);
-    let text = end_of_damage_75(&mut test, Duration::from_secs(60));
-    let wanted = "Lorentz Driver was not equipped after 3 shots in a row";
-    assert!(text.contains(wanted), "{text}");
-    let commands = test.commands();
-    for switch in [Switch::Api, Switch::PveOutbound] {
-        let held = commands
-            .iter()
-            .filter(|c| **c == Command::Set(switch, true));
-        assert_eq!(held.count(), 3, "{switch:?}: {commands:?}");
+fn later_rounds_of_damage_75_look_at_nothing_and_a_stop_lets_go_of_both_ports() {
+    // Also if clicks are lost, which it cannot notice.
+    for lost in [false, true] {
+        let mut test = ready();
+        damage_75_holds(&mut test);
+        test.wait(Duration::from_secs(10));
+        test.world.get().no_swap = lost;
+        test.forget();
+        test.wait(Duration::from_secs(20));
+        let calls = test.calls();
+        let count = |what: &str| calls.iter().filter(|c| c.starts_with(what)).count();
+        assert_eq!(count("image"), 0, "{calls:?}");
+        assert!(count("press Mouse(Left)") >= 8, "{calls:?}");
+
+        let both = |test: &Test| {
+            let modules = [ModuleId::Block7500, ModuleId::Ul3074];
+            modules.iter().all(|id| test.controller.is_on(*id))
+        };
+        let end = test.now + Duration::from_secs(10);
+        while !both(&test) {
+            assert!(test.now < end, "never holds both");
+            test.wait(Duration::from_millis(5));
+        }
+        test.forget();
+        test.fire(bind(ModuleId::Damage75));
+        let commands = test.commands();
+        for switch in [Switch::Api, Switch::PveOutbound] {
+            assert!(commands.contains(&Command::Set(switch, false)));
+        }
+        test.wait(Duration::from_secs(1));
+        assert_damage_75_is_over(&test);
     }
-    assert_eq!(left_on(Vec::new(), &commands), []);
-    assert_damage_75_is_over(&test);
 }
 
 #[test]

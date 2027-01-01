@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Context, Rect, ViewportBuilder, ViewportCommand, ViewportId};
-use limiter_model::{AppWindow, UiCommand, WindowReason};
+use limiter_model::{AppWindow, RealWindow, UiCommand, WindowReason};
 
 use crate::backend::Backend;
 use crate::overlay::lock;
@@ -46,6 +46,8 @@ pub(crate) const SOON: Duration = Duration::from_millis(1);
 
 pub struct Window {
     kind: AppWindow,
+    /// For the test log.
+    name: &'static str,
     /// How many windows of this kind there are, if they count as one.
     others: Option<Arc<AtomicUsize>>,
     /// `None` while the window should not exist.
@@ -60,6 +62,8 @@ struct State {
     /// Since when it has been on its way to the screen.
     since: Instant,
     step: Step,
+    /// The app was told that it is on the screen.
+    told: bool,
     /// Windows no longer gives it a frame.
     frameless: bool,
     /// Last hide-from-recordings state sent to it.
@@ -99,6 +103,7 @@ impl State {
             handle: None,
             since: now,
             step: Step::Hidden,
+            told: false,
             frameless: false,
             protected: None,
             place: None,
@@ -166,25 +171,32 @@ impl Window {
     pub fn new(kind: AppWindow) -> Self {
         Self {
             kind,
+            name: kind.label(),
             others: None,
             state: Mutex::default(),
         }
     }
 
     /// One of several windows that the app hears of as one. `others` counts them.
-    pub fn one_of(kind: AppWindow, others: &Arc<AtomicUsize>) -> Self {
+    pub fn one_of(kind: AppWindow, name: &'static str, others: &Arc<AtomicUsize>) -> Self {
         Self {
+            name,
             others: Some(others.clone()),
             ..Self::new(kind)
         }
     }
 
-    /// Whether Windows has it, and whether it is on the screen.
-    pub fn now(&self) -> (bool, bool) {
+    /// Whether it was brought on the screen.
+    pub fn is_shown(&self) -> bool {
         let state = lock(&self.state);
-        state.as_ref().map_or((false, false), |state| {
-            (state.handle.is_some(), state.step == Step::Shown)
-        })
+        state.as_ref().is_some_and(|s| s.step == Step::Shown)
+    }
+
+    /// Whether it exists, and what Windows says about it.
+    pub fn real(&self, backend: &dyn Backend) -> (bool, Option<RealWindow>) {
+        let handle = lock(&self.state).as_ref().and_then(|state| state.handle);
+        let real = handle.and_then(|window| backend.real_window(window));
+        (handle.is_some(), real)
     }
 
     /// Call on every root frame while the window should exist, and use the
@@ -246,6 +258,8 @@ impl Window {
             }
         }
         if state.step.rests() {
+            let window = state.handle;
+            self.tell_shown(state, window, backend);
             return;
         }
         let waited = now.saturating_duration_since(state.since);
@@ -262,6 +276,8 @@ impl Window {
         };
         if done {
             state.step = Step::Shown;
+            // For `tell_shown`.
+            ctx.request_repaint_after(SOON);
         } else {
             state.since = now;
             ctx.request_repaint_after(LATEST);
@@ -350,10 +366,22 @@ impl Window {
                     };
                 } else if frame_now >= frame + 2 && backend.cloak(window, false) {
                     state.step = Step::Shown;
+                    // `check` may not have seen it yet.
+                    self.tell_shown(state, Some(window), backend);
                     return;
                 }
                 ctx.request_repaint_after(SOON);
             }
+        }
+    }
+
+    /// Tells once that it is on the screen, and what Windows says about that.
+    fn tell_shown(&self, state: &mut State, window: Option<isize>, backend: &dyn Backend) {
+        if state.step == Step::Shown && !state.told {
+            state.told = true;
+            let real = window.and_then(|window| backend.real_window(window));
+            let name = self.name;
+            backend.send(UiCommand::WindowShown { name, real });
         }
     }
 
@@ -445,6 +473,15 @@ mod tests {
                 _ => return false,
             }
             true
+        }
+        fn real_window(&self, handle: isize) -> Option<RealWindow> {
+            let window = lock(&self.window);
+            let window = window.as_ref().filter(|w| w.handle == handle)?;
+            Some(RealWindow {
+                visible: window.visible,
+                cloaked: window.cloaked,
+                ..Default::default()
+            })
         }
     }
 
@@ -601,14 +638,18 @@ mod tests {
 
         fn told(&self) -> Vec<(bool, WindowReason)> {
             let sent = std::mem::take(&mut *lock(&self.desktop.sent));
-            let told = sent.into_iter().map(|command| match command {
-                UiCommand::WindowChanged {
-                    window: AppWindow::Overlay,
-                    opened,
-                    reason,
-                } => (opened, reason),
-                other => panic!("{other:?}"),
-            });
+            let shown = |c: &UiCommand| matches!(c, UiCommand::WindowShown { .. });
+            let told = sent
+                .into_iter()
+                .filter(|c| !shown(c))
+                .map(|command| match command {
+                    UiCommand::WindowChanged {
+                        window: AppWindow::Overlay,
+                        opened,
+                        reason,
+                    } => (opened, reason),
+                    other => panic!("{other:?}"),
+                });
             told.collect()
         }
     }
@@ -689,6 +730,26 @@ mod tests {
         }
         assert_eq!(l.commands.len(), commands);
         assert_eq!(l.told(), [(true, GameStarted)]);
+    }
+
+    /// Its own frames may all come before the next one of the main window.
+    #[test]
+    fn the_app_is_told_what_windows_says_when_it_is_shown() {
+        let mut l = Loop::new(Desktop::default());
+        l.root(Some(GameStarted));
+        for _ in 0..5 {
+            l.child();
+        }
+        let sent = lock(&l.desktop.sent).clone();
+        let shown: Vec<_> = sent
+            .iter()
+            .filter_map(|command| match command {
+                UiCommand::WindowShown { real, .. } => Some(real.unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].visible && !shown[0].cloaked);
     }
 
     #[test]

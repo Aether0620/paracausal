@@ -217,9 +217,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
              7500 and 3074 UL, the mouse and your inventory key (Swaps > Timing).",
         );
         card.note(
-            "It stops at the first step that fails, releases the ports and says what to do, over \
-             the game and in Limiter. Only if a shot did not swap to Lorentz Driver does it go \
-             on. It stops after 3 such shots in a row.",
+            "It starts with any energy weapon equipped and equips Duality first. If Duality or \
+             Lorentz Driver is missing, it stops, releases the ports and says so, over the game \
+             and in Limiter.",
+        );
+        card.note(
+            "Only the first round looks at the screen. Later rounds click the same places with \
+             fixed waits, so a lost click is not noticed: if the guns get out of step, stop it \
+             and start it again.",
         );
         card.note(
             "To recognise the guns, Limiter gets six pictures of them from www.bungie.net the \

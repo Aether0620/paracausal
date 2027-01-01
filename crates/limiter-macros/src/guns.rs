@@ -173,10 +173,8 @@ pub struct GunSearch {
     pub(crate) looks: [Option<usize>; 2],
     /// Only look for this one.
     pub(crate) only: Option<Gun>,
-    /// Look here first.
+    /// Only look here.
     pub(crate) near: Option<Area>,
-    /// And nowhere else.
-    pub(crate) only_near: bool,
     /// Also look for a covered icon if there is no whole one.
     pub(crate) covered: bool,
 }
@@ -220,13 +218,7 @@ impl GunSearch {
                 continue;
             }
             let near = self.near.map(|near| view.near(near));
-            let mut best = None;
-            if near.is_some() {
-                best = best_look(looks, |icon| whole(icon, &pictures, near.clone()));
-            }
-            if !self.only_near && best.is_none_or(|(_, hit)| hit.score < WHOLE_MIN) {
-                best = best_look(looks, |icon| whole(icon, &pictures, None)).or(best);
-            }
+            let best = best_look(looks, |icon| whole(icon, &pictures, near.clone()));
             *seen = view.seen(best, WHOLE_MIN);
         }
         if self.covered && seen.duality.area.is_none() && seen.lorentz.area.is_none() {
@@ -247,9 +239,8 @@ impl GunSearch {
 
     /// Top left corners where an icon can be, in fine pixels.
     fn places(&self, view: &View) -> Vec<(i32, i32)> {
-        if self.only_near {
-            let place = |near: Area| view.position(f64::from(near.x), f64::from(near.y));
-            return self.near.map(place).into_iter().collect();
+        if let Some(near) = self.near {
+            return vec![view.position(f64::from(near.x), f64::from(near.y))];
         }
         let Some(scale) = Scale::of(self.image.game()) else {
             return Vec::new();

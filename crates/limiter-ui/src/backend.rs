@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui;
 use limiter_model::{
-    AppError, AppEvent, AppSnapshot, BungieState, DriverState, GameState, ScreenRect, UiCommand,
-    WindowNumbers,
+    AppError, AppEvent, AppSnapshot, BungieState, DriverState, GameState, ModuleId, RealWindow,
+    ScreenRect, UiCommand, WindowNumbers,
 };
 
 use crate::overlay::Shared;
@@ -53,14 +53,30 @@ pub trait Backend: Send + Sync + 'static {
     fn cloak(&self, _window: isize, _on: bool) -> bool {
         false
     }
+    /// What Windows says about this window now. Called from any thread.
+    fn real_window(&self, _window: isize) -> Option<RealWindow> {
+        None
+    }
     /// Date and time on the user's clock, such as `31 Dec 2026, 14:05`.
     fn date(&self, _time: SystemTime) -> Option<String> {
         None
     }
 }
 
-/// State that decides more than what a single page shows.
-type KeyState = (GameState, DriverState, bool, bool, Vec<AppError>);
+/// State that decides more than what a single page shows, and what the user
+/// waits for after a key or click.
+type KeyState = (
+    GameState,
+    DriverState,
+    bool,
+    bool,
+    Vec<AppError>,
+    Vec<ModuleId>,
+    (bool, bool, usize),
+);
+
+/// Shortest time between two frames of the main window because of live data.
+pub(crate) const LIVE_GAP: Duration = Duration::from_millis(250);
 
 /// Redraws the UI from any thread. The UI sleeps until it gets user input or
 /// one of these calls.
@@ -89,12 +105,19 @@ impl Waker {
     /// Call after publishing a new snapshot. Publish when something changed,
     /// at most about 10 times per second.
     pub fn snapshot_changed(&self, snapshot: &AppSnapshot) {
+        let modules = snapshot.modules.iter().filter(|(_, m)| m.is_active());
         let key_state = (
             snapshot.game,
             snapshot.driver.clone(),
             snapshot.traffic_paused,
             snapshot.admin,
             snapshot.errors.clone(),
+            modules.map(|(id, _)| *id).collect(),
+            (
+                snapshot.swap.is_some(),
+                snapshot.slot_search.as_ref().is_some_and(|s| s.running),
+                snapshot.macros.len(),
+            ),
         );
         let important = {
             let mut last = self
@@ -105,14 +128,16 @@ impl Waker {
             *last = key_state;
             changed
         };
-        if important || self.live_page.load(Ordering::Relaxed) {
-            self.ctx
-                .request_repaint_after_for(SOON, egui::ViewportId::ROOT);
+        let delay = if important {
+            SOON
+        } else if self.live_page.load(Ordering::Relaxed) {
+            LIVE_GAP
         } else {
             // Static pages only show slow details such as script names.
-            self.ctx
-                .request_repaint_after_for(Duration::from_secs(1), egui::ViewportId::ROOT);
-        }
+            Duration::from_secs(1)
+        };
+        self.ctx
+            .request_repaint_after_for(delay, egui::ViewportId::ROOT);
         let new_runs = {
             let mut last = self
                 .last_bungie

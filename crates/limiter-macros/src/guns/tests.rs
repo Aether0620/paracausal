@@ -166,7 +166,6 @@ impl Scene {
             looks: [None, None],
             only: None,
             near: None,
-            only_near: false,
             covered: false,
         }
     }
@@ -331,7 +330,6 @@ fn a_search_can_be_limited() {
         GunSearch {
             only: Some(only),
             near,
-            only_near: near.is_some(),
             covered: true,
             ..search
         }
@@ -342,13 +340,6 @@ fn a_search_can_be_limited() {
     assert_eq!(only(Gun::Duality, at.duality.area).duality, at.duality);
     // Duality is not where Lorentz Driver is.
     assert_eq!(only(Gun::Duality, at.lorentz.area).duality.area, None);
-    // A wrong idea of where it is does no harm.
-    let search = GunSearch {
-        near: at.lorentz.area,
-        only: Some(Gun::Duality),
-        ..guns.search()
-    };
-    assert_eq!(search.run().duality, at.duality);
 }
 
 #[test]
@@ -586,7 +577,6 @@ fn real_guns() {
         looks: [None, None],
         only: None,
         near: None,
-        only_near: false,
         covered: false,
     };
     // Everywhere.
@@ -617,7 +607,6 @@ fn real_guns() {
         for (name, at) in places {
             let one = GunSearch {
                 near: Some(place(at)),
-                only_near: true,
                 covered,
                 ..search.clone()
             };
@@ -639,7 +628,6 @@ fn real_guns() {
             let one = GunSearch {
                 icons: Arc::new([vec![icon.clone()], Vec::new()]),
                 near: Some(place(at)),
-                only_near: true,
                 ..search.clone()
             };
             best.push((one.run().duality.score, name, at));
@@ -664,7 +652,6 @@ fn real_guns() {
             let one = GunSearch {
                 image: Arc::new(ScreenImage::new(area, game, rgb).unwrap()),
                 near: Some(place(at)),
-                only_near: true,
                 covered: true,
                 ..search.clone()
             };
@@ -685,7 +672,6 @@ fn real_guns() {
         let one = GunSearch {
             image: Arc::new(ScreenImage::new(area, game, rgb).unwrap()),
             near: Some(place((437, 265))),
-            only_near: true,
             ..search.clone()
         };
         let whole = one.run();

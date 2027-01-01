@@ -27,8 +27,8 @@ use crate::widgets::{click_area, color_popup, scroll, Card, Row};
 
 /// Shown wherever 75 Damage is set up, because a mistake here makes it fail.
 const DAMAGE_75_WARNING: &str =
-    "75 Damage: start with Duality or Lorentz Driver equipped and the other one in the energy \
-     slot's inventory. Keep your hands off the mouse while it runs.";
+    "75 Damage: have Duality and Lorentz Driver in the energy slot or the energy slot's \
+     inventory. Keep your hands off the mouse while it runs.";
 
 /// A page of the main window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

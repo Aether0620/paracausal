@@ -7,17 +7,19 @@
 //! which shows around a transparent window that covers the whole screen.
 
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_CLOAKED,
+    DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumThreadWindows, GetPropW, GetWindowLongPtrW,
-    GetWindowTextW, GetWindowThreadProcessId, RemovePropW, SetPropW, SetWindowLongPtrW,
-    SetWindowPos, GWLP_WNDPROC, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WNDPROC,
+    CallWindowProcW, DefWindowProcW, EnumThreadWindows, GetLayeredWindowAttributes, GetPropW,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+    RemovePropW, SetLayeredWindowAttributes, SetPropW, SetWindowLongPtrW, SetWindowPos,
+    GWLP_WNDPROC, GWL_EXSTYLE, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY,
+    WM_NCPAINT, WNDPROC, WS_EX_LAYERED, WS_EX_TOPMOST,
 };
 
 /// The window property with the message handler that was there before.
@@ -51,6 +53,42 @@ pub fn cloak(window: isize, on: bool) -> bool {
         let size = size_of::<BOOL>() as u32;
         GetWindowThreadProcessId(window, None) == GetCurrentThreadId()
             && DwmSetWindowAttribute(window, DWMWA_CLOAK, (&raw const value).cast(), size).is_ok()
+    }
+}
+
+/// What Windows says about a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Real {
+    /// As `IsWindowVisible` says, which also counts cloaked windows.
+    pub visible: bool,
+    /// Kept off the screen, by [`cloak`] or by Windows.
+    pub cloaked: bool,
+    /// Layered, but never told how to show its content: Windows shows nothing.
+    pub blank: bool,
+    /// Above all normal windows.
+    pub topmost: bool,
+    /// Left, top, right and bottom, in pixels of the screen.
+    pub place: (i32, i32, i32, i32),
+}
+
+/// Asks Windows about a window, from any thread. `None` if it is gone.
+pub fn real(window: isize) -> Option<Real> {
+    let window = HWND(window as _);
+    let (mut rect, mut cloaked) = (RECT::default(), 0u32);
+    // SAFETY: the pointers are valid for the calls, and the attribute has four
+    // bytes. An unknown window only gives an error.
+    unsafe {
+        GetWindowRect(window, &mut rect).ok()?;
+        DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4).ok()?;
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+        let layered = style & WS_EX_LAYERED.0 != 0;
+        Some(Real {
+            visible: IsWindowVisible(window).as_bool(),
+            cloaked: cloaked != 0,
+            blank: layered && GetLayeredWindowAttributes(window, None, None, None).is_err(),
+            topmost: style & WS_EX_TOPMOST.0 != 0,
+            place: (rect.left, rect.top, rect.right, rect.bottom),
+        })
     }
 }
 
@@ -91,6 +129,7 @@ unsafe extern "system" fn check(window: HWND, search: LPARAM) -> BOOL {
 
 /// `window` must be of the calling thread.
 fn remove_from(window: HWND) -> bool {
+    show_layer(window);
     // Windows 10 does not know these two, and has no such border or corners.
     set(window, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
     set(
@@ -119,6 +158,23 @@ fn remove_from(window: HWND) -> bool {
                     | SWP_NOACTIVATE,
             )
             .is_ok()
+    }
+}
+
+/// Lets Windows show a layered window.
+///
+/// winit makes a window layered so that clicks go through it, but never says how
+/// it is to be shown, and until then Windows shows nothing of it. A window that
+/// was visible before it became layered stays visible, so this only matters for
+/// one that starts hidden.
+fn show_layer(window: HWND) {
+    // SAFETY: the window is of this thread.
+    unsafe {
+        let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+        if style & WS_EX_LAYERED.0 != 0 {
+            // Fully opaque, apart from what the window itself leaves transparent.
+            let _ = SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA);
+        }
     }
 }
 

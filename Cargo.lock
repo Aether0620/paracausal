@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "limiter-app"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crossbeam-channel",
  "limiter-bungie",
@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "limiter-bungie"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crossbeam-channel",
  "image",
@@ -1073,15 +1073,15 @@ dependencies = [
 
 [[package]]
 name = "limiter-core"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "limiter-macros"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "limiter-model"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1089,17 +1089,19 @@ dependencies = [
 
 [[package]]
 name = "limiter-net"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "limiter-core",
 ]
 
 [[package]]
 name = "limiter-platform"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "crossbeam-channel",
+ "eframe",
  "limiter-model",
+ "limiter-ui",
  "serde",
  "serde_json",
  "tempfile",
@@ -1109,7 +1111,7 @@ dependencies = [
 
 [[package]]
 name = "limiter-ui"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "eframe",
  "image",

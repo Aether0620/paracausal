@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use limiter_model::{Port, WindowNumbers};
+use limiter_model::{Port, RealWindow, WindowNumbers};
 use limiter_net::CaptureMode;
 use limiter_platform::health::{Health, ProcessMemory};
 use serde_json::{json, Value};
@@ -88,6 +88,20 @@ pub fn engine(ports: impl IntoIterator<Item = (Port, limiter_net::Health)>) -> V
     Value::Object(ports.collect())
 }
 
+/// What Windows says about a window, which can differ from what Limiter thinks.
+pub fn real_window(real: Option<RealWindow>) -> Value {
+    real.map_or(Value::Null, |real| {
+        let place = real.place;
+        json!({
+            "visible": real.visible,
+            "cloaked": real.cloaked,
+            "blank": real.blank,
+            "topmost": real.topmost,
+            "place": [place.x, place.y, place.width, place.height],
+        })
+    })
+}
+
 /// The fields of the line. What is not known is left out.
 ///
 /// `engine` is from [`engine`].
@@ -129,7 +143,8 @@ pub fn line(
         json!({
             "window": window.name,
             "exists": window.exists,
-            "shown": window.shown,
+            "shown": window.real.is_some_and(|real| real.is_shown()),
+            "windows_says": real_window(window.real),
             "size": [window.width, window.height],
             "repaints": window.repaints,
             "longest_ms": milliseconds(window.longest),
@@ -245,7 +260,17 @@ mod tests {
         let window = WindowNumbers {
             name: "Run timer",
             exists: true,
-            shown: true,
+            real: Some(RealWindow {
+                visible: true,
+                topmost: true,
+                place: limiter_model::ScreenRect {
+                    x: 5,
+                    y: 6,
+                    width: 200,
+                    height: 40,
+                },
+                ..Default::default()
+            }),
             width: 200,
             height: 40,
             repaints: 600,
@@ -261,7 +286,8 @@ mod tests {
                 r#""memory":{"all_mb":16000.0,"used_mb":8000.0},"#,
                 r#""gpu":{"name":"Some card","used_mb":4000.0},"#,
                 r#""windows":[{"exists":true,"longest_ms":0.25,"repaints":600,"shown":true,"#,
-                r#""size":[200,40],"window":"Run timer"}],"#,
+                r#""size":[200,40],"window":"Run timer","windows_says":{"blank":false,"cloaked":false,"#,
+                r#""place":[5,6,200,40],"topmost":true,"visible":true}}],"#,
                 r#""packets":{"27K":0,"3074":0,"30K":3,"7500":0},"#,
                 r#""controller":{"longest_ms":1.5,"most_waiting":2},"#,
                 r#""on":{"crosshair":false,"overlay":true,"traffic":true},"#,

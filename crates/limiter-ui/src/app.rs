@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, Context, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
@@ -39,6 +39,10 @@ fn names_width(settings: &Settings) -> f32 {
 fn window_size(settings: &Settings) -> egui::Vec2 {
     SIZE + vec2(names_width(settings), 0.0)
 }
+
+/// Shortest time between two frames of the main window. Every event of the mouse
+/// asks for a frame, which can be 1000 a second, and nothing else limits that.
+const FRAME: Duration = Duration::from_micros(16_667);
 
 /// Window options for a [`UiApp`] with these settings.
 pub fn native_options(settings: &Settings) -> eframe::NativeOptions {
@@ -87,6 +91,9 @@ pub struct UiApp {
     focused: Option<bool>,
     /// The size that the window has or was asked to have.
     size: egui::Vec2,
+    /// When its last frame began, and the shortest time to the next.
+    last_frame: Option<Instant>,
+    frame_gap: Duration,
 }
 
 impl UiApp {
@@ -108,6 +115,8 @@ impl UiApp {
             accent,
             windows: Windows::default(),
             focused: None,
+            last_frame: None,
+            frame_gap: FRAME,
         }
     }
 
@@ -462,6 +471,12 @@ impl eframe::App for UiApp {
 
     /// Also runs while the window is minimised.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        // eframe has no limit of its own. Events that come in meanwhile share
+        // the next frame.
+        if let Some(last) = self.last_frame {
+            std::thread::sleep(self.frame_gap.saturating_sub(last.elapsed()));
+        }
+        self.last_frame = Some(Instant::now());
         for event in self.shared.backend.take_events() {
             self.apply_event(ctx, event);
         }
@@ -471,7 +486,9 @@ impl eframe::App for UiApp {
         self.shared.check_windows(ctx, Instant::now());
         // Nobody sees the live data of a minimised window.
         let shown = ctx.input(|i| i.viewport().minimized) != Some(true);
-        self.shared.main_shown.store(shown, Ordering::Relaxed);
+        let mut main = lock(&self.shared.main_window);
+        *main = main.or_else(|| self.shared.backend.window(APP_NAME));
+        drop(main);
         let live = shown && self.state.page.shows_live_data();
         self.waker.live_page.store(live, Ordering::Relaxed);
         let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
@@ -565,7 +582,6 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
     use eframe::egui::{
         Event, FullOutput, Modifiers, PointerButton, RawInput, Shape, ViewportId, ViewportInfo,
@@ -573,7 +589,7 @@ mod tests {
     use eframe::App;
     use limiter_model::{
         AppError, BindAction, Chord, InputLayout, KeyTarget, ModuleId, ModuleState, NowPlaying,
-        PlayState, SwapProfileId, Track,
+        PlayState, RealWindow, SwapProfileId, Track,
     };
 
     use super::*;
@@ -585,6 +601,8 @@ mod tests {
         snapshot: Mutex<AppSnapshot>,
         events: Mutex<Vec<AppEvent>>,
         sent: Mutex<Vec<UiCommand>>,
+        /// The windows that were said to be on the screen.
+        shown: Mutex<Vec<(&'static str, Option<RealWindow>)>>,
         screens: Mutex<Vec<ScreenRect>>,
         held: Mutex<Vec<String>>,
         mouse: Mutex<(i32, i32, i32)>,
@@ -605,7 +623,11 @@ mod tests {
             Arc::new(lock(&self.snapshot).clone())
         }
         fn send(&self, command: UiCommand) {
-            lock(&self.sent).push(command);
+            if let UiCommand::WindowShown { name, real } = command {
+                lock(&self.shown).push((name, real));
+            } else {
+                lock(&self.sent).push(command);
+            }
         }
         fn take_events(&self) -> Vec<AppEvent> {
             std::mem::take(&mut lock(&self.events))
@@ -639,6 +661,19 @@ mod tests {
                 cloaked.push(window);
             }
             true
+        }
+        fn real_window(&self, window: isize) -> Option<RealWindow> {
+            Some(RealWindow {
+                visible: true,
+                cloaked: lock(&self.cloaked).contains(&window),
+                place: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 9,
+                    height: 9,
+                },
+                ..Default::default()
+            })
         }
     }
 
@@ -683,7 +718,8 @@ mod tests {
             let ctx = Context::default();
             ctx.set_embed_viewports(false);
             let fake = Arc::new(Fake::default());
-            let app = UiApp::new(&ctx, settings, fake.clone());
+            let mut app = UiApp::new(&ctx, settings, fake.clone());
+            app.frame_gap = Duration::ZERO;
             Self {
                 ctx,
                 app,
@@ -919,6 +955,98 @@ mod tests {
         // Released keys go at once.
         settings.overlay.inputs.transitions = false;
         settings
+    }
+
+    /// Does for a second what eframe does with the main window. Returns how many
+    /// frames it got.
+    fn main_frames_in_a_second(
+        o: &mut Overlays,
+        mut step: impl FnMut(&Overlays) -> Vec<Event>,
+    ) -> usize {
+        let due = Arc::new(Mutex::new(None::<Instant>));
+        let asked = due.clone();
+        o.h.ctx.set_request_repaint_callback(move |info| {
+            if info.viewport_id == ViewportId::ROOT {
+                let (mut asked, at) = (lock(&asked), Instant::now() + info.delay);
+                *asked = Some(asked.map_or(at, |first| first.min(at)));
+            }
+        });
+        // What was asked for before is not seen here.
+        o.h.frame(vec![]);
+        let (began, mut frames) = (Instant::now(), 0);
+        while began.elapsed() < Duration::from_secs(1) {
+            let events = step(o);
+            let wanted = lock(&due).is_some_and(|at| at <= Instant::now());
+            if wanted || !events.is_empty() {
+                *lock(&due) = None;
+                let output = o.h.frame(events);
+                let delay = output.viewport_output[&ViewportId::ROOT].repaint_delay;
+                if delay < Duration::from_secs(60) {
+                    let (mut due, at) = (lock(&due), Instant::now() + delay);
+                    *due = Some(due.map_or(at, |first| first.min(at)));
+                }
+                frames += 1;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        frames
+    }
+
+    #[test]
+    fn the_mouse_paints_the_main_window_at_most_60_times_a_second() {
+        let mut o = Overlays::new(Settings::default());
+        o.h.app.frame_gap = FRAME;
+        let mut n = 0u16;
+        let frames = main_frames_in_a_second(&mut o, |_| {
+            n += 1;
+            vec![Event::PointerMoved(pos2(200.0 + f32::from(n % 300), 300.0))]
+        });
+        assert!((20..=61).contains(&frames), "{frames}");
+    }
+
+    #[test]
+    fn traffic_and_the_overlay_hardly_paint_the_main_window() {
+        for page in [Page::Home, Page::Log, Page::General] {
+            let mut o = Overlays::new(overlay_settings());
+            o.h.app.open_page(page);
+            o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+            o.settle();
+            // The mouse rests over the window.
+            for _ in 0..5 {
+                o.h.frame(vec![Event::PointerMoved(pos2(420.0, 24.0))]);
+            }
+            let mut n = 0u64;
+            let (began, mut next) = (Instant::now(), 0);
+            let frames = main_frames_in_a_second(&mut o, |o| {
+                // Ten snapshots a second, each with a key for the inputs overlay.
+                if began.elapsed() >= Duration::from_millis(100) * next {
+                    next += 1;
+                    n += 1;
+                    *lock(&o.h.fake.held) = vec![n.to_string()];
+                    o.publish(|s| {
+                        s.stats
+                            .entry(limiter_model::Port::P3074)
+                            .or_default()
+                            .packets = n;
+                    });
+                }
+                Vec::new()
+            });
+            assert!(frames <= 6, "{page:?}: {frames}");
+            assert!(frames >= 1, "{page:?} still shows new numbers");
+        }
+    }
+
+    #[test]
+    fn what_the_user_waits_for_is_painted_at_once() {
+        let o = Overlays::new(Settings::default());
+        o.h.app.waker.live_page.store(true, SeqCst);
+        let root = |o: &Overlays| lock(&o.requests).remove(&ViewportId::ROOT);
+        root(&o);
+        o.publish(|s| {
+            s.modules.insert(ModuleId::Dl3074, on_since(0));
+        });
+        assert_eq!(root(&o), Some(SOON));
     }
 
     fn on_since(seconds: u64) -> ModuleState {
@@ -1598,12 +1726,18 @@ mod tests {
         let numbers = o.h.app.waker.window_numbers();
         let of = |name: &str| numbers.iter().find(|w| w.name == name);
         let keys = of("Inputs").unwrap();
-        assert!(keys.exists && keys.shown && keys.repaints >= 3);
+        assert!(keys.exists && keys.repaints >= 3);
+        assert!(keys.real.unwrap().is_shown());
         assert!(keys.width > 0 && keys.width < 300, "{keys:?}");
         assert!(keys.longest > Duration::ZERO);
         assert_eq!(of("Crosshair").unwrap().repaints, 0);
         assert!(of("Main window").unwrap().repaints >= 6);
         assert_eq!(of("Net monitor"), None, "it has no window");
+        // Told once for each window, with what Windows says.
+        let shown = std::mem::take(&mut *lock(&o.h.fake.shown));
+        let inputs: Vec<_> = shown.iter().filter(|(name, _)| *name == "Inputs").collect();
+        assert_eq!(inputs.len(), 1);
+        assert!(inputs[0].1.unwrap().is_shown());
         let again = o.h.app.waker.window_numbers();
         assert!(again.iter().all(|w| w.repaints == 0 && w.longest.is_zero()));
         assert_eq!(again.len(), numbers.len());
@@ -1686,7 +1820,7 @@ mod tests {
             lock(&o.requests).clear();
             o.publish(|_| {});
             let delay = lock(&o.requests).remove(&ViewportId::ROOT);
-            let soon = delay.is_some_and(|delay| delay == SOON);
+            let soon = delay.is_some_and(|delay| delay == crate::backend::LIVE_GAP);
             assert_eq!(soon, !minimised, "{delay:?}");
         }
     }
@@ -3740,7 +3874,7 @@ mod tests {
         let mut h = Harness::new(Settings::default());
         let is_it = |text: &str| {
             let parts = [
-                "start with Duality or Lorentz Driver equipped",
+                "have Duality and Lorentz Driver in the energy slot",
                 "the energy slot's inventory",
                 "Keep your hands off the mouse",
             ];
@@ -3749,7 +3883,11 @@ mod tests {
         for page in [Page::Modules, Page::Keybinds] {
             let shown = whole_page(&mut h, page);
             assert!(shown.iter().any(|text| is_it(text)), "{page:?}");
-            for old in ["any gun", "failures in a row", "starts again from"] {
+            for old in [
+                "shots in a row",
+                "first step that fails",
+                "starts again from",
+            ] {
                 assert!(!shown.iter().any(|text| text.contains(old)), "{old}");
             }
         }

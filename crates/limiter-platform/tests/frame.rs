@@ -9,14 +9,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, IsWindow, RegisterClassW, SendMessageW, SetWindowPos,
-    GWLP_WNDPROC, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
-    WINDOW_STYLE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WNDCLASSW, WS_BORDER,
-    WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_SYSMENU,
+    GetWindowLongPtrW, GetWindowRect, IsWindow, RegisterClassW, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, GWLP_WNDPROC, GWL_EXSTYLE, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, WINDOW_STYLE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_SYSMENU,
 };
 
-use limiter_platform::frame::remove;
+use limiter_platform::frame::{real, remove};
 
 thread_local! {
     /// What reached the window itself, for messages about the frame.
@@ -152,6 +152,28 @@ fn the_client_area_becomes_the_whole_window() {
     // Also after a later change of its size.
     window.resize(800, 449);
     assert_eq!(window.client(), (0, (800, 449)));
+}
+
+/// Windows shows nothing of a layered window until it is told how, and winit does
+/// not tell it. The overlay was invisible because of that.
+#[test]
+fn a_layered_window_can_be_shown_afterwards() {
+    let window = Window::new("limiter frame test E");
+    let now = || real(window.0 .0 as isize).unwrap();
+    assert!(now().blank, "as winit leaves it");
+    assert!(remove("limiter frame test E"));
+    assert!(!now().blank);
+    // winit writes its styles again whenever one changes.
+    // SAFETY: a window of this thread.
+    unsafe {
+        let style = GetWindowLongPtrW(window.0, GWL_EXSTYLE);
+        SetWindowLongPtrW(window.0, GWL_EXSTYLE, style);
+    }
+    let now = now();
+    assert!(!now.blank && !now.visible && !now.cloaked && now.topmost);
+    assert_eq!(now.place, (40, 30, 680, 389));
+    drop(window);
+    assert_eq!(real(0), None);
 }
 
 #[test]

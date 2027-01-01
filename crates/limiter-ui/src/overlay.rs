@@ -22,8 +22,8 @@ use eframe::egui::{
 };
 use limiter_model::{
     AppSnapshot, AppWindow, BadgePosition, Level, MacroStatus, ModuleId, ModuleState, Notification,
-    NowPlaying, PlayState, Settings, Track, WidgetId, WidgetSettings, WindowNumbers, WindowReason,
-    WIDGET_SCALE,
+    NowPlaying, PlayState, RealWindow, Settings, Track, WidgetId, WidgetSettings, WindowNumbers,
+    WindowReason, WIDGET_SCALE,
 };
 
 use self::content::{Content, Drawing, Live};
@@ -110,7 +110,8 @@ pub struct Shared {
     /// For the test log.
     pub(crate) main_frames: Frames,
     pub(crate) run_frames: Frames,
-    pub(crate) main_shown: AtomicBool,
+    /// What Windows calls the main window.
+    pub(crate) main_window: Mutex<Option<isize>>,
 }
 
 /// Counts the frames of a window. Costs next to nothing.
@@ -138,14 +139,18 @@ impl Frames {
     }
 
     /// The numbers since the last call.
-    fn take(&self, name: &'static str, (exists, shown): (bool, bool)) -> WindowNumbers {
+    fn take(
+        &self,
+        name: &'static str,
+        (exists, real): (bool, Option<RealWindow>),
+    ) -> WindowNumbers {
         let mut counted = lock(&self.0);
         let now = *counted;
         (counted.frames, counted.longest) = (0, Duration::ZERO);
         WindowNumbers {
             name,
             exists,
-            shown,
+            real,
             width: now.size.x as u32,
             height: now.size.y as u32,
             repaints: now.frames,
@@ -210,7 +215,7 @@ impl Shared {
             part,
             window: match part {
                 Part::Crosshair => Window::new(AppWindow::Crosshair),
-                _ => Window::one_of(AppWindow::Overlay, &overlay),
+                _ => Window::one_of(AppWindow::Overlay, part.label(), &overlay),
             },
             open: AtomicBool::new(false),
             drawn: Mutex::default(),
@@ -230,7 +235,7 @@ impl Shared {
             monitor: Mutex::default(),
             main_frames: Frames::default(),
             run_frames: Frames::default(),
-            main_shown: AtomicBool::new(true),
+            main_window: Mutex::default(),
         }
     }
 
@@ -366,13 +371,16 @@ impl Shared {
 
     /// What the windows did since the last call, for the test log.
     pub(crate) fn window_numbers(&self) -> Vec<WindowNumbers> {
-        let shown = self.main_shown.load(Ordering::Relaxed);
+        let backend = &*self.backend;
+        let main = *lock(&self.main_window);
+        let main = main.and_then(|window| backend.real_window(window));
         let mut all = vec![
-            self.main_frames.take("Main window", (true, shown)),
-            self.run_frames.take("Run window", self.run_window.now()),
+            self.main_frames.take("Main window", (true, main)),
+            self.run_frames
+                .take("Run window", self.run_window.real(backend)),
         ];
         let panels = self.panels.iter();
-        all.extend(panels.map(|p| p.frames.take(p.part.label(), p.window.now())));
+        all.extend(panels.map(|p| p.frames.take(p.part.label(), p.window.real(backend))));
         all.retain(|window| window.exists || window.repaints > 0);
         all
     }
@@ -649,7 +657,7 @@ impl Panel {
                         let rect = Rect::from_min_size(at, size).expand(MARGIN);
                         Rect::from_min_max(rect.min.floor(), rect.max.ceil()).intersect(area)
                     };
-                    let shown = self.window.now().1;
+                    let shown = self.window.is_shown();
                     drawn.fit(place(size), place(roomy), shown, now)
                 })
             }

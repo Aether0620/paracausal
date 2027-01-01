@@ -44,8 +44,14 @@ windows = { version = "0.60", features = [
 ] }
 
 [dev-dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow"] }
 limiter-model = { path = "../limiter-model" }
+limiter-ui = { path = "../limiter-ui" }
 tempfile = "3.8"
+
+[[test]]
+name = "on_screen"
+harness = false
 
 # Windowless target and stand-in app for the tests. Not part of the product.
 [[bin]]

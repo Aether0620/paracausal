@@ -103,6 +103,12 @@ pub enum UiCommand {
     },
     /// The main window is in front, or no longer. Only sent for the test log.
     MainWindowFocus(bool),
+    /// One of the app's windows got on the screen for the first time. Only for
+    /// the test log.
+    WindowShown {
+        name: &'static str,
+        real: Option<crate::RealWindow>,
+    },
 }
 
 /// A one-off result from the app. The UI owns the settings, so it applies

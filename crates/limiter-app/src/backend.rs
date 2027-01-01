@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
-use limiter_model::{AppEvent, AppSnapshot, ScreenRect, UiCommand, WindowNumbers};
+use limiter_model::{AppEvent, AppSnapshot, RealWindow, ScreenRect, UiCommand, WindowNumbers};
 use limiter_platform::hotkeys::HeldKeys;
 use limiter_platform::mouse_raw::RawMouse;
 use limiter_platform::{frame, system};
@@ -156,6 +156,23 @@ impl Backend for AppBackend {
 
     fn cloak(&self, window: isize, on: bool) -> bool {
         frame::cloak(window, on)
+    }
+
+    fn real_window(&self, window: isize) -> Option<RealWindow> {
+        let real = frame::real(window)?;
+        let (left, top, right, bottom) = real.place;
+        Some(RealWindow {
+            visible: real.visible,
+            cloaked: real.cloaked,
+            blank: real.blank,
+            topmost: real.topmost,
+            place: ScreenRect {
+                x: left,
+                y: top,
+                width: right.abs_diff(left),
+                height: bottom.abs_diff(top),
+            },
+        })
     }
 
     fn date(&self, time: SystemTime) -> Option<String> {

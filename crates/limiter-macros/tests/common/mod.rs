@@ -745,6 +745,11 @@ pub struct Guns {
     pub user_holds: bool,
     /// Presses of the inventory key that do nothing, counted from the first.
     pub deaf_presses: Vec<usize>,
+    /// The inventory shows, and takes clicks, so many ms after the press. And a gun is
+    /// equipped so many ms after the server could answer.
+    pub opening: u64,
+    pub equipping: u64,
+    opened: u64,
     pub presses: usize,
     /// Never shows these.
     pub hide_slot: bool,
@@ -785,6 +790,9 @@ impl Guns {
             lost_clicks: Vec::new(),
             user_holds: false,
             deaf_presses: Vec::new(),
+            opening: 0,
+            equipping: 200,
+            opened: 0,
             presses: 0,
             hide_slot: false,
             hide_beside: false,
@@ -803,13 +811,13 @@ impl Guns {
         }
     }
 
-    /// The swap shows 200 ms after the server's answer, which 7500 holds.
+    /// The swap shows some time after the server's answer, which 7500 holds.
     fn settle(&mut self, time: u64) {
         if let Some((place, since)) = &mut self.swap {
             if !self.blocked && since.is_none() {
                 *since = Some(time);
             }
-            if since.is_some_and(|since| time >= since + 200) {
+            if since.is_some_and(|since| time >= since + self.equipping) {
                 std::mem::swap(&mut self.equipped, &mut self.beside[*place].0);
                 self.swap = None;
             }
@@ -823,11 +831,13 @@ impl Guns {
             Action::Press(input) | Action::PressIfUp(input) if *input == F1 => {
                 if !self.deaf_presses.contains(&self.presses) {
                     self.open = !self.open;
+                    self.opened = time;
                 }
                 self.presses += 1;
             }
             Action::Press(LMB) => {
-                assert!(self.open, "clicked without the inventory");
+                let shows = self.open && time >= self.opened + self.opening;
+                assert!(shows, "clicked without the inventory");
                 let place = self.beside.iter().position(|(_, at)| near(self.mouse, *at));
                 let place = place.unwrap_or_else(|| panic!("clicked at {:?}", self.mouse));
                 let number = self.clicks.len();
@@ -844,11 +854,11 @@ impl Guns {
                 self.settle(time);
             }
             Action::RequestImage { id, area } => {
-                self.pictured = self.known(*area);
+                self.pictured = self.known(*area, time);
                 return match self.picture {
                     Picture::Good => Some(Event::Image {
                         id: *id,
-                        image: std::sync::Arc::new(self.draw(*area)),
+                        image: std::sync::Arc::new(self.draw(*area, time)),
                     }),
                     Picture::Failed => Some(Event::ImageFailed { id: *id }),
                     Picture::Never => None,
@@ -868,8 +878,11 @@ impl Guns {
     }
 
     /// The guns that show in the area asked for, and where.
-    fn shown(&self, area: ImageArea) -> Vec<(Weapon, Area)> {
+    fn shown(&self, area: ImageArea, time: u64) -> Vec<(Weapon, Area)> {
         let mut all = Vec::new();
+        if time < self.opened + self.opening {
+            return all;
+        }
         if self.open && !self.hide_slot {
             all.push((self.equipped, SLOT));
         }
@@ -883,9 +896,9 @@ impl Guns {
     }
 
     /// What the matcher would find, without the work.
-    fn known(&self, area: ImageArea) -> GunsSeen {
+    fn known(&self, area: ImageArea, time: u64) -> GunsSeen {
         let mut seen = GunsSeen::default();
-        for (weapon, area) in self.shown(area) {
+        for (weapon, area) in self.shown(area, time) {
             let gun = match weapon {
                 Weapon::Duality => &mut seen.duality,
                 Weapon::Lorentz => &mut seen.lorentz,
@@ -898,7 +911,7 @@ impl Guns {
         seen
     }
 
-    fn draw(&self, part: ImageArea) -> ScreenImage {
+    fn draw(&self, part: ImageArea, time: u64) -> ScreenImage {
         let mut area = part.area(GAME).unwrap();
         if self.icons.is_none() {
             // Nobody looks at it.
@@ -906,7 +919,7 @@ impl Guns {
         }
         let size = usize::try_from(area.width * area.height * 3).unwrap();
         let mut rgb = vec![25; size];
-        for (weapon, at) in self.shown(part) {
+        for (weapon, at) in self.shown(part, time) {
             let Some(icons) = &self.icons else { break };
             let icon = icons[weapon as usize].rgb();
             for y in at.y.max(area.y)..(at.y + at.height).min(area.y + area.height) {
