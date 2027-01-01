@@ -10,6 +10,7 @@ const UL_3074: Module = Module::Block(Port::P3074, Direction::Up);
 
 /// How long 3074 upload stays blocked.
 const HOLD: Duration = Duration::from_millis(750);
+
 /// Smooth release settings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SmoothReleaseConfig {

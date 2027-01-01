@@ -10,6 +10,8 @@ mod backend;
 mod crosshair;
 mod icons;
 mod images;
+mod inputs;
+mod now_playing;
 mod overlay;
 mod pages;
 mod status;

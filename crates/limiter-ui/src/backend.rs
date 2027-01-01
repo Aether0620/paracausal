@@ -7,10 +7,12 @@ use std::time::{Duration, SystemTime};
 use eframe::egui;
 use limiter_model::{
     AppError, AppEvent, AppSnapshot, BungieState, DriverState, GameState, ScreenRect, UiCommand,
+    WindowNumbers,
 };
 
-use crate::overlay::{crosshair_viewport, overlay_viewport, Shared};
+use crate::overlay::Shared;
 use crate::pages::run::run_viewport;
+use crate::window::SOON;
 
 /// Implemented by the app. Methods are called on the UI thread and must not
 /// block.
@@ -19,6 +21,15 @@ pub trait Backend: Send + Sync + 'static {
     fn snapshot(&self) -> Arc<AppSnapshot>;
     /// Carry out something the user asked for.
     fn send(&self, command: UiCommand);
+    /// The platform names of the keys and buttons held now, for the inputs
+    /// overlay. Called often, from any thread. Never log them.
+    fn held_keys(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The mouse movement, right and down, and the wheel since the last call.
+    fn drain_mouse(&self) -> (i32, i32, i32) {
+        (0, 0, 0)
+    }
     /// Take all events since the last call, oldest first.
     fn take_events(&self) -> Vec<AppEvent>;
     /// Called once at startup. Use the waker to get changes on screen.
@@ -49,7 +60,7 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 /// State that decides more than what a single page shows.
-type KeyState = (GameState, DriverState, bool, Vec<AppError>);
+type KeyState = (GameState, DriverState, bool, bool, Vec<AppError>);
 
 /// Redraws the UI from any thread. The UI sleeps until it gets user input or
 /// one of these calls.
@@ -81,6 +92,7 @@ impl Waker {
         let key_state = (
             snapshot.game,
             snapshot.driver.clone(),
+            snapshot.traffic_paused,
             snapshot.admin,
             snapshot.errors.clone(),
         );
@@ -94,7 +106,8 @@ impl Waker {
             changed
         };
         if important || self.live_page.load(Ordering::Relaxed) {
-            self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+            self.ctx
+                .request_repaint_after_for(SOON, egui::ViewportId::ROOT);
         } else {
             // Static pages only show slow details such as script names.
             self.ctx
@@ -110,19 +123,31 @@ impl Waker {
             changed
         };
         if new_runs {
-            self.ctx.request_repaint_of(run_viewport());
+            self.ctx.request_repaint_after_for(SOON, run_viewport());
         }
-        // A full-screen window that shows nothing must not be painted again and
-        // again. Changed settings and edit mode wake these windows themselves.
-        let Some(shared) = self.shared.upgrade() else {
-            return;
-        };
-        if shared.overlay_needs_frame(snapshot) {
-            self.ctx.request_repaint_of(overlay_viewport());
+        if let Some(shared) = self.shared.upgrade() {
+            shared.wake(&self.ctx, snapshot);
         }
-        if important && shared.crosshair_needs_frame(snapshot) {
-            self.ctx.request_repaint_of(crosshair_viewport());
+    }
+
+    /// Call when [`Backend::held_keys`] has changed, from any thread.
+    pub fn keys_changed(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.wake_keys(&self.ctx);
         }
+    }
+
+    /// Call when [`Backend::drain_mouse`] has something again.
+    pub fn mouse_moved(&self) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.wake_mouse(&self.ctx);
+        }
+    }
+
+    /// What each window did since the last call. For the test log.
+    pub fn window_numbers(&self) -> Vec<WindowNumbers> {
+        let shared = self.shared.upgrade();
+        shared.map_or_else(Vec::new, |shared| shared.window_numbers())
     }
 
     /// Call after queueing an event for [`Backend::take_events`].

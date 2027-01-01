@@ -8,9 +8,11 @@ use limiter_macros::{
     Area, GunSearch, GunSeen, GunsSeen, Point, Rgb, ScreenImage, SlotSearch, SlotsSeen,
 };
 use limiter_model::{
-    Chord, DestinyKeys, FoundKey, GameKey, LogRow, PixelPoint, ScreenRect, GUN_PICTURE_SIZE,
+    Chord, DestinyKeys, FoundKey, GameKey, InputLayout, LogRow, PixelPoint, ScreenRect,
+    GUN_PICTURE_SIZE,
 };
 use limiter_platform::hotkeys::{Binding, Chord as KeyChord};
+use limiter_platform::media::{self, Cover, MediaState};
 
 use super::*;
 
@@ -64,6 +66,11 @@ struct Fake {
     /// File of the test log.
     test_log: Option<PathBuf>,
     test_log_failed: bool,
+    /// How often the numbers for it were wanted.
+    measured: usize,
+    /// How often the engine was asked for its own.
+    engine_asked: usize,
+    prepared: Vec<(ProviderId, Duration)>,
 }
 
 /// Destiny's inventory with two guns, one in the slot and one beside it.
@@ -118,6 +125,9 @@ impl World for FakeWorld {
     fn send(&mut self, command: Command) -> Outcome {
         self.get().commands.push(command);
         self.get().call("send", format!(" {command:?}"))
+    }
+    fn prepare(&mut self, provider: ProviderId, time: Duration) {
+        self.get().prepared.push((provider, time));
     }
     fn engine_state(&self, provider: ProviderId) -> Option<Snapshot> {
         let mut snapshot = limiter_core::ProviderEngine::new(provider).snapshot();
@@ -297,6 +307,12 @@ impl World for FakeWorld {
     fn capture_keys(&mut self, on: bool) -> bool {
         self.get().call("capture keys", format!(" {on}")).is_ok()
     }
+    fn watch_media(&mut self, number: Option<u64>) -> Outcome {
+        self.get().call("watch media ", format!("{number:?}"))
+    }
+    fn watch_raw_mouse(&mut self, movement: Option<bool>) -> Outcome {
+        self.get().call("watch mouse ", format!("{movement:?}"))
+    }
     fn set_input_events(&mut self, on: bool) {
         let _ = self.get().call("input events", format!(" {on}"));
     }
@@ -361,6 +377,13 @@ impl World for FakeWorld {
     }
     fn open_test_logs(&mut self) -> Outcome {
         self.get().call("open test logs", String::new())
+    }
+    fn measure_health(&mut self) {
+        self.get().measured += 1;
+    }
+    fn engine_health(&self) -> Option<Value> {
+        self.get().engine_asked += 1;
+        Some(serde_json::json!({"3074": {"mode": "watching"}}))
     }
     fn now(&self) -> Instant {
         self.get().now.expect("the test sets it")
@@ -924,7 +947,7 @@ fn a_macro_leaves_what_the_user_took_over() {
 fn logged(test: &mut Test) -> Vec<(Option<Port>, String, LogChange, LogCause)> {
     let rows = test.snapshot().log.clone();
     test.ui(UiCommand::ClearLog);
-    let row = |row: &LogRow| (row.port, row.name.clone(), row.change, row.cause);
+    let row = |row: &Arc<LogRow>| (row.port, row.name.clone(), row.change, row.cause);
     rows.iter().map(row).collect()
 }
 
@@ -4161,6 +4184,223 @@ fn nothing_about_the_user_gets_into_the_test_log() {
 }
 
 #[test]
+fn the_test_log_gets_the_numbers_once_a_minute_and_only_while_it_is_on() {
+    let mut test = Test::new(Settings::default());
+    test.wait(Duration::from_secs(300));
+    assert_eq!(test.world.get().measured, 0);
+
+    let mut log = Logged::new(ready_settings());
+    log.test.wait(Duration::from_secs(150));
+    assert_eq!(log.test.world.get().measured, 3, "at 0, 60 and 120 s");
+    assert_eq!(log.test.world.get().engine_asked, 0);
+    let numbers = || Message::Health(limiter_platform::health::Health::default());
+    for _ in 0..2 {
+        log.test
+            .engine(ProviderId::Tcp30k, packet(true, 100, PacketOutcome::Passed));
+    }
+    log.test.controller.handled(4, Duration::from_millis(3));
+    log.test.controller.message(numbers(), log.test.now);
+    log.test.ui(UiCommand::PauseTraffic(true));
+    log.test.controller.message(numbers(), log.test.now);
+    assert_eq!(log.test.world.get().engine_asked, 2, "once for each line");
+    let lines = log.lines();
+    let health = of(&lines, "health");
+    let text = format!("{health:?}");
+    assert!(!text.contains("1.2.3") && !text.contains("30000"), "{text}");
+    assert_eq!(health[0]["packets"]["30K"], 2);
+    assert_eq!(health[0]["controller"]["most_waiting"], 4);
+    assert_eq!(health[0]["controller"]["longest_ms"], 3.0);
+    assert_eq!(health[0]["on"]["traffic"], true);
+    assert_eq!(health[0]["engine"]["3074"]["mode"], "watching");
+    // They count from one line to the next.
+    assert_eq!(health[1]["packets"]["30K"], 0);
+    assert_eq!(health[1]["controller"]["most_waiting"], 0);
+    assert_eq!(health[1]["on"]["traffic"], false);
+}
+
+#[test]
+fn a_macro_has_exactly_its_ports_made_ready_when_it_starts() {
+    use ProviderId::{Players27k, Tcp30k, Tcp7500, Xbox3074};
+    let prepared = |test: &Test| {
+        let all = std::mem::take(&mut test.world.get().prepared);
+        assert!(all.iter().all(|(_, time)| *time == PREPARE));
+        all.into_iter().map(|(p, _)| p).collect::<Vec<_>>()
+    };
+    let ready = |settings| Test::with(settings, true, prepare);
+    for (module, ports) in [
+        // At the start, and with the first tick of 7500.
+        (
+            ModuleId::Damage75,
+            &[Tcp7500, Xbox3074, Tcp7500, Xbox3074][..],
+        ),
+        (ModuleId::LoadManipulation, &[Tcp30k]),
+        (ModuleId::DialogueSkip, &[]),
+        (ModuleId::GroundSkate, &[]),
+        (ModuleId::WishWall, &[]),
+        (ModuleId::GamePause, &[]),
+        // The tick itself is enough.
+        (ModuleId::Dl3074, &[]),
+    ] {
+        let mut by_key = ready(ready_settings());
+        by_key.tap(module);
+        by_key.wait(Duration::from_millis(300));
+        assert!(by_key.controller.is_on(module), "{module:?}");
+        assert_eq!(prepared(&by_key), ports, "{module:?}");
+        let mut by_click = ready(ready_settings());
+        by_click.set(module, true);
+        assert_eq!(prepared(&by_click), ports, "{module:?}");
+    }
+    for (p3074, p3074_dl, p27k, p27k_dl, ports) in [
+        (true, false, false, false, &[Xbox3074][..]),
+        (false, true, false, true, &[Xbox3074, Players27k]),
+        (false, false, true, false, &[Players27k]),
+        (false, false, false, false, &[]),
+    ] {
+        let mut settings = ready_settings();
+        let profile = &mut settings.swaps.profiles[0];
+        (profile.port_3074, profile.port_3074_dl) = (p3074, p3074_dl);
+        (profile.port_27k, profile.port_27k_dl) = (p27k, p27k_dl);
+        let mut test = ready(settings);
+        test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+        assert!(test.running(MacroId::Swap));
+        assert_eq!(prepared(&test), ports);
+    }
+    // One that does not start needs nothing.
+    let mut test = ready(ready_settings());
+    test.focus(false);
+    test.set(ModuleId::Damage75, true);
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    assert_eq!(prepared(&test), []);
+}
+
+#[test]
+fn every_round_of_75_damage_has_its_ports_made_ready() {
+    let mut test = Test::with(ready_settings(), true, prepare);
+    damage_75_holds(&mut test);
+    for round in 0..4 {
+        test.world.get().prepared.clear();
+        // Until 7500 has gone off and on again.
+        for on in [false, true] {
+            let start = test.now;
+            while test.controller.is_on(ModuleId::Block7500) != on {
+                assert!(test.now < start + PREPARE, "round {round}");
+                test.wait(Duration::from_millis(5));
+            }
+        }
+        let expected = [ProviderId::Tcp7500, ProviderId::Xbox3074].map(|p| (p, PREPARE));
+        assert_eq!(test.world.get().prepared, expected, "round {round}");
+    }
+}
+
+#[test]
+fn smooth_release_has_3074_ready_for_as_long_as_7500_is_on() {
+    for smooth in [true, false] {
+        let mut settings = Settings::default();
+        settings.modules.p7500.smooth_release = smooth;
+        let mut test = Test::new(settings);
+        test.wait(Duration::from_secs(60));
+        assert_eq!(test.world.get().prepared, [], "nothing is ticked");
+        test.fire(bind(ModuleId::Block7500));
+        let mut until = test.now;
+        // Longer than it is prepared for at once.
+        for _ in 0..60 {
+            for (provider, time) in std::mem::take(&mut test.world.get().prepared) {
+                assert!(smooth, "only for Smooth release");
+                assert_eq!(provider, ProviderId::Xbox3074);
+                until = test.now + time;
+            }
+            assert_eq!(test.now < until, smooth);
+            test.wait(Duration::from_secs(1));
+        }
+        test.fire(bind(ModuleId::Block7500));
+        test.world.get().prepared.clear();
+        assert!(until <= test.now + PREPARE);
+        test.wait(Duration::from_secs(60));
+        assert_eq!(test.world.get().prepared, [], "not once 7500 is off");
+    }
+}
+
+#[test]
+fn pausing_traffic_lets_go_of_what_is_held_and_closes_the_engine() {
+    let mut test = Test::new(Settings::default());
+    test.set(ModuleId::Dl3074, true);
+    test.fire(bind(ModuleId::LoadManipulation));
+    test.fire(bind(ModuleId::GamePause));
+    test.forget();
+    test.ui(UiCommand::PauseTraffic(true));
+    let calls = test.calls();
+    let at = |call: &str| calls.iter().position(|c| c == call).expect(call);
+    // What is held is sent when its switch goes off, so before the engine stops.
+    for switch in [Switch::PveInbound, Switch::LoadHold] {
+        assert!(at(&format!("send {:?}", Command::Set(switch, false))) < at("stop engine"));
+    }
+    assert!(test.snapshot().traffic_paused);
+    assert!(!test.running(MacroId::Load));
+    assert!(
+        test.controller.is_on(ModuleId::GamePause),
+        "needs no traffic"
+    );
+
+    // Nothing starts it again, and the user hears why.
+    let mut settings = Settings::default();
+    settings.modules.size_filters.p27k.on = true;
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+    for module in [
+        ModuleId::Dl3074,
+        ModuleId::Reinject3074,
+        ModuleId::LoadManipulation,
+        ModuleId::DialogueSkip,
+        ModuleId::Damage75,
+    ] {
+        test.fire(bind(module));
+        assert!(!test.controller.is_on(module), "{module:?}");
+        assert!(test.last_note().contains("traffic handling is paused"));
+        test.controller.notes.clear();
+    }
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    assert!(!test.running(MacroId::Swap));
+    test.wait(Duration::from_secs(60));
+    let calls = test.calls();
+    assert!(!calls
+        .iter()
+        .any(|c| c.starts_with("send") || c == "start engine"));
+    assert_eq!(test.snapshot().errors.len(), 1);
+    assert_eq!(test.snapshot().errors[0].message, TRAFFIC_PAUSED);
+
+    test.forget();
+    test.ui(UiCommand::PauseTraffic(false));
+    assert!(test.calls().contains(&"start engine".to_owned()));
+    assert!(test.snapshot().errors.is_empty() && !test.snapshot().traffic_paused);
+    let commands = test.commands();
+    assert!(commands.is_empty() || !commands.contains(&Command::Set(Switch::PveInbound, true)));
+    test.set(ModuleId::Dl3074, true);
+    assert_eq!(test.commands(), [Command::Set(Switch::PveInbound, true)]);
+}
+
+#[test]
+fn pausing_traffic_ends_a_swap_and_75_damage_with_nothing_left_held() {
+    let mut test = Test::new(swap_settings());
+    test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    test.wait(Duration::from_millis(700));
+    assert!(test.running(MacroId::Swap));
+    test.ui(UiCommand::PauseTraffic(true));
+    test.wait(Duration::from_secs(1));
+    assert!(!test.running(MacroId::Swap));
+    assert_eq!(test.world.get().held, []);
+
+    let mut test = Test::with(ready_settings(), true, prepare);
+    test.tap(ModuleId::Damage75);
+    test.wait(Duration::from_millis(900));
+    assert!(test.running(MacroId::Damage75));
+    assert!(!test.controller.macros.needs_input(), "it ignores the user");
+    test.ui(UiCommand::PauseTraffic(true));
+    test.wait(Duration::from_secs(1));
+    assert!(!test.running(MacroId::Damage75));
+    assert!(!test.controller.is_on(ModuleId::Block7500));
+    assert_eq!(test.world.get().held, []);
+}
+
+#[test]
 fn a_test_log_that_cannot_be_written_stops_nothing() {
     let mut settings = ready_settings();
     settings.general.test_log = true;
@@ -4193,10 +4433,162 @@ fn a_test_log_that_cannot_be_written_stops_nothing() {
         // Said once, and the switch goes off.
         test.controller.message(Message::TestLogFailed, test.now);
         assert!(test.shared.take_events().contains(&AppEvent::TestLogFailed));
-        let row = |row: &LogRow| (row.name.clone(), row.change, row.cause);
+        let row = |row: &Arc<LogRow>| (row.name.clone(), row.change, row.cause);
         let rows: Vec<_> = test.snapshot().log.iter().map(row).collect();
         let about = ("Test log".to_owned(), LogChange::Off, LogCause::WriteError);
         assert_eq!(rows.iter().filter(|row| **row == about).count(), 1);
         assert!(!test.controller.settings.general.test_log);
     }
+}
+
+fn media_calls(test: &Test, what: &str) -> Vec<String> {
+    let mut calls = test.calls();
+    calls.retain(|call| call.starts_with(what));
+    calls
+}
+
+fn change(test: &mut Test, edit: impl FnOnce(&mut Settings)) {
+    let mut settings = test.controller.settings.clone();
+    edit(&mut settings);
+    test.ui(UiCommand::SettingsChanged(Box::new(settings)));
+}
+
+fn a_track(title: &str) -> MediaEvent {
+    MediaEvent::State(MediaState::Track(media::NowPlaying {
+        title: title.into(),
+        artist: "secret artist".into(),
+        album: String::new(),
+        state: media::PlayState::Playing,
+        position: Duration::ZERO,
+        read_at: Instant::now(),
+        length: Duration::from_secs(60),
+    }))
+}
+
+#[test]
+fn spotify_is_watched_only_while_its_widget_is_on_and_forgotten_after() {
+    let mut test = Test::new(Settings::default());
+    test.wait(LOOK_CLOSED);
+    assert_eq!(media_calls(&test, "watch media"), Vec::<String>::new());
+    change(&mut test, |s| s.overlay.now_playing.enabled = true);
+    assert_eq!(media_calls(&test, "watch media"), ["watch media Some(1)"]);
+
+    let cover = Cover(vec![1, 2, 3].into());
+    test.controller
+        .message(Message::Media(1, MediaEvent::Cover(Some(cover))), test.now);
+    test.controller
+        .message(Message::Media(1, a_track("secret title")), test.now);
+    test.wait(Duration::from_secs(1));
+    let NowPlaying::Track(track) = test.shared.snapshot().now_playing.clone() else {
+        panic!("no track");
+    };
+    assert_eq!(
+        (track.title.as_str(), track.cover.as_deref()),
+        ("secret title", Some(&[1, 2, 3][..]))
+    );
+    assert_eq!(
+        media_calls(&test, "watch media"),
+        Vec::<String>::new(),
+        "only once"
+    );
+
+    change(&mut test, |s| s.overlay.now_playing.enabled = false);
+    assert_eq!(media_calls(&test, "watch media"), ["watch media None"]);
+    // Something that was still on the way changes nothing.
+    test.controller
+        .message(Message::Media(1, a_track("late")), test.now);
+    test.wait(Duration::from_secs(1));
+    assert_eq!(test.shared.snapshot().now_playing, NowPlaying::NotRunning);
+    change(&mut test, |s| s.overlay.now_playing.enabled = true);
+    assert_eq!(media_calls(&test, "watch media"), ["watch media Some(3)"]);
+    test.controller
+        .message(Message::Media(1, a_track("old")), test.now);
+    assert_eq!(test.controller.now_playing, NowPlaying::NotRunning);
+}
+
+#[test]
+fn the_mouse_is_taken_in_only_for_a_layout_that_shows_it() {
+    let mut settings = Settings::default();
+    settings.overlay.key_display.enabled = true;
+    settings.overlay.inputs.layout = InputLayout::Mouse;
+    settings.overlay.always_visible = true;
+    let mut test = Test::new(settings);
+    let mouse = |test: &Test| media_calls(test, "watch mouse");
+    test.wait(LOOK_CLOSED);
+    assert_eq!(
+        mouse(&test),
+        Vec::<String>::new(),
+        "raw input is not stopped yet"
+    );
+    test.controller.message(Message::RawInputStopped, test.now);
+    assert_eq!(mouse(&test), ["watch mouse Some(true)"]);
+
+    type Edit = (fn(&mut Settings), &'static str);
+    let steps: [Edit; 9] = [
+        (
+            |s| s.overlay.inputs.mouse_pad = false,
+            "watch mouse Some(false)",
+        ),
+        (|s| s.overlay.inputs.wheel = false, "watch mouse None"),
+        (
+            |s| s.overlay.inputs.mouse_pad = true,
+            "watch mouse Some(true)",
+        ),
+        (
+            |s| s.overlay.inputs.layout = InputLayout::Keys,
+            "watch mouse None",
+        ),
+        (
+            |s| s.overlay.inputs.layout = InputLayout::Full,
+            "watch mouse Some(true)",
+        ),
+        (|s| s.overlay.visible = false, "watch mouse None"),
+        (|s| s.overlay.visible = true, "watch mouse Some(true)"),
+        (
+            |s| s.overlay.key_display.enabled = false,
+            "watch mouse None",
+        ),
+        (
+            |s| s.overlay.key_display.enabled = true,
+            "watch mouse Some(true)",
+        ),
+    ];
+    for (edit, call) in steps {
+        change(&mut test, edit);
+        assert_eq!(mouse(&test), [call]);
+    }
+    // Without the overlay on the screen.
+    change(&mut test, |s| s.overlay.always_visible = false);
+    assert_eq!(mouse(&test), Vec::<String>::new(), "the game runs");
+    test.world.get().game = GameState::default();
+    test.wait(LOOK_CLOSED * 2);
+    assert_eq!(mouse(&test), ["watch mouse None"]);
+}
+
+#[test]
+fn what_plays_is_not_in_the_test_log_or_in_debug_output() {
+    let mut settings = Settings::default();
+    settings.overlay.now_playing.enabled = true;
+    settings
+        .overlay
+        .inputs
+        .labels
+        .0
+        .insert("Quote".into(), "secretlbl".into());
+    settings.general.test_log = true;
+    let mut test = Test::new(settings);
+    let message = Message::Media(1, a_track("secret title"));
+    assert!(!format!("{message:?}").contains("secret"));
+    test.controller.message(message, test.now);
+    test.wait(Duration::from_secs(3));
+    let snapshot = format!("{:?}", test.shared.snapshot());
+    assert!(
+        snapshot.contains("Track") && !snapshot.contains("secret"),
+        "{snapshot}"
+    );
+    let fields = crate::configure::for_test_log(&test.controller.settings).to_string();
+    assert!(
+        !fields.contains("secret") && !fields.contains("Quote"),
+        "{fields}"
+    );
 }

@@ -1,11 +1,12 @@
 //! Custom-painted controls and the card layout.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Key, Painter,
-    Popup, PopupCloseBehavior, Pos2, Rect, Response, Sense, Shape, Stroke, TextEdit, Ui, UiBuilder,
-    Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Galley, Key,
+    Painter, Popup, PopupCloseBehavior, Pos2, Rect, Response, Sense, Shape, Stroke, TextEdit,
+    TextureHandle, Ui, UiBuilder, Vec2,
 };
 use limiter_model::Rgb;
 
@@ -31,6 +32,33 @@ pub fn text(
     painter.text(pos, anchor, text, font, color)
 }
 
+/// The layout of one line of text, cut off with `…` at `width`.
+pub fn elided(
+    painter: &Painter,
+    width: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Arc<Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    painter.layout_job(job)
+}
+
+/// A filled rounded rect of an overlay widget, given unscaled.
+pub fn filled(rect: Rect, radius: f32, fill: Color32, scale: f32) -> Shape {
+    Shape::rect_filled(rect * scale, radius * scale, fill)
+}
+
+/// A picture, as large as fits in this square without changing its proportions.
+pub fn picture(texture: &TextureHandle, rect: Rect, tint: Color32) -> Shape {
+    let size = texture.resolution_vec2();
+    let size = size * (rect.width() / size.max_elem().max(1.0));
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let fitted = Rect::from_center_size(rect.center(), size);
+    Shape::image(texture.id(), fitted, uv, tint)
+}
+
 /// One line of text, cut off with `…` at `width`.
 pub fn text_elided(
     painter: &Painter,
@@ -40,9 +68,7 @@ pub fn text_elided(
     font: FontId,
     color: Color32,
 ) -> Rect {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    let galley = painter.layout_job(job);
+    let galley = elided(painter, width, text, font, color);
     let rect = Align2::LEFT_CENTER.anchor_size(left_center, galley.size());
     painter.galley(rect.min, galley, color);
     rect

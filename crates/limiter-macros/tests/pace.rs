@@ -355,6 +355,7 @@ fn the_ending_is_clicked_until_it_is_sent() {
     assert_eq!(gaps(&world), [180]);
     ended(&m, EndReason::Completed, &["Ending loadout confirmed"]);
 }
+
 #[test]
 fn the_ending_gives_up_and_says_why() {
     let dead = Link {

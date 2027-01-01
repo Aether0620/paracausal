@@ -4,6 +4,7 @@
 //! changes, and neither waits for the main window nor makes it draw.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use eframe::egui::{
     pos2, vec2, Align2, Context, CursorIcon, Key, Pos2, Rect, ResizeDirection, Sense, Stroke,
@@ -22,6 +23,7 @@ use crate::theme::*;
 use crate::widgets::{
     button_at, click_area, clock, header, scroll, text, text_elided, text_wrapped, CARD_RADIUS,
 };
+use crate::window::Place;
 
 const SIZE: Vec2 = vec2(640.0, 640.0);
 /// Everything in the table still has room.
@@ -142,7 +144,11 @@ pub fn show(ctx: &Context, shared: &Arc<Shared>, snapshot: &AppSnapshot, capturi
     let window = &shared.run_window;
     let builder = window.open(ctx, run_viewport(), builder, WindowReason::User);
     let state = shared.clone();
-    ctx.show_viewport_deferred(run_viewport(), builder, move |ui, _| draw(ui, &state));
+    ctx.show_viewport_deferred(run_viewport(), builder, move |ui, _| {
+        let began = Instant::now();
+        draw(ui, &state);
+        state.run_frames.count(ui.ctx(), began);
+    });
 }
 
 /// Where to open the window, in pixels: where it was, or else beside the main
@@ -195,7 +201,7 @@ fn draw(ui: &mut Ui, shared: &Shared) {
     remember_place(&ctx, shared, window.size());
     shared
         .run_window
-        .paint(&ctx, &*shared.backend, false, false);
+        .paint(&ctx, &*shared.backend, false, false, Place::Builder);
     let (open, capturing) = {
         let window = lock(&shared.run);
         (window.open, window.capturing)

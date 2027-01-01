@@ -7,10 +7,11 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use limiter_core::DivertAddress;
 
-use crate::capture::{Channel, Driver};
+use crate::capture::{Channel, Driver, Mode};
 use crate::error::NetError;
 
 /// A Windows `HANDLE`, kept as a number so that threads can share it. WinDivert
@@ -30,6 +31,12 @@ type ChecksumsFn = unsafe extern "C" fn(*mut c_void, u32, *mut DivertAddress, u6
 const INVALID_HANDLE: Handle = -1;
 const LAYER_NETWORK: i32 = 0;
 const SHUTDOWN_RECV: i32 = 1;
+const FLAG_SNIFF: u64 = 1;
+/// The driver shows a packet to handles with a higher priority first. What one
+/// takes, the lower ones only see once it is sent again. What a handle sends does
+/// not come back to it or to higher ones.
+const PRIORITY_DIVERT: i16 = 0;
+const PRIORITY_WATCH: i16 = -1;
 const PARAM_QUEUE_LENGTH: i32 = 0;
 /// Twice the default, so that a short stall drops nothing.
 const QUEUE_LENGTH: u64 = 8192;
@@ -43,12 +50,25 @@ const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
 extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn GetCurrentThread() -> *mut c_void;
+    fn SetThreadPriority(thread: *mut c_void, priority: i32) -> Bool;
+    fn QueryPerformanceCounter(ticks: *mut i64) -> Bool;
+    fn QueryPerformanceFrequency(ticks_per_second: *mut i64) -> Bool;
 }
 
 #[link(name = "winmm")]
 extern "system" {
     fn timeBeginPeriod(milliseconds: u32) -> u32;
     fn timeEndPeriod(milliseconds: u32) -> u32;
+}
+
+/// Lets this thread run before ordinary ones, because packets wait for it. If
+/// Windows refuses, it runs as before.
+pub(crate) fn raise_priority() {
+    const THREAD_PRIORITY_HIGHEST: i32 = 2;
+    // SAFETY: no preconditions. The handle stands for the calling thread and does
+    // not have to be closed.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
 
 fn last_error() -> u32 {
@@ -134,10 +154,15 @@ impl WinDivert {
 }
 
 impl Driver for WinDivert {
-    fn open(&self, filter: &str) -> Result<Arc<dyn Channel>, NetError> {
+    fn open(&self, filter: &str, mode: Mode) -> Result<Arc<dyn Channel>, NetError> {
         let filter = CString::new(filter).map_err(|_| NetError::from_open(87))?;
+        let (priority, flags) = match mode {
+            Mode::Watch => (PRIORITY_WATCH, FLAG_SNIFF),
+            Mode::Divert => (PRIORITY_DIVERT, 0),
+        };
         // SAFETY: `filter` is null-terminated and outlives the call.
-        let handle = unsafe { (self.functions.open)(filter.as_ptr(), LAYER_NETWORK, 0, 0) };
+        let handle =
+            unsafe { (self.functions.open)(filter.as_ptr(), LAYER_NETWORK, priority, flags) };
         if handle == INVALID_HANDLE {
             return Err(NetError::from_open(last_error()));
         }
@@ -151,6 +176,23 @@ impl Driver for WinDivert {
             functions: self.functions,
             handle,
         }))
+    }
+
+    fn clock(&self) -> i64 {
+        let mut ticks = 0;
+        // SAFETY: the output is valid for the call.
+        unsafe { QueryPerformanceCounter(&mut ticks) };
+        ticks
+    }
+
+    fn time(&self, ticks: i64) -> Duration {
+        let mut per_second = 0;
+        // SAFETY: the output is valid for the call.
+        unsafe { QueryPerformanceFrequency(&mut per_second) };
+        let ticks = u128::try_from(ticks).unwrap_or(0);
+        let per_second = u128::try_from(per_second).unwrap_or(0).max(1);
+        let nanos = ticks * 1_000_000_000 / per_second;
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
     }
 }
 

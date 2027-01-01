@@ -5,12 +5,35 @@ use limiter_core::{Command, ModuleOption, ProviderId, Switch};
 use limiter_macros as macros;
 use limiter_macros::{Input, Module, MouseButton, Point};
 use limiter_model::{
-    Chord, FileTarget, GameKey, KeyTarget, ModuleId, PixelPoint, Port, Rgb, ScreenRect, Settings,
+    Chord, FileTarget, GameKey, KeyTarget, ModuleId, NowPlaying, PixelPoint, PlayState, Port, Rgb,
+    ScreenRect, Settings, Track,
 };
 use limiter_platform::dialog::FileKind;
 use limiter_platform::hotkeys::{self, Binding};
 use limiter_platform::keys::Key;
+use limiter_platform::media::{self, MediaState};
 use limiter_platform::screen;
+
+/// What Spotify plays. The cover comes on its own.
+pub fn now_playing(state: MediaState) -> NowPlaying {
+    match state {
+        MediaState::NotRunning => NowPlaying::NotRunning,
+        MediaState::Failed(error) => NowPlaying::Failed(error),
+        MediaState::Track(track) => NowPlaying::Track(Track {
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            state: match track.state {
+                media::PlayState::Playing => PlayState::Playing,
+                media::PlayState::Paused => PlayState::Paused,
+            },
+            position: track.position,
+            read_at: track.read_at,
+            length: track.length,
+            cover: None,
+        }),
+    }
+}
 
 /// The state machines the app drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

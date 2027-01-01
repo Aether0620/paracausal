@@ -74,6 +74,11 @@ impl Module for Pvp {
         self.since
     }
 
+    /// Also with a switch that waits for the module to be enabled.
+    fn needs_divert(&self) -> bool {
+        self.since.is_some() || self.switches().iter().any(|(_, on)| *on)
+    }
+
     fn switches(&self) -> Vec<(Switch, bool)> {
         vec![
             (Switch::PvpInbound, self.inbound),

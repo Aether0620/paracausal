@@ -128,6 +128,10 @@ impl Backend for FakeApp {
         Arc::new(self.0.lock().unwrap().snapshot.clone())
     }
 
+    fn held_keys(&self) -> Vec<String> {
+        vec!["LShift".into(), "W".into(), "MouseRight".into()]
+    }
+
     fn take_events(&self) -> Vec<AppEvent> {
         std::mem::take(&mut self.0.lock().unwrap().events)
     }
@@ -204,6 +208,7 @@ impl Backend for FakeApp {
             }
             UiCommand::RunScript(name) => self.update(|s| set_script(s, &name, true)),
             UiCommand::StopScript(name) => self.update(|s| set_script(s, &name, false)),
+            UiCommand::PauseTraffic(on) => self.update(|s| s.traffic_paused = on),
             UiCommand::ClearLog => self.update(|s| s.log = Arc::default()),
             UiCommand::ResetStats => self.update(|s| s.stats.clear()),
             UiCommand::DismissError(id) => self.update(|s| s.errors.retain(|e| e.id != id)),
@@ -389,7 +394,16 @@ fn first_snapshot() -> AppSnapshot {
                 .into(),
             good: true,
         }),
-        pressed_keys: vec!["LShift".into(), "W".into(), "MouseRight".into()],
+        now_playing: NowPlaying::Track(Track {
+            title: "Song title".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            state: PlayState::Playing,
+            position: Duration::from_secs(74),
+            read_at: Instant::now(),
+            length: Duration::from_secs(201),
+            cover: None,
+        }),
         notifications: vec![Notification {
             text: "3074 DL on".into(),
             level: Level::Success,
@@ -469,13 +483,13 @@ fn traffic(s: &mut AppSnapshot, step: u32) {
     ];
     if step % 4 == 0 {
         let (port, name, change, cause) = changes[(step / 4) as usize % changes.len()];
-        Arc::make_mut(&mut s.log).push(LogRow {
+        Arc::make_mut(&mut s.log).push(Arc::new(LogRow {
             time: format!("21:{:02}:{:02}.120", step / 120 % 60, step / 2 % 60),
             port,
             name: name.into(),
             change,
             cause,
-        });
+        }));
     }
 }
 
@@ -615,12 +629,15 @@ impl Tour {
                 self.saved.store(false, Ordering::Relaxed);
                 self.save(ctx, ViewportId::ROOT, name, true);
                 if self.index == 0 {
-                    let overlay = ViewportId::from_hash_of("limiter overlay");
-                    self.save(ctx, overlay, "window-overlay", false);
-                    ctx.request_repaint_of(overlay);
-                    let crosshair = ViewportId::from_hash_of("limiter crosshair");
-                    self.save(ctx, crosshair, "window-crosshair", false);
-                    ctx.request_repaint_of(crosshair);
+                    for (window, file) in [
+                        ("Module badges", "window-badges"),
+                        ("Net monitor", "window-net"),
+                        ("Crosshair", "window-crosshair"),
+                    ] {
+                        let id = ViewportId::from_hash_of(("limiter overlay", window));
+                        self.save(ctx, id, file, false);
+                        ctx.request_repaint_of(id);
+                    }
                 }
             }
             91.. if self.saved.load(Ordering::Relaxed) => {

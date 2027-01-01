@@ -7,6 +7,7 @@ use limiter_model::{Chord, KeyTarget, ModuleGroup, ModuleId, ModuleKind, Port};
 
 use super::{instance, Cx};
 use crate::icons::{direction_arrows, Icon};
+use crate::now_playing::{paint_tile, TILE_HEIGHT};
 use crate::theme::*;
 use crate::widgets::{bytes, click_area, clock, section, text, text_elided, Card};
 
@@ -24,6 +25,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         });
     }
 
+    if cx.settings.overlay.now_playing.enabled {
+        section(ui, accent, "Now playing", |card| now_playing(card, cx));
+    }
     section(ui, accent, "Live traffic", |card| rates(card, cx));
     instance::show(ui, cx);
 
@@ -36,6 +40,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     // The tiles show whole seconds.
     if snapshot.modules.values().any(|m| m.is_active()) {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+fn now_playing(card: &mut Card<'_>, cx: &mut Cx<'_>) {
+    let rect = card.space(TILE_HEIGHT + 20.0).shrink2(vec2(14.0, 10.0));
+    let next = paint_tile(
+        card.ui.painter(),
+        rect,
+        &cx.snapshot.now_playing,
+        &mut cx.state.cover,
+        cx.accent,
+        Instant::now(),
+    );
+    if let Some(delay) = next {
+        card.ui.ctx().request_repaint_after(delay);
     }
 }
 

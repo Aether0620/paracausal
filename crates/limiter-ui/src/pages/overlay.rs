@@ -3,12 +3,15 @@
 use std::sync::atomic::Ordering;
 
 use eframe::egui::Ui;
-use limiter_model::{BadgePosition, OverlaySettings, Rgb, UiCommand, WidgetId, WIDGET_SCALE};
+use limiter_model::{
+    BadgePosition, InputLayout, InputsSettings, OverlaySettings, Rgb, UiCommand, WidgetId,
+    MAX_LABEL_CHARS, PAD_SENSITIVITY, WIDGET_SCALE,
+};
 
 use super::{color_row, own_color_row, Cx};
-use crate::overlay::{overlay_viewport, why_hidden};
+use crate::overlay::why_hidden;
 use crate::theme::{stands_out, HINT, KNOB_OFF};
-use crate::widgets::{clock_tenths, section};
+use crate::widgets::{clock_tenths, section, Card};
 
 /// Slider edges of standard rows: the track runs from x=256 to x=638.
 const EDGES: (f32, f32) = (176.0, 76.0);
@@ -61,8 +64,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             let best = best.map_or_else(|| "none yet".to_owned(), clock_tenths);
             row.long_hint(&best, HINT);
         }
-        card.row("Key display", "keys you press, for clips")
+        card.row("Inputs", "keys and mouse you use, for clips")
             .toggle(&mut o.key_display.enabled);
+        card.row("Now playing", "the track in Spotify")
+            .toggle(&mut o.now_playing.enabled);
         card.row("Macro status", "swaps and running macros")
             .toggle(&mut o.macro_status.enabled);
         card.row("Notifications", "short messages from the app")
@@ -72,10 +77,26 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         let mut row = card.row("Positions", "drag widgets where you want them");
         if row.button(label).clicked() {
             cx.shared.editing.store(!editing, Ordering::Relaxed);
-            row.ui.ctx().request_repaint_of(overlay_viewport());
+            row.ui.ctx().request_repaint();
         }
         card.note("A timer that is on also runs while the overlay is hidden.");
     });
+
+    if o.key_display.enabled {
+        section(ui, accent, "Inputs", |card| {
+            inputs_rows(card, &mut o.inputs, &mut cx.state.label_key);
+        });
+    }
+
+    if o.now_playing.enabled {
+        section(ui, accent, "Now playing", |card| {
+            card.row("Cover", "").toggle(&mut o.now_playing_cover);
+            card.row("Progress bar", "")
+                .toggle(&mut o.now_playing_progress);
+            card.row("Hide while paused", "")
+                .toggle(&mut o.now_playing_hide_paused);
+        });
+    }
 
     section(ui, accent, "Module badges", |card| {
         card.row("Module badges", "").toggle(&mut o.badges.enabled);
@@ -173,6 +194,52 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             .toggle(&mut o.hide_from_recordings);
         card.note("The overlay also stays up while Game Pause is on.");
     });
+}
+
+fn inputs_rows(card: &mut Card<'_>, s: &mut InputsSettings, chosen: &mut &'static str) {
+    card.row("Layout", "").picker(
+        s.layout.label(),
+        &mut s.layout,
+        InputLayout::ALL.into_iter().map(|l| (l.label(), l)),
+    );
+    let layout = s.layout.data();
+    if layout.is_some_and(|layout| layout.mouse.is_some()) {
+        card.row("Mouse pad", "shows the movement")
+            .toggle(&mut s.mouse_pad);
+        card.row("Wheel", "").toggle(&mut s.wheel);
+        if s.mouse_pad {
+            let shown = format!("x{:.1}", s.pad_sensitivity);
+            let range = PAD_SENSITIVITY.0..=PAD_SENSITIVITY.1;
+            card.row("Pad sensitivity", "")
+                .slider(&mut s.pad_sensitivity, range, EDGES, &shown);
+        }
+        card.note(
+            "The mouse pad redraws the overlay while the mouse moves, so it costs more than the \
+             other widgets.",
+        );
+    }
+    card.row("Transitions", "short fades")
+        .toggle(&mut s.transitions);
+
+    // The pressed keys can be any, so all keys are offered for them.
+    let all = layout.or_else(|| InputLayout::Full.data());
+    let keys = all.into_iter().flat_map(|layout| {
+        let buttons = layout.mouse.iter().flat_map(|m| &m.buttons);
+        layout.keys.iter().chain(buttons).map(|k| (k.key, k.key))
+    });
+    card.row("Key to rename", "own label")
+        .picker(chosen, chosen, keys);
+    let own = s.labels.0.get(*chosen).cloned().unwrap_or_default();
+    let shown = if own.is_empty() { "as usual" } else { &own };
+    let mut row = card.row("Its label", "empty = as usual");
+    if let Some(label) = row.text_field(120.0, shown, &own) {
+        let label: String = label.trim().chars().take(MAX_LABEL_CHARS).collect();
+        if label.is_empty() {
+            s.labels.0.remove(*chosen);
+        } else {
+            s.labels.0.insert((*chosen).to_owned(), label);
+        }
+    }
 }
 
 fn percent(value: f32) -> String {

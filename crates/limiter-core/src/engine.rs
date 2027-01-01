@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use crate::command::{
-    Action, Command, Event, ModuleId, ModuleSnapshot, PacketOutcome, Reason, Snapshot,
+    Action, Command, Event, ModuleId, ModuleSnapshot, PacketOutcome, Reason, Snapshot, Switch,
 };
 use crate::modules::{for_provider, Module};
 use crate::packet::{Packet, RawPacket};
@@ -61,6 +61,41 @@ impl ProviderEngine {
     /// packets are still going out.
     pub fn wants_capture(&self) -> bool {
         self.any_enabled() || self.traffic.flushing()
+    }
+
+    /// Whether packets have to wait for a verdict. While this is false, every
+    /// packet would pass at once and unchanged, and nothing else is sent, so
+    /// that it is enough to show copies of the traffic to the engine.
+    ///
+    /// Only a command for which [`Self::command_needs_divert`] is true can turn
+    /// this on.
+    pub fn needs_divert(&self) -> bool {
+        self.traffic.needs_divert()
+            || self
+                .slots
+                .iter()
+                .any(|slot| slot.enabled && slot.module.needs_divert())
+    }
+
+    /// Whether a command may act on packets, so that they have to wait for a
+    /// verdict before it is carried out.
+    pub fn command_needs_divert(&self, command: Command) -> bool {
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| Some(slot.module.id()) == command.module());
+        let Some(slot) = slot else {
+            return false;
+        };
+        match command {
+            // Some modules keep their switches while they are disabled.
+            Command::Enable(_, on) => on && slot.module.needs_divert(),
+            // On its own the rate limit does nothing.
+            Command::Set(Switch::RateLimit, _) | Command::Toggle(Switch::RateLimit) => false,
+            Command::Set(_, on) => on && slot.enabled,
+            Command::Toggle(_) | Command::Reconnect | Command::Reset7500 => slot.enabled,
+            Command::SetOption(..) | Command::Configure(_) | Command::Flush { .. } => false,
+        }
     }
 
     fn any_enabled(&self) -> bool {

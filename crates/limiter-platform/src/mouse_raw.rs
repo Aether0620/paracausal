@@ -50,6 +50,8 @@ struct Totals {
     dx: AtomicI32,
     dy: AtomicI32,
     wheel: AtomicI32,
+    /// Only the wheel counts.
+    still: bool,
     /// There is something that has not been drained.
     waiting: AtomicBool,
 }
@@ -61,7 +63,8 @@ impl Totals {
             return false;
         }
         // Tablets and remote desktops report positions, not movement.
-        let (dx, dy) = if mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 {
+        let relative = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0;
+        let (dx, dy) = if relative && !self.still {
             (mouse.lLastX, mouse.lLastY)
         } else {
             (0, 0)
@@ -103,9 +106,12 @@ pub struct RawMouse {
 impl RawMouse {
     /// Starts a thread with a window that is never shown. `moved` is called on
     /// it when there is something to [`drain`](Self::drain), once until the
-    /// next drain.
-    pub fn start(moved: impl Fn() + Send + 'static) -> std::io::Result<Self> {
-        let totals = Arc::new(Totals::default());
+    /// next drain. Without `movement` only the wheel counts.
+    pub fn start(movement: bool, moved: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        let totals = Arc::new(Totals {
+            still: !movement,
+            ..Totals::default()
+        });
         let shared = totals.clone();
         let (ready, started) = sync_channel(1);
         let thread = thread::Builder::new()
@@ -296,6 +302,21 @@ mod tests {
         assert_eq!(totals.drain(), all);
         assert_eq!(totals.drain(), MouseMovement::default());
         assert!(totals.add(&report(1, 0, 0, 0), false), "first again");
+    }
+
+    #[test]
+    fn without_movement_only_the_wheel_counts() {
+        let totals = Totals {
+            still: true,
+            ..Totals::default()
+        };
+        assert!(!totals.add(&report(5, 5, 0, 0), false));
+        assert!(totals.add(&report(5, 5, RI_MOUSE_WHEEL, 120), false));
+        let turned = MouseMovement {
+            wheel: 120,
+            ..Default::default()
+        };
+        assert_eq!(totals.drain(), turned);
     }
 
     #[test]

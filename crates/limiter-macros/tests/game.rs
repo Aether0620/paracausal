@@ -356,6 +356,7 @@ fn switching_the_pauser_twice_does_nothing_more() {
     set_pauser(&mut m, &mut world, false);
     world.assert_clean(&m);
 }
+
 #[test]
 fn pauser_can_start_while_the_game_is_in_the_background() {
     let mut world = World::new();

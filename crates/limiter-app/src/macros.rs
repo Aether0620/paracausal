@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use limiter_core::ProviderId;
 use limiter_macros::{
     ActivityTimer, Capture, CaptureConfig, CaptureRequest, CaptureTarget, Damage75, DialogueSkip,
     FirstInputState, FirstInputTimer, FoundSlots, GroundSkate, LoadManipulation, Macro, RunState,
@@ -116,6 +117,35 @@ impl Macros {
         self.get(id).status().state == RunState::Running
     }
 
+    /// Whose switches a macro can turn on once it has started. Smooth release does
+    /// that only in the moment it starts, so the controller prepares it earlier.
+    pub fn ticks(&self, id: MacroId) -> Vec<ProviderId> {
+        match id {
+            MacroId::Swap => {
+                let ports = self.swap.profile().ports;
+                let p3074 = ports.up_3074 || ports.down_3074;
+                let p27k = ports.up_27k || ports.down_27k;
+                let p3074 = p3074.then_some(ProviderId::Xbox3074);
+                let p27k = p27k.then_some(ProviderId::Players27k);
+                p3074.into_iter().chain(p27k).collect()
+            }
+            MacroId::Load => vec![ProviderId::Tcp30k],
+            MacroId::Damage75 => vec![ProviderId::Tcp7500, ProviderId::Xbox3074],
+            // The swap of Dialogue Skip never holds ports.
+            MacroId::Dialogue
+            | MacroId::SmoothRelease
+            | MacroId::GroundSkate
+            | MacroId::WishWall
+            | MacroId::SlotFinder
+            | MacroId::Throttle
+            | MacroId::QuickOpen
+            | MacroId::Capture
+            | MacroId::Activity
+            | MacroId::Run
+            | MacroId::FirstInput => Vec::new(),
+        }
+    }
+
     /// Hands out the settings. False if a macro is busy: then call this again
     /// once it has ended. The swap macro gets its profile when it starts.
     pub fn configure(&mut self, settings: &Settings, found: &Found) -> bool {
@@ -218,7 +248,6 @@ impl Macros {
         self.quick_open.enabled()
             || self.first_input.state() == FirstInputState::Armed
             || self.running(MacroId::WishWall)
-            || self.running(MacroId::Damage75)
             || self.running(MacroId::SlotFinder)
             || self.running(MacroId::Capture)
     }

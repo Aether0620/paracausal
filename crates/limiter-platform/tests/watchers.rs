@@ -26,7 +26,7 @@ fn raw_mouse_asks_only_for_the_mouse_and_leaves_nothing_behind() {
     let alive = Arc::new(());
     for _ in 0..3 {
         let held = alive.clone();
-        let mouse = RawMouse::start(move || {
+        let mouse = RawMouse::start(true, move || {
             let _ = &held;
         })
         .unwrap();

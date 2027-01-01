@@ -19,18 +19,21 @@ use limiter_macros::{
 use limiter_model::{
     AppError, AppEvent, AppSnapshot, AppWindow, BindAction, BungieState, CrashLog, DriverState,
     FileTarget, GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause, LogChange,
-    MacroStatus, ModuleId, ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo,
-    Secret, Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, UiCommand, WindowReason,
+    MacroStatus, ModuleId, ModuleKind, ModuleState, Notification, NowPlaying, PixelTarget, Port,
+    ScriptInfo, Secret, Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, UiCommand,
+    WindowReason,
 };
 use limiter_net::{NetError, NetEvent, Notice};
 use limiter_platform::hotkeys::HotkeyEvent;
 use limiter_platform::keys::Key;
+use limiter_platform::media::MediaEvent;
 use limiter_platform::system::{local_time, PreciseTimers};
 use serde_json::Value;
 
 use crate::backend::Shared;
 use crate::change_log::ChangeLog;
 use crate::configure::{self, Found};
+use crate::health;
 use crate::instance::InstanceTracker;
 use crate::macros::Macros;
 use crate::map::{self, Control, MacroId, Work};
@@ -50,8 +53,9 @@ const LOOK_CLOSED: Duration = Duration::from_secs(1);
 /// Most rows about one window in the log within [`WINDOW_ROWS_TIME`].
 const WINDOW_ROWS: u32 = 12;
 const WINDOW_ROWS_TIME: Duration = Duration::from_secs(600);
-/// How long to wait at the end for the test log.
-const TEST_LOG_TIME: Duration = Duration::from_secs(1);
+/// How long to wait at the end for the test log, at most. Tests read the file, so
+/// they wait for it on a busy PC as well.
+const TEST_LOG_TIME: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 1 });
 /// How often to check whether a menu is open, for the crosshair. As BobLimt.
 const MENU_GAP: Duration = Duration::from_millis(50);
 /// How often to check whether the key that started a macro is still down.
@@ -77,6 +81,23 @@ const ONE_AT_A_TIME: [(MacroId, &str); 6] = [
 
 const NO_ADMIN: &str = "Limiter has no administrator rights, so nothing can be captured. Close \
     it, right-click the program and choose Run as administrator.";
+
+const TRAFFIC_PAUSED: &str =
+    "Traffic handling is paused, so nothing can be blocked. Turn that off \
+    on the Log page.";
+
+/// How long ports are kept ready for a macro's ticks.
+const PREPARE: Duration = Duration::from_secs(10);
+/// How often that is renewed for Smooth release while 7500 is on.
+const PREPARE_AGAIN: Duration = Duration::from_secs(5);
+
+/// Macros that are of no use without the engine.
+const NEED_TRAFFIC: [(MacroId, &str); 4] = [
+    (MacroId::Swap, "A loadout swap"),
+    (MacroId::Load, "Load Manipulation"),
+    (MacroId::Dialogue, "Dialogue Skip"),
+    (MacroId::Damage75, "75 Damage"),
+];
 
 #[derive(Debug, Clone, Copy, Default)]
 struct SwitchState {
@@ -151,6 +172,8 @@ pub struct Controller {
     admin: bool,
 
     engine: EngineState,
+    /// The user wants to see how the game runs without it. Not saved.
+    traffic_paused: bool,
     switches: BTreeMap<Switch, SwitchState>,
     options: BTreeMap<ModuleOption, bool>,
 
@@ -187,6 +210,11 @@ pub struct Controller {
     log: ChangeLog,
     /// Only while the user has turned it on.
     test_log: Option<TestLog>,
+    /// For the test log: when to measure next, and the numbers until then.
+    health_at: Option<Instant>,
+    /// While 7500 is on with Smooth release: when to keep 3074 ready for longer.
+    prepare_at: Option<Instant>,
+    counts: health::Counts,
     /// When the app started.
     began: Instant,
     /// For the test log: since when each macro runs, and those that have ended
@@ -212,7 +240,16 @@ pub struct Controller {
     gun_image: Option<u64>,
     next_image: u64,
     input_events: bool,
-    pressed_keys: Vec<String>,
+    /// The number of the media watcher while there is one.
+    media: Option<u64>,
+    media_number: u64,
+    /// What it reported, without the cover.
+    now_playing: NowPlaying,
+    cover: Option<Arc<[u8]>>,
+    /// Whether the mouse is taken in, and with its movement.
+    raw_mouse: Option<bool>,
+    /// The window takes no raw input, which would take the mouse from us.
+    raw_input_stopped: bool,
     /// A file dialog is open.
     picking: bool,
     scripts: Vec<ScriptInfo>,
@@ -236,6 +273,7 @@ impl Controller {
             settings: start.settings,
             admin: start.admin,
             engine: EngineState::default(),
+            traffic_paused: false,
             switches: BTreeMap::new(),
             options: BTreeMap::new(),
             queue: VecDeque::new(),
@@ -256,6 +294,9 @@ impl Controller {
             traffic: Traffic::default(),
             log: ChangeLog::default(),
             test_log: None,
+            health_at: None,
+            prepare_at: None,
+            counts: health::Counts::default(),
             began: now,
             running_since: BTreeMap::new(),
             ended: BTreeMap::new(),
@@ -273,7 +314,12 @@ impl Controller {
             gun_image: None,
             next_image: 0,
             input_events: false,
-            pressed_keys: Vec::new(),
+            media: None,
+            media_number: 0,
+            now_playing: NowPlaying::NotRunning,
+            cover: None,
+            raw_mouse: None,
+            raw_input_stopped: false,
             picking: false,
             scripts: Vec::new(),
             scripts_at: None,
@@ -356,7 +402,10 @@ impl Controller {
                 }
             }
             Message::GunIcons(result) => self.gun_icons_loaded(result),
+            Message::Health(numbers) => self.trace_health(numbers),
             Message::Problem(problem) => self.error(problem),
+            Message::RawInputStopped => self.raw_input_stopped = true,
+            Message::Media(number, event) => self.media_event(number, event),
         }
         self.settle(now);
         self.cause = LogCause::Automatic;
@@ -396,10 +445,6 @@ impl Controller {
     }
 
     fn input(&mut self, key: Key, down: bool, (x, y): (i32, i32), now: Instant) {
-        if self.shows_keys() {
-            self.pressed_keys = self.world.held_keys();
-            self.dirty = true;
-        }
         let input = map::input(key);
         let cursor = limiter_macros::Point { x, y };
         let event = Event::Input {
@@ -498,6 +543,7 @@ impl Controller {
             look_at: now + KEY_GAP,
         });
         if !before && self.macros.running(id) {
+            self.prepare(id);
             let result = self.world.play_sound();
             self.check(result);
         }
@@ -519,27 +565,12 @@ impl Controller {
         }
         let owner = key.owner;
         self.start_key = None;
-        if owner == MacroId::Damage75 {
-            self.tell_left_button(now);
-        }
         let actions = match owner {
             MacroId::WishWall => self.macros.wish_wall.hotkey(false, now),
             MacroId::Damage75 => self.macros.damage_75.hotkey(false, now),
             _ => return,
         };
         self.act(owner, actions);
-    }
-
-    /// Tells 75 Damage whether the user holds the left button. It only hears of
-    /// changes while it runs, so it may not know of one from before.
-    fn tell_left_button(&mut self, now: Instant) {
-        let input = Input::Mouse(limiter_macros::MouseButton::Left);
-        let event = Event::Input {
-            input,
-            down: self.user_holds(input),
-            cursor: limiter_macros::Point { x: 0, y: 0 },
-        };
-        self.tell(MacroId::Damage75, &event, now);
     }
 
     /// Whether the user holds a key or button. Input from macros does not count.
@@ -553,6 +584,11 @@ impl Controller {
     fn may_start(&mut self, id: MacroId, now: Instant) -> bool {
         if let Some(text) = self.refusal(id) {
             self.note(text, Level::Warning, now);
+            return false;
+        }
+        let needs_traffic = NEED_TRAFFIC.iter().find(|(one, _)| *one == id);
+        if let Some((_, name)) = needs_traffic.filter(|_| self.traffic_paused) {
+            self.say_paused(&format!("{name} not started"), now);
             return false;
         }
         if ONE_AT_A_TIME.iter().any(|(one, _)| *one == id) {
@@ -802,6 +838,7 @@ impl Controller {
                 let result = self.world.open_test_logs();
                 self.check(result);
             }
+            UiCommand::PauseTraffic(on) => self.pause_traffic(on, now),
             UiCommand::MainWindowFocus(focused) => {
                 self.trace("limiter_window", |_| vec![("focused", focused.into())]);
             }
@@ -928,7 +965,11 @@ impl Controller {
     /// Something the user asked for. For a one-shot module, `on` runs it.
     fn set_module(&mut self, module: ModuleId, on: bool, now: Instant) {
         let before = self.is_on(module);
-        match map::work(module) {
+        let work = map::work(module);
+        if on && self.traffic_paused && matches!(work, Work::Switch(_) | Work::Send(_)) {
+            return self.say_paused(&format!("{} not turned on", module.label()), now);
+        }
+        match work {
             Work::Switch(switch) => {
                 if on {
                     self.make_ready(switch.module().provider(), now);
@@ -1124,10 +1165,44 @@ impl Controller {
         true
     }
 
+    /// Stops the engine as at the end of the app, which sends what is held and
+    /// closes every handle, or starts it again. Nothing else changes.
+    fn pause_traffic(&mut self, pause: bool, now: Instant) {
+        if self.traffic_paused == pause {
+            return;
+        }
+        if pause {
+            for (id, _) in NEED_TRAFFIC {
+                self.cancel(id, now);
+            }
+            // It holds 3074 for a moment.
+            self.cancel(MacroId::SmoothRelease, now);
+            self.run_queue(now);
+            self.stop_engine(now);
+            // A failure from before does not matter meanwhile.
+            self.engine.error = None;
+        }
+        self.traffic_paused = pause;
+        self.trace("traffic", |_| vec![("handled", (!pause).into())]);
+        self.record(None, "Traffic handling", change(!pause), self.cause);
+        if !pause {
+            self.errors.retain(|error| error.message != TRAFFIC_PAUSED);
+            self.start_engine(now);
+        }
+        self.dirty = true;
+    }
+
+    /// Says over the game and in the main window why something did not happen.
+    fn say_paused(&mut self, what: &str, now: Instant) {
+        let text = format!("{what}: traffic handling is paused");
+        self.note(text, Level::Warning, now);
+        self.error(TRAFFIC_PAUSED.into());
+    }
+
     /// Tries again after a failure, since the user wants something from this
     /// provider. The others go on undisturbed, unless its worker is gone.
     fn make_ready(&mut self, provider: ProviderId, now: Instant) {
-        if self.engine.ready(provider) {
+        if self.traffic_paused || self.engine.ready(provider) {
             return;
         }
         if !self.engine.running || !self.enable(provider, now) {
@@ -1210,6 +1285,9 @@ impl Controller {
 
     fn send(&mut self, command: Command) -> Outcome {
         let provider = command.provider();
+        if self.traffic_paused {
+            return Err(TRAFFIC_PAUSED.into());
+        }
         if !self.engine.ready(provider) {
             return Err(match self.engine.state() {
                 DriverState::Failed(error) => error,
@@ -1273,6 +1351,9 @@ impl Controller {
                     self.dirty |= self.instance.packet(remote, now);
                 }
                 let size = u32::try_from(length).unwrap_or(u32::MAX);
+                if self.test_log.is_some() {
+                    self.counts.packet(map::port(provider));
+                }
                 self.traffic.packet(provider, inbound, size, outcome, now);
                 if size > 0 && self.macros.needs_packets() {
                     let event = Event::Packet {
@@ -1392,11 +1473,34 @@ impl Controller {
         if self.macros_stale {
             self.configure_macros();
         }
-        if id == MacroId::Damage75 {
-            self.tell_left_button(now);
-        }
+        let before = self.macros.running(id);
         let actions = self.macros.get_mut(id).start(now);
         self.act(id, actions);
+        if !before && self.macros.running(id) {
+            self.prepare(id);
+        }
+    }
+
+    /// Has the engine divert the ports of a macro, so that a tick in the middle of
+    /// it does not have to wait for that.
+    fn prepare(&mut self, id: MacroId) {
+        for provider in self.macros.ticks(id) {
+            self.world.prepare(provider, PREPARE);
+        }
+    }
+
+    /// Smooth release ticks 3074 just before it unticks 7500, whenever the user does
+    /// that. Renewed in short steps, since it cannot be taken back: 3074 is to go
+    /// back to watching soon after 7500 is off.
+    fn prepare_smooth_release(&mut self, now: Instant) {
+        let wanted =
+            self.settings.modules.p7500.smooth_release && self.switch_since(Switch::Api).is_some();
+        if !wanted {
+            self.prepare_at = None;
+        } else if self.prepare_at.is_none_or(|at| now >= at) {
+            self.prepare_at = Some(now + PREPARE_AGAIN);
+            self.world.prepare(ProviderId::Xbox3074, PREPARE);
+        }
     }
 
     /// Stops a macro and undoes what it did.
@@ -1694,6 +1798,10 @@ impl Controller {
             Action::SetModule { module, on } => match map::control(module) {
                 Some(Control::Switch(switch)) => {
                     let result = self.set_switch(switch, on, Some(id), now);
+                    if on && id == MacroId::Damage75 && switch == Switch::Api {
+                        // Once in every round, which can go on for minutes.
+                        self.prepare(id);
+                    }
                     // Turning it off without an engine is no problem.
                     if on {
                         result
@@ -2013,11 +2121,6 @@ impl Controller {
         self.dirty = true;
     }
 
-    fn shows_keys(&self) -> bool {
-        let overlay = &self.settings.overlay;
-        overlay.visible && overlay.key_display.enabled
-    }
-
     // ---- Test log ----
 
     /// Turns it on or off, as the settings say.
@@ -2029,6 +2132,7 @@ impl Controller {
         self.running_since.clear();
         self.ended.clear();
         self.test_log = None;
+        self.health_at = None;
         if !wanted {
             return;
         }
@@ -2037,6 +2141,10 @@ impl Controller {
         };
         self.test_log = Some(log);
         let now = self.world.now();
+        // The first line is there to compare with.
+        self.health_at = Some(now);
+        self.counts = health::Counts::default();
+        self.shared.window_numbers();
         for id in MacroId::ALL {
             if macro_name(id).is_some() && self.macros.running(id) {
                 self.running_since.insert(id, now);
@@ -2059,6 +2167,7 @@ impl Controller {
             return;
         }
         self.test_log = None;
+        self.health_at = None;
         self.settings.general.test_log = false;
         // The UI has the settings, and sends them back.
         self.shared.event(AppEvent::TestLogFailed);
@@ -2078,6 +2187,29 @@ impl Controller {
         if let Some(log) = &mut self.test_log {
             log.add(at, event, fields);
         }
+    }
+
+    /// For the controller's own numbers in the test log. `waiting` are messages.
+    pub fn handled(&mut self, waiting: usize, time: Duration) {
+        if self.test_log.is_some() {
+            self.counts.handled(waiting, time);
+        }
+    }
+
+    fn trace_health(&mut self, numbers: limiter_platform::health::Health) {
+        if self.test_log.is_none() {
+            return;
+        }
+        let counts = std::mem::take(&mut self.counts);
+        let windows = self.shared.window_numbers();
+        self.trace("health", |c| {
+            let on = health::On {
+                overlay: c.settings.overlay.visible,
+                crosshair: c.settings.crosshair.enabled,
+                traffic: !c.traffic_paused,
+            };
+            health::line(numbers, &windows, &counts, &on, c.world.engine_health())
+        });
     }
 
     /// Presses a key or button for a macro.
@@ -2229,6 +2361,10 @@ impl Controller {
                 self.run_queue(now);
             }
         }
+        if self.health_at.is_some_and(|at| now >= at) {
+            self.health_at = Some(now + health::GAP);
+            self.world.measure_health();
+        }
         let before = self.notes.len();
         self.notes.retain(|(_, until)| now < *until);
         self.dirty |= self.notes.len() != before;
@@ -2257,6 +2393,8 @@ impl Controller {
             self.scripts_at,
             self.refresh_at,
             self.menu_at,
+            self.health_at,
+            self.prepare_at,
             self.start_key.as_ref().map(|key| key.look_at),
             self.publish_due(),
         ]
@@ -2271,6 +2409,7 @@ impl Controller {
 
     /// Finishes up after anything that may have changed the macros.
     fn settle(&mut self, now: Instant) {
+        self.prepare_smooth_release(now);
         self.run_queue(now);
         self.report_captured(now);
         self.report_slots();
@@ -2292,14 +2431,47 @@ impl Controller {
             let port = module.info().group.port();
             self.record(port, module.label(), change(on), self.cause);
         }
-        let input_events = self.macros.needs_input() || self.shows_keys();
+        let input_events = self.macros.needs_input();
         if input_events != self.input_events {
             self.input_events = input_events;
             self.world.set_input_events(input_events);
         }
-        if !self.shows_keys() {
-            self.pressed_keys.clear();
+        self.watch_widgets();
+    }
+
+    /// Starts and stops what only the overlay widgets need.
+    fn watch_widgets(&mut self) {
+        let paused = self.is_on(ModuleId::GamePause);
+        let (media, mouse) = widgets_wanted(&self.settings, self.game, paused);
+        if media != self.media.is_some() {
+            self.media_number += 1;
+            // Also if it fails, so that it is not tried again and again.
+            self.media = media.then_some(self.media_number);
+            if let Err(error) = self.world.watch_media(self.media) {
+                self.error(error);
+            }
+            (self.now_playing, self.cover) = (NowPlaying::NotRunning, None);
+            self.dirty = true;
         }
+        let mouse = mouse.filter(|_| self.raw_input_stopped);
+        if mouse != self.raw_mouse {
+            self.raw_mouse = mouse;
+            if let Err(error) = self.world.watch_raw_mouse(mouse) {
+                self.error(error);
+            }
+        }
+    }
+
+    fn media_event(&mut self, number: u64, event: MediaEvent) {
+        // One that was dropped may still have something on the way.
+        if self.media != Some(number) {
+            return;
+        }
+        match event {
+            MediaEvent::State(state) => self.now_playing = map::now_playing(state),
+            MediaEvent::Cover(cover) => self.cover = cover.map(|cover| cover.0),
+        }
+        self.dirty = true;
     }
 
     // ---- Snapshot ----
@@ -2322,6 +2494,7 @@ impl Controller {
         AppSnapshot {
             admin: self.admin,
             driver: self.engine.state(),
+            traffic_paused: self.traffic_paused,
             game: self.game,
             modules: self.module_states(),
             rates: self.traffic.rates(),
@@ -2340,7 +2513,13 @@ impl Controller {
             destiny_keys: self.found.keys.clone(),
             guns: self.found.guns.clone(),
             gun_icons: self.gun_icons.clone(),
-            pressed_keys: self.pressed_keys.clone(),
+            now_playing: match self.now_playing.clone() {
+                NowPlaying::Track(mut track) => {
+                    track.cover.clone_from(&self.cover);
+                    NowPlaying::Track(track)
+                }
+                other => other,
+            },
             log: self.log.rows(),
             notifications: self.notes.iter().map(|(note, _)| note.clone()).collect(),
             errors: self.errors.iter().cloned().collect(),
@@ -2488,6 +2667,10 @@ impl Controller {
             c.world.stop_engine();
         });
         self.attempt(|c| {
+            let _ = c.world.watch_media(None);
+            let _ = c.world.watch_raw_mouse(None);
+        });
+        self.attempt(|c| {
             c.world.save_settings(&c.settings);
             c.world.finish_saving();
         });
@@ -2502,6 +2685,18 @@ impl Controller {
         // The panic hook has written it down.
         let _ = catch_unwind(AssertUnwindSafe(|| step(self)));
     }
+}
+
+/// Whether to watch what Spotify plays, and whether to take in the mouse, with
+/// its movement or only the wheel.
+fn widgets_wanted(settings: &Settings, game: GameState, paused: bool) -> (bool, Option<bool>) {
+    let o = &settings.overlay;
+    let overlay = o.visible && (game.running || o.always_visible || paused);
+    let layout = o.inputs.layout.data();
+    let has_mouse = layout.is_some_and(|layout| layout.mouse.is_some());
+    let uses = o.inputs.mouse_pad || o.inputs.wheel;
+    let mouse = overlay && o.key_display.enabled && has_mouse && uses;
+    (o.now_playing.enabled, mouse.then_some(o.inputs.mouse_pad))
 }
 
 /// What the test log calls a macro. `None` for the timers and captures, which
@@ -2557,21 +2752,27 @@ pub fn run(
             let wait = controller
                 .deadline()
                 .saturating_duration_since(Instant::now());
+            let mut began = Instant::now();
             select! {
                 recv(messages) -> message => {
                     // An error means that all other threads are gone.
                     let message = message.unwrap_or(Message::Quit);
+                    began = Instant::now();
                     if !controller.message(message, Instant::now()) {
                         return;
                     }
                 }
                 recv(hotkeys) -> event => match event {
-                    Ok(event) => controller.hotkey(event, Instant::now()),
+                    Ok(event) => {
+                        began = Instant::now();
+                        controller.hotkey(event, began);
+                    }
                     Err(_) => hotkeys = never(),
                 },
-                default(wait) => {}
+                default(wait) => began = Instant::now(),
             }
             controller.tick(Instant::now());
+            controller.handled(messages.len(), began.elapsed());
         }
     }));
     controller.shutdown(Instant::now());

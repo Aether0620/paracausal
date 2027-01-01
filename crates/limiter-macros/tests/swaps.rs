@@ -953,6 +953,7 @@ fn a_page_that_is_closing_is_not_clicked() {
     }
     assert!(closed > 20, "hardly ever closed: {closed}");
 }
+
 /// After the second press, there is still time for a page as slow as this.
 #[test]
 fn a_slow_page_after_the_second_press_is_found() {

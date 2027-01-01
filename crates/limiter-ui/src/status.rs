@@ -14,6 +14,10 @@ const GAP: f32 = 6.0;
 const NO_ADMIN: &str = "Limiter does not run as administrator, so nothing can be captured. \
                         Close it and start it again, and choose Yes when Windows asks.";
 
+const PAUSED: &str =
+    "Traffic handling is paused, so nothing can be blocked. Turn that off on the Log \
+                      page.";
+
 struct Chip {
     label: String,
     dot: Color32,
@@ -32,6 +36,7 @@ fn chips(snapshot: &AppSnapshot, accent: Accent) -> [Chip; 3] {
     let on = accent.main;
     [
         match &snapshot.driver {
+            _ if snapshot.traffic_paused => chip("Traffic paused", WARNING, true, PAUSED),
             DriverState::Running => chip(
                 "Driver",
                 on,
@@ -72,6 +77,9 @@ pub fn problems(snapshot: &AppSnapshot) -> Vec<String> {
     let mut problems = Vec::new();
     if !snapshot.admin {
         problems.push(NO_ADMIN.to_owned());
+    }
+    if snapshot.traffic_paused {
+        problems.push(PAUSED.to_owned());
     }
     if let DriverState::Failed(reason) = &snapshot.driver {
         problems.push(format!("The packet driver failed: {reason}"));

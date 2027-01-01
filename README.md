@@ -60,6 +60,7 @@ The result of the last swap stays at the top of the Swaps page: swaps, clicks, s
 
 - **30K per click: smallest / middle / largest bytes** is how much the game sent on 30K for each click. Please pass these numbers on from several runs. They help to recognise sent loadouts better. One run can mislead, because a late send may be added to the next click.
 - "The ending loadout was clicked, but its send was not recognised" is a note, not an error.
+- "The ending loadout was clicked, but no swap was seen." is a note too. There was no 30K connection, and the last swap did not show at the watch point.
 - One swap less than the target, such as 19 / 20, is possible: an ending loadout that shows neither at the watch point nor as a send on 30K does not count.
 
 ### Quick Open
@@ -111,14 +112,27 @@ The key is stored encrypted for your Windows account, not in the settings or bac
 
 **Overlay > Widgets** has one switch each for the Run timer and the First input timer. On means that the timer runs, its keybinds work and it is shown. It also runs while the overlay is hidden. The Run timer starts on each new instance. **Finish** ends the run and keeps your personal best, which is only recorded while the Run timer is on.
 
+## Now playing and Inputs
+
+Two overlay widgets, off by default, under **Overlay > Widgets**. Neither has been tried in the game yet.
+
+**Now playing** shows the track in the Spotify desktop app, from what Windows knows about it: no account and no internet. Home has a tile for it while it is on. Still to check: whether it can be read while Limiter runs as administrator, and covers, adverts and closing Spotify.
+
+**Inputs** shows the keys and mouse buttons you hold, and with a mouse layout the wheel and the mouse's movement. The mouse pad redraws the overlay while the mouse moves, so it costs more than the other widgets. Macro input is not shown. Still to check: that keybinds can be set in Limiter's window while it is shown, and mouse movement in the game.
+
+Titles, artists and the keys you press are not saved or logged.
+
 ## Test log
 
 **Log > Test log** writes what Limiter does to a file, to find out afterwards what went wrong in the game. It is off by default. **Folder** opens the folder with the files, one for each start of Limiter.
 
 - Recorded, each with its time: a few settings for swaps, 75 Damage and GroundSkate, the start and result of each macro, the keys and clicks that 75 Damage and GroundSkate send, blocks turned on and off and by what, Limiter's windows opening and closing, whether Limiter is in front, and when Destiny starts, closes or changes its window size.
+- Once a minute, numbers that help to find out what slows the game down: memory and processor time of Limiter, memory of Destiny and the PC, memory and name of the graphics card, Limiter's windows and how often they were painted, and for each port its packets, whether they go through Limiter and how long they waited.
 - Not recorded: what you press or type, screenshots, IP addresses, packet contents, character or account names, your Bungie name or API key.
 
 The files stay on this PC in `%APPDATA%\Limiter\TestLogs`. Each is at most 5 MB, and the newest 10 are kept.
+
+**Log > Pause traffic handling** is for comparing: Limiter lets go of everything it holds and no longer touches the game's traffic. Nothing can be blocked while it is on, and the title bar says **Traffic paused**. It is off again after a restart.
 
 ## Your data
 

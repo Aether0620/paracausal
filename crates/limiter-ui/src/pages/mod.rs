@@ -20,6 +20,7 @@ use limiter_model::{
 };
 
 use crate::icons::Icon;
+use crate::now_playing::CoverTexture;
 use crate::overlay::Shared;
 use crate::theme::{mono, Accent, FIELD, FIELD_HOVER, HINT, VALUE};
 use crate::widgets::{click_area, color_popup, scroll, Card, Row};
@@ -112,6 +113,10 @@ pub struct UiState {
     pub icon_module: ModuleId,
     /// The app was told that the user looks at 75 Damage.
     pub gun_icons_wanted: bool,
+    /// The key chosen under Overlay > Inputs > own labels.
+    pub label_key: &'static str,
+    /// The cover on Home.
+    pub(crate) cover: CoverTexture,
 }
 
 impl Default for UiState {
@@ -125,6 +130,8 @@ impl Default for UiState {
             look_widget: WidgetId::NetMonitor,
             icon_module: ModuleId::Dl3074,
             gun_icons_wanted: false,
+            label_key: "W",
+            cover: CoverTexture::default(),
         }
     }
 }

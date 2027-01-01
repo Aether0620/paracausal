@@ -499,6 +499,22 @@ fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
     let added = [
         "/general/sidebar_collapsed",
         "/modules/p7500/damage_75_untick_ms",
+        "/overlay/now_playing/enabled",
+        "/overlay/now_playing/x",
+        "/overlay/now_playing/y",
+        "/overlay/now_playing/scale",
+        "/overlay/now_playing/opacity",
+        "/overlay/now_playing/color",
+        "/overlay/now_playing/background_color",
+        "/overlay/now_playing_cover",
+        "/overlay/now_playing_progress",
+        "/overlay/now_playing_hide_paused",
+        "/overlay/inputs/layout",
+        "/overlay/inputs/mouse_pad",
+        "/overlay/inputs/wheel",
+        "/overlay/inputs/transitions",
+        "/overlay/inputs/pad_sensitivity",
+        "/overlay/inputs/labels",
     ];
     for path in added {
         assert!(new.remove(path).is_some(), "{path}");
@@ -773,6 +789,7 @@ fn overlay_widget_values_are_clamped_for_every_widget() {
         "key_display",
         "macro_status",
         "notifications",
+        "now_playing",
     ];
     let extremes = [
         (-5.0, 9.0, 0.0, -3.0),
@@ -842,4 +859,95 @@ fn overlay_widget_values_are_clamped_for_every_widget() {
         sanitized.sanitize();
         assert_eq!(sanitized, s);
     }
+}
+
+#[test]
+fn the_new_widgets_have_their_defaults_in_old_files() {
+    let file = include_str!("preview5.json");
+    for loaded in [
+        serde_json::from_str::<Settings>(file).unwrap(),
+        Settings::default(),
+    ] {
+        let o = &loaded.overlay;
+        let now_playing = &o.now_playing;
+        assert_eq!(
+            (now_playing.enabled, now_playing.x, now_playing.y),
+            (false, 0.01, 0.8)
+        );
+        assert!(o.now_playing_cover && o.now_playing_progress && !o.now_playing_hide_paused);
+        let inputs = &o.inputs;
+        assert_eq!(inputs.layout, InputLayout::Keys);
+        assert!(inputs.mouse_pad && inputs.wheel && inputs.transitions);
+        assert_eq!(inputs.pad_sensitivity, 1.0);
+        assert!(inputs.labels.0.is_empty());
+    }
+}
+
+#[test]
+fn settings_of_the_new_widgets_are_limited_and_saved() {
+    let load = |inputs: serde_json::Value| {
+        let file = json!({ "overlay": { "inputs": inputs } });
+        serde_json::from_value::<Settings>(file)
+            .unwrap()
+            .overlay
+            .inputs
+    };
+    let low = load(json!({ "pad_sensitivity": -3, "layout": "wasd_mouse" }));
+    assert_eq!(low.pad_sensitivity, PAD_SENSITIVITY.0);
+    assert_eq!(low.layout, InputLayout::WasdMouse);
+    let high = load(json!({ "pad_sensitivity": 1e9, "layout": "nonsense", "wheel": false }));
+    assert_eq!(high.pad_sensitivity, PAD_SENSITIVITY.1);
+    assert_eq!((high.layout, high.wheel), (InputLayout::Keys, false));
+
+    let mut labels = serde_json::Map::new();
+    labels.insert("W".into(), json!("ÄÄÄÄÄÄÄÄÄÄÄÄ"));
+    labels.insert("A".into(), json!(3));
+    labels.insert("S".into(), json!("  "));
+    labels.insert("D".into(), json!("Right"));
+    let kept = load(json!({ "labels": labels })).labels.0;
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept["W"].chars().count(), MAX_LABEL_CHARS);
+    assert_eq!(kept["D"], "Right");
+    let many: serde_json::Map<_, _> = (0..500).map(|n| (format!("Vk{n}"), json!("x"))).collect();
+    assert_eq!(load(json!({ "labels": many })).labels.0.len(), MAX_LABELS);
+
+    let mut s = Settings::default();
+    s.overlay.inputs.layout = InputLayout::Full;
+    s.overlay.inputs.labels.0.insert("W".into(), "Go".into());
+    s.overlay.now_playing.enabled = true;
+    s.overlay.now_playing_hide_paused = true;
+    let text = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s);
+}
+
+/// Preview 6 saved the same version, without anything about the two widgets.
+#[test]
+fn the_key_display_of_an_older_file_keeps_its_place_size_and_colours() {
+    let file = json!({ "version": 3, "overlay": { "key_display": {
+        "enabled": true, "x": 0.25, "y": 0.75, "scale": 1.5, "opacity": 0.5,
+        "color": "#112233", "background_color": "#445566",
+    } } });
+    let loaded: Settings = serde_json::from_value(file).unwrap();
+    let keys = loaded.overlay.widget(WidgetId::KeyDisplay);
+    assert!(keys.enabled);
+    assert_eq!(
+        (keys.x, keys.y, keys.scale, keys.opacity),
+        (0.25, 0.75, 1.5, 0.5)
+    );
+    assert_eq!(keys.color, Some(Rgb(0x11, 0x22, 0x33)));
+    assert_eq!(keys.background_color, Some(Rgb(0x44, 0x55, 0x66)));
+    assert_eq!(loaded.overlay.inputs, InputsSettings::default());
+    assert_eq!(WidgetId::KeyDisplay.label(), "Inputs");
+}
+
+#[test]
+fn own_key_labels_are_not_in_debug_output() {
+    let mut s = Settings::default();
+    s.overlay
+        .inputs
+        .labels
+        .0
+        .insert("Quote".into(), "Secret".into());
+    let text = format!("{s:?}");
+    assert!(!text.contains("Quote") && !text.contains("Secret"));
 }

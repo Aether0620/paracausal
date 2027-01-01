@@ -193,8 +193,7 @@ impl UiApp {
         self.shared
             .backend
             .send(UiCommand::SettingsChanged(Box::new(self.settings.clone())));
-        ctx.request_repaint_of(crate::overlay::overlay_viewport());
-        ctx.request_repaint_of(crate::overlay::crosshair_viewport());
+        self.shared.repaint_overlay(ctx);
         ctx.request_repaint_of(run::run_viewport());
     }
 
@@ -448,14 +447,11 @@ impl UiApp {
     }
 
     fn plan_windows(&self, ctx: &Context, snapshot: &AppSnapshot) -> Windows {
-        let monitor = ctx.input(|i| i.viewport().monitor_size);
-        Windows::plan(
-            &self.settings,
-            snapshot,
-            self.shared.is_editing(),
-            monitor,
-            ctx.pixels_per_point(),
-        )
+        if let Some(size) = ctx.input(|i| i.viewport().monitor_size) {
+            *lock(&self.shared.monitor) = Some(size * ctx.pixels_per_point());
+        }
+        let editing = self.shared.is_editing();
+        Windows::plan(&self.settings, snapshot, editing, &self.windows)
     }
 }
 
@@ -473,6 +469,11 @@ impl eframe::App for UiApp {
         self.sync_settings(ctx);
         self.tell_focus(ctx);
         self.shared.check_windows(ctx, Instant::now());
+        // Nobody sees the live data of a minimised window.
+        let shown = ctx.input(|i| i.viewport().minimized) != Some(true);
+        self.shared.main_shown.store(shown, Ordering::Relaxed);
+        let live = shown && self.state.page.shows_live_data();
+        self.waker.live_page.store(live, Ordering::Relaxed);
         let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
         let outdated = || {
             lock(&self.shared.run).is_outdated()
@@ -485,6 +486,7 @@ impl eframe::App for UiApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let began = Instant::now();
         let ctx = ui.ctx().clone();
         let snapshot = self.shared.backend.snapshot();
         let window = Rect::from_min_size(ui.max_rect().min, window_size(&self.settings));
@@ -495,10 +497,6 @@ impl eframe::App for UiApp {
         self.title_bar(ui, window, &snapshot);
         self.sidebar(ui, window);
 
-        let page = self.state.page;
-        self.waker
-            .live_page
-            .store(page.shows_live_data(), Ordering::Relaxed);
         let mut commands = Vec::new();
         let mut cx = Cx {
             settings: &mut self.settings,
@@ -510,6 +508,9 @@ impl eframe::App for UiApp {
             origin,
         };
         pages::show(ui, &mut cx);
+        if self.state.page != Page::Home || !self.settings.overlay.now_playing.enabled {
+            self.state.cover.clear();
+        }
         if self.state.page != old_page {
             ctx.request_repaint();
             // A capture belongs to the page it was started on.
@@ -526,10 +527,11 @@ impl eframe::App for UiApp {
             self.shared.backend.send(command);
         }
         self.windows = self.plan_windows(&ctx, &snapshot);
-        let wanted = Wanted::new(&snapshot, self.shared.is_editing());
+        let wanted = Wanted::new(&self.settings, &snapshot, self.shared.is_editing());
         self.windows.show(&ctx, &self.shared, wanted);
         let capturing = self.state.capture.is_some();
         run::show(&ctx, &self.shared, &snapshot, capturing);
+        self.shared.main_frames.count(&ctx, began);
     }
 }
 
@@ -570,11 +572,13 @@ mod tests {
     };
     use eframe::App;
     use limiter_model::{
-        AppError, BindAction, Chord, KeyTarget, ModuleId, ModuleState, SwapProfileId,
+        AppError, BindAction, Chord, InputLayout, KeyTarget, ModuleId, ModuleState, NowPlaying,
+        PlayState, SwapProfileId, Track,
     };
 
     use super::*;
-    use crate::overlay::{crosshair_viewport, overlay_viewport};
+    use crate::overlay::Part;
+    use crate::window::SOON;
 
     #[derive(Default)]
     struct Fake {
@@ -582,12 +586,18 @@ mod tests {
         events: Mutex<Vec<AppEvent>>,
         sent: Mutex<Vec<UiCommand>>,
         screens: Mutex<Vec<ScreenRect>>,
+        held: Mutex<Vec<String>>,
+        mouse: Mutex<(i32, i32, i32)>,
+        /// How often the mouse was read.
+        drained: AtomicUsize,
         /// Titles of the windows whose frame was to be removed.
         frames: Mutex<Vec<String>>,
         /// How often to pretend that the window is not there.
         no_window: AtomicUsize,
         /// Titles of the windows that exist whenever they are looked for.
         windows: Mutex<Vec<String>>,
+        /// Those of them that are kept off the screen.
+        cloaked: Mutex<Vec<isize>>,
     }
 
     impl Backend for Fake {
@@ -601,6 +611,13 @@ mod tests {
             std::mem::take(&mut lock(&self.events))
         }
         fn set_waker(&self, _waker: Waker) {}
+        fn held_keys(&self) -> Vec<String> {
+            lock(&self.held).clone()
+        }
+        fn drain_mouse(&self) -> (i32, i32, i32) {
+            self.drained.fetch_add(1, SeqCst);
+            std::mem::take(&mut lock(&self.mouse))
+        }
         fn screens(&self) -> Vec<ScreenRect> {
             lock(&self.screens).clone()
         }
@@ -615,6 +632,14 @@ mod tests {
             let at = windows.iter().position(|window| window == title)?;
             Some(at as isize + 1)
         }
+        fn cloak(&self, window: isize, on: bool) -> bool {
+            let mut cloaked = lock(&self.cloaked);
+            cloaked.retain(|other| *other != window);
+            if on {
+                cloaked.push(window);
+            }
+            true
+        }
     }
 
     struct Harness {
@@ -625,6 +650,25 @@ mod tests {
         /// Where the window is.
         at: Pos2,
         focused: Option<bool>,
+        /// Where the overlay windows are, in pixels.
+        places: HashMap<ViewportId, Rect>,
+        minimised: bool,
+    }
+
+    /// What an overlay window shows once it asks for no more frames.
+    struct Painted {
+        output: FullOutput,
+        place: Rect,
+        frames: usize,
+        /// Size and position were changed.
+        moves: usize,
+    }
+
+    impl Painted {
+        fn draws(&self) -> bool {
+            let mut shapes = self.output.shapes.iter();
+            shapes.any(|s| !matches!(s.shape, Shape::Noop))
+        }
     }
 
     impl Harness {
@@ -647,7 +691,66 @@ mod tests {
                 time: 0.0,
                 at: pos2(100.0, 100.0),
                 focused: None,
+                places: HashMap::new(),
+                minimised: false,
             }
+        }
+
+        /// Does what eframe and Windows do with an overlay window.
+        fn paint_part(&mut self, part: Part, points: f32) -> Painted {
+            let id = part.viewport();
+            // As winit makes a window without a size.
+            let new = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+            let (mut frames, mut moves) = (0, 0);
+            loop {
+                frames += 1;
+                assert!(frames <= 12, "never stops painting");
+                let place = *self.places.entry(id).or_insert(new);
+                let info = || ViewportInfo {
+                    native_pixels_per_point: Some(points),
+                    ..Default::default()
+                };
+                let input = RawInput {
+                    viewport_id: id,
+                    viewports: [ViewportId::ROOT, id]
+                        .map(|id| (id, info()))
+                        .into_iter()
+                        .collect(),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, place.size() / points)),
+                    time: Some(self.time),
+                    ..Default::default()
+                };
+                let shared = &self.app.shared;
+                let mut output = self.ctx.run_ui(input, |ui| {
+                    crate::overlay::paint_window(ui, shared, part);
+                });
+                output.textures_delta.clear();
+                let (mut at, mut size) = (place.min, place.size());
+                let asked = &output.viewport_output[&id];
+                for command in &asked.commands {
+                    match command {
+                        ViewportCommand::OuterPosition(to) => at = (*to * points).round(),
+                        ViewportCommand::InnerSize(to) => size = (*to * points).round(),
+                        _ => {}
+                    }
+                }
+                let now = Rect::from_min_size(at, size);
+                moves += usize::from(now != place);
+                self.places.insert(id, now);
+                if asked.repaint_delay > SOON {
+                    return Painted {
+                        output,
+                        place,
+                        frames,
+                        moves,
+                    };
+                }
+            }
+        }
+
+        fn on_screen(&self, part: Part) -> bool {
+            let window = self.fake.window(&part.title());
+            window.is_some_and(|window| !lock(&self.fake.cloaked).contains(&window))
         }
 
         fn frame(&mut self, events: Vec<Event>) -> FullOutput {
@@ -656,6 +759,7 @@ mod tests {
                 monitor_size: Some(vec2(1920.0, 1080.0)),
                 outer_rect: Some(Rect::from_min_size(self.at, self.app.size)),
                 focused: self.focused,
+                minimized: Some(self.minimised),
                 ..Default::default()
             };
             let input = RawInput {
@@ -741,26 +845,42 @@ mod tests {
         }
     }
 
-    /// A harness that also paints the overlay windows, and counts the requests
-    /// to do so.
+    /// A harness that also counts the requests to paint the overlay windows.
     struct Overlays {
         h: Harness,
-        requests: Arc<Mutex<HashMap<ViewportId, usize>>>,
+        requests: Arc<Mutex<HashMap<ViewportId, Duration>>>,
     }
+
+    const ACTIVITY: Part = Part::Widget(WidgetId::ActivityTimer);
+    const BADGES: Part = Part::Widget(WidgetId::Badges);
+    const KEYS: Part = Part::Widget(WidgetId::KeyDisplay);
+    const RUN: Part = Part::Widget(WidgetId::RunTimer);
+    const NOTES: Part = Part::Widget(WidgetId::Notifications);
 
     impl Overlays {
         fn new(settings: Settings) -> Self {
             let h = Harness::new(settings);
-            let requests: Arc<Mutex<HashMap<ViewportId, usize>>> = Arc::default();
+            *lock(&h.fake.windows) = Part::all().map(Part::title).collect();
+            let requests: Arc<Mutex<HashMap<ViewportId, Duration>>> = Arc::default();
             let counted = requests.clone();
             h.ctx.set_request_repaint_callback(move |info| {
-                *lock(&counted).entry(info.viewport_id).or_default() += 1;
+                lock(&counted).insert(info.viewport_id, info.delay);
             });
             Self { h, requests }
         }
 
-        fn requested(&self, id: ViewportId) -> bool {
-            lock(&self.requests).remove(&id).is_some()
+        fn requested(&self, part: Part) -> bool {
+            self.delay(part).is_some()
+        }
+
+        /// How soon it is to be painted.
+        fn delay(&self, part: Part) -> Option<Duration> {
+            lock(&self.requests).remove(&part.viewport())
+        }
+
+        /// All that are to be painted.
+        fn all_requested(&self) -> Vec<Part> {
+            Part::all().filter(|part| self.requested(*part)).collect()
         }
 
         /// Publishes the changed snapshot, as the app does.
@@ -773,32 +893,20 @@ mod tests {
             self.h.app.waker.snapshot_changed(&snapshot);
         }
 
-        /// Paints one of the windows until it asks for no more. Whether anything
-        /// was drawn.
-        fn paint(&self, id: ViewportId) -> bool {
-            for _ in 0..5 {
-                let input = RawInput {
-                    viewport_id: id,
-                    viewports: [(id, ViewportInfo::default())].into_iter().collect(),
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1079.0))),
-                    ..Default::default()
-                };
-                let shared = &self.h.app.shared;
-                let mut output = self.h.ctx.run_ui(input, |ui| {
-                    crate::overlay::paint_window(ui, shared, id);
-                });
-                output.textures_delta.clear();
-                let drawn = output
-                    .shapes
-                    .iter()
-                    .any(|s| !matches!(s.shape, Shape::Noop));
-                if !self.requested(id) || output.viewport_output[&id].repaint_delay > Duration::ZERO
-                {
-                    self.requested(id);
-                    return drawn;
-                }
+        /// Paints a window until it asks for no more.
+        fn paint(&mut self, part: Part) -> Painted {
+            let painted = self.h.paint_part(part, 1.0);
+            self.requested(part);
+            painted
+        }
+
+        /// Opens the windows that are needed and paints what asks for it.
+        fn settle(&mut self) {
+            self.h.frame(vec![]);
+            self.h.frame(vec![]);
+            for part in self.all_requested() {
+                self.paint(part);
             }
-            panic!("never stops painting");
         }
     }
 
@@ -807,121 +915,590 @@ mod tests {
         settings.crosshair.enabled = true;
         settings.crosshair.hide_in_menus = true;
         settings.overlay.app_icon = true;
+        settings.overlay.key_display.enabled = true;
+        // Released keys go at once.
+        settings.overlay.inputs.transitions = false;
         settings
     }
 
+    fn on_since(seconds: u64) -> ModuleState {
+        ModuleState {
+            active_since: Some(Instant::now() - Duration::from_secs(seconds)),
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn an_empty_overlay_is_not_painted_again() {
+    fn nothing_is_on_the_screen_while_there_is_nothing_to_show() {
         let mut o = Overlays::new(overlay_settings());
-        let both = [overlay_viewport(), crosshair_viewport()];
         o.publish(|s| s.game.running = true);
         o.h.frame(vec![]);
-        for id in both {
-            assert!(o.requested(id), "the first frame of a new window");
-            assert!(!o.paint(id), "Destiny is not in front");
-        }
+        // Only the crosshair has a window already.
+        assert_eq!(o.all_requested(), [Part::Crosshair]);
+        let painted = o.paint(Part::Crosshair);
+        assert!(!painted.draws(), "Destiny is not in front");
+        assert!(painted.frames <= 3, "egui's own first ones");
+        let commands = &painted.output.viewport_output[&Part::Crosshair.viewport()].commands;
+        let shows = |c: &ViewportCommand| matches!(c, ViewportCommand::Visible(_));
+        assert!(!commands.iter().any(shows), "it stays hidden");
         // Whatever changes, and also when the main window is painted.
         for n in 0..20 {
-            o.publish(|s| s.pressed_keys = vec![n.to_string()]);
+            o.publish(|_| *lock(&o.h.fake.held) = vec![n.to_string()]);
             o.h.frame(vec![]);
-            for id in both {
-                assert!(!o.requested(id), "{n}");
-            }
+            assert_eq!(o.all_requested(), [], "{n}");
         }
 
         o.publish(|s| s.game.focused = true);
-        for id in both {
-            assert!(o.requested(id), "shown at once");
-            assert!(o.paint(id));
+        assert!(o.requested(Part::Crosshair), "shown at once");
+        o.settle();
+        let shown = [Part::Logo, ACTIVITY, KEYS, Part::Crosshair];
+        for part in Part::all() {
+            assert_eq!(
+                o.h.on_screen(part),
+                shown.contains(&part) || !open(&o, part)
+            );
+            if shown.contains(&part) {
+                assert!(o.paint(part).draws(), "{part:?}");
+            }
         }
-        // Normal while it is shown. The crosshair has no live data.
         for n in 0..5 {
-            o.publish(|s| s.pressed_keys = vec![n.to_string()]);
-            assert!(o.requested(overlay_viewport()));
-            assert!(!o.requested(crosshair_viewport()));
-            assert!(o.paint(overlay_viewport()));
+            o.publish(|_| *lock(&o.h.fake.held) = vec![n.to_string()]);
+            assert_eq!(o.all_requested(), [KEYS], "only that changed");
+            assert!(o.paint(KEYS).draws());
         }
 
         o.publish(|s| s.game.focused = false);
-        for id in both {
-            assert!(o.requested(id), "has to be emptied");
-            assert!(!o.paint(id));
+        for part in shown {
+            assert_eq!(o.delay(part), Some(SOON), "goes at once");
+            assert!(!o.paint(part).draws());
+            assert!(!o.h.on_screen(part));
         }
-        o.publish(|s| s.pressed_keys.clear());
-        for id in both {
-            assert!(!o.requested(id), "only once");
+        o.publish(|_| lock(&o.h.fake.held).clear());
+        assert_eq!(o.all_requested(), [], "only once");
+        // The same windows come back.
+        o.publish(|s| {
+            s.game.focused = true;
+            *lock(&o.h.fake.held) = vec!["W".into()];
+        });
+        for part in shown {
+            let painted = o.paint(part);
+            assert!(painted.draws() && o.h.on_screen(part));
+            assert_eq!(painted.moves, 0);
+            assert!(painted.frames <= 3, "{}", painted.frames);
         }
+    }
+
+    fn running(layout: InputLayout) -> Overlays {
+        let mut settings = overlay_settings();
+        settings.overlay.inputs.layout = layout;
+        settings.overlay.now_playing.enabled = true;
+        let mut o = Overlays::new(settings);
+        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+        o.settle();
+        o.requests.lock().unwrap().clear();
+        o
+    }
+
+    #[test]
+    fn a_key_or_the_mouse_wakes_only_the_inputs_window_and_only_if_it_shows_it() {
+        let o = running(InputLayout::WasdMouse);
+        let read = o.h.fake.drained.load(SeqCst);
+        let hold = |key: &str| {
+            *lock(&o.h.fake.held) = vec![key.into()];
+            o.h.app.waker.keys_changed();
+            o.all_requested()
+        };
+        assert_eq!(hold("J"), [], "not in the layout");
+        assert_eq!(hold("W"), [KEYS]);
+        o.h.app.waker.mouse_moved();
+        assert_eq!(o.all_requested(), [KEYS]);
+        assert_eq!(o.h.fake.drained.load(SeqCst), read, "no frame yet");
+
+        let o = running(InputLayout::Keys);
+        o.h.app.waker.mouse_moved();
+        assert_eq!(o.all_requested(), [], "no mouse in this layout");
+        assert_eq!(o.h.fake.drained.load(SeqCst), 0);
+
+        // Not open: nothing is asked for.
+        let o = Overlays::new(overlay_settings());
+        *lock(&o.h.fake.held) = vec!["W".into()];
+        o.h.app.waker.keys_changed();
+        o.h.app.waker.mouse_moved();
+        assert_eq!(o.all_requested(), []);
+    }
+
+    /// egui passes a delay on as it is, so nothing is taken off the frame time.
+    #[test]
+    fn egui_waits_as_long_as_it_is_asked_to_and_input_keeps_to_60_frames() {
+        let ctx = Context::default();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let record = asked.clone();
+        ctx.set_request_repaint_callback(move |info| lock(&record).push(info.delay));
+        // egui's own first repaints.
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(RawInput::default(), |_| {});
+            output.textures_delta.clear();
+        }
+        lock(&asked).clear();
+        ctx.request_repaint_after_for(crate::inputs::FRAME, ViewportId::ROOT);
+        assert_eq!(*lock(&asked), [crate::inputs::FRAME]);
+
+        let mut o = running(InputLayout::Mouse);
+        let began = Instant::now();
+        *lock(&o.h.fake.mouse) = (30, 0, 0);
+        o.h.app.waker.mouse_moved();
+        o.paint(KEYS);
+        o.h.app.waker.mouse_moved();
+        let wait = o.delay(KEYS).unwrap();
+        let least = crate::inputs::FRAME.saturating_sub(began.elapsed());
+        assert!(wait >= least && wait <= crate::inputs::FRAME, "{wait:?}");
+        assert!(wait > SOON, "{wait:?}");
+    }
+
+    #[test]
+    fn the_mouse_is_read_once_for_a_frame_and_not_to_compare() {
+        let mut o = running(InputLayout::Mouse);
+        let drained = |o: &Overlays| o.h.fake.drained.load(SeqCst);
+        let before = drained(&o);
+        for _ in 0..5 {
+            o.publish(|_| {});
+            o.h.app.waker.keys_changed();
+            o.h.app.waker.mouse_moved();
+        }
+        assert_eq!(drained(&o), before);
+        *lock(&o.h.fake.mouse) = (600, 0, 0);
+        let painted = o.paint(KEYS);
+        assert_eq!(drained(&o), before + painted.frames);
+    }
+
+    #[test]
+    fn what_plays_is_painted_each_second_and_only_while_it_plays() {
+        let mut o = running(InputLayout::Keys);
+        let part = Part::Widget(WidgetId::NowPlaying);
+        let track = |state| {
+            NowPlaying::Track(Track {
+                title: "Some title".into(),
+                artist: "Some artist".into(),
+                album: String::new(),
+                state,
+                position: Duration::from_secs(3),
+                read_at: Instant::now(),
+                length: Duration::from_secs(200),
+                cover: None,
+            })
+        };
+        let playing = track(PlayState::Playing);
+        o.publish(|s| s.now_playing = playing.clone());
+        o.settle();
+        let output = o.paint(part).output;
+        assert!(texts(&output).contains(&"Some title".to_owned()));
+        let delay = output.viewport_output[&part.viewport()].repaint_delay;
+        assert!(delay > Duration::from_millis(100) && delay <= Duration::from_millis(1001));
+        o.requested(part);
+        o.publish(|s| s.now_playing = playing.clone());
+        assert!(!o.requested(part), "nothing changed");
+        o.publish(|s| s.now_playing = track(PlayState::Paused));
+        assert!(o.requested(part));
+        let output = o.paint(part).output;
+        let delay = output.viewport_output[&part.viewport()].repaint_delay;
+        assert_eq!(delay, Duration::MAX);
+    }
+
+    #[test]
+    fn home_has_a_tile_and_the_page_has_settings_only_while_a_widget_is_on() {
+        let shown = |page, on| {
+            let mut settings = Settings::default();
+            settings.overlay.now_playing.enabled = on;
+            settings.overlay.key_display.enabled = on;
+            settings.overlay.inputs.layout = InputLayout::Full;
+            let mut h = Harness::new(settings);
+            h.app.open_page(page);
+            for _ in 0..4 {
+                h.frame(vec![]);
+            }
+            let shown = texts(&h.frame(vec![]));
+            assert!(!shown.iter().any(|t| t.contains("use of")), "{page:?}");
+            assert!(h.sent().is_empty());
+            shown
+        };
+        let has = |shown: &[String], text: &str| shown.iter().any(|t| t.contains(text));
+        assert!(has(&shown(Page::Home, true), "Spotify is not running"));
+        assert!(!has(&shown(Page::Home, false), "Spotify"));
+        for text in [
+            "Layout",
+            "Pad sensitivity",
+            "costs more",
+            "Hide while paused",
+        ] {
+            assert!(has(&shown(Page::Overlay, true), text), "{text}");
+            assert!(!has(&shown(Page::Overlay, false), text), "{text}");
+        }
+    }
+
+    /// Whether the main window asks for a window for this.
+    fn open(o: &Overlays, part: Part) -> bool {
+        let windows = format!("{:?}", o.h.app.windows);
+        windows.contains(&format!("{part:?}"))
+    }
+
+    #[test]
+    fn only_a_visible_change_paints_a_window() {
+        let mut settings = overlay_settings();
+        settings.overlay.net_monitor.enabled = true;
+        let mut o = Overlays::new(settings);
+        o.publish(|s| {
+            (s.game.running, s.game.focused) = (true, true);
+            s.modules.insert(ModuleId::Dl3074, on_since(75));
+            let running = Some(Instant::now());
+            s.activity_timer.running_since = running;
+            let rate = limiter_model::PortRate {
+                download: 1510.0,
+                upload: 0.0,
+            };
+            s.rates.insert(limiter_model::Port::P3074, rate);
+        });
+        o.settle();
+        assert!(o.h.on_screen(BADGES));
+        // Much of a snapshot is not on the overlay, and rates are rounded.
+        for n in 0..50u64 {
+            o.publish(|s| {
+                let rate = s.rates.get_mut(&limiter_model::Port::P3074).unwrap();
+                rate.download = 1510.0 + n as f32 / 2.0;
+                let stats = s.stats.entry(limiter_model::Port::P3074).or_default();
+                stats.packets = n;
+                s.game.in_menu = false;
+            });
+            assert_eq!(o.all_requested(), [], "{n}");
+        }
+        let net = Part::Widget(WidgetId::NetMonitor);
+        o.publish(|s| {
+            let rate = s.rates.get_mut(&limiter_model::Port::P3074).unwrap();
+            rate.download = 1700.0;
+        });
+        // Not sooner than a tenth of a second after the last frame.
+        let delay = o.delay(net).unwrap();
+        assert!(delay > SOON && delay <= Duration::from_millis(100));
+        o.publish(|s| s.modules.get_mut(&ModuleId::Dl3074).unwrap().active_since = None);
+        assert!(o.requested(BADGES));
+        // The game was moved.
+        o.publish(|s| {
+            s.game.window = Some(ScreenRect {
+                x: 100,
+                y: 50,
+                width: 1280,
+                height: 720,
+            });
+        });
+        assert!(o.requested(ACTIVITY) && o.requested(Part::Crosshair));
+        assert_eq!(o.paint(Part::Logo).place.min, pos2(100.0, 50.0));
+        // Changed looks are not in a snapshot.
+        o.h.app.settings.overlay.activity_timer.opacity = 0.5;
+        o.h.frame(vec![]);
+        assert!(o.requested(ACTIVITY));
+    }
+
+    #[test]
+    fn running_clocks_paint_at_the_rate_of_their_digits() {
+        let mut settings = overlay_settings();
+        settings.overlay.run_timer.enabled = true;
+        let mut o = Overlays::new(settings);
+        o.publish(|s| {
+            (s.game.running, s.game.focused) = (true, true);
+            s.modules.insert(ModuleId::Dl3074, on_since(3));
+            s.run_timer.running_since = Some(Instant::now());
+            s.activity_timer.running_since = Some(Instant::now());
+        });
+        o.settle();
+        for (part, milliseconds) in [(BADGES, 1001), (ACTIVITY, 1001), (RUN, 101)] {
+            let output = o.paint(part).output;
+            let delay = output.viewport_output[&part.viewport()].repaint_delay;
+            assert!(delay > SOON, "{part:?}: {delay:?}");
+            assert!(delay <= Duration::from_millis(milliseconds), "{part:?}");
+        }
+        // The time alone is no reason for another frame. They ask themselves.
+        std::thread::sleep(Duration::from_millis(250));
+        for _ in 0..5 {
+            o.publish(|_| {});
+            assert_eq!(o.all_requested(), []);
+        }
+        // A clock that stands does not ask.
+        o.publish(|s| {
+            s.run_timer = limiter_model::TimerState {
+                accumulated: Duration::from_secs(61),
+                ..Default::default()
+            };
+        });
+        assert!(o.requested(RUN));
+        let output = o.paint(RUN).output;
+        assert_eq!(texts(&output), ["RUN", "1:01.0"]);
+        let delay = output.viewport_output[&RUN.viewport()].repaint_delay;
+        assert_eq!(delay, Duration::MAX);
+    }
+
+    #[test]
+    fn the_crosshair_is_painted_once() {
+        let mut o = Overlays::new(overlay_settings());
+        let crosshair = Part::Crosshair;
+        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+        o.settle();
+        for n in 0..50u64 {
+            o.publish(|s| {
+                *lock(&o.h.fake.held) = vec![n.to_string()];
+                s.run_timer.running_since = Some(Instant::now());
+                // This wakes the main window.
+                let message = n.to_string();
+                s.errors = vec![AppError { id: n, message }];
+            });
+            o.h.frame(vec![]);
+            assert!(!o.requested(crosshair), "{n}");
+        }
+        for (in_menu, on_screen) in [(true, false), (false, true)] {
+            o.publish(|s| s.game.in_menu = in_menu);
+            assert!(o.requested(crosshair));
+            assert_eq!(o.paint(crosshair).draws(), on_screen);
+            assert_eq!(o.h.on_screen(crosshair), on_screen);
+            o.publish(|_| {});
+            assert!(!o.requested(crosshair));
+        }
+        o.h.app.settings.crosshair.size += 3;
+        o.h.frame(vec![]);
+        assert!(o.requested(crosshair));
+        // In the middle of the game, and no larger than it has to be.
+        let place = o.paint(crosshair).place;
+        assert!((place.center() - pos2(960.0, 540.0)).length() <= 1.0);
+        assert!(place.width() < 60.0 && place.width() == place.height());
+    }
+
+    #[test]
+    fn windows_are_as_large_as_their_widgets_which_stay_where_they_were() {
+        for points in [1.0, 1.25, 1.5, 2.0] {
+            let mut settings = overlay_settings();
+            settings.overlay.net_monitor.enabled = true;
+            let mut h = Harness::new(settings);
+            {
+                let mut s = lock(&h.fake.snapshot);
+                (s.game.running, s.game.focused) = (true, true);
+                s.game.window = Some(ScreenRect {
+                    x: 1920,
+                    y: 120,
+                    width: 2560,
+                    height: 1440,
+                });
+                *lock(&h.fake.held) = vec!["W".into()];
+                s.modules.insert(ModuleId::Dl3074, on_since(0));
+            }
+            h.frame(vec![]);
+            let area = Rect::from_min_size(pos2(1920.0, 120.0), vec2(2560.0, 1439.0));
+            let net = Part::Widget(WidgetId::NetMonitor);
+            let mut covered = 0.0;
+            for part in [BADGES, ACTIVITY, net, KEYS] {
+                // egui takes over the scaling with the second frame.
+                h.paint_part(part, points);
+                let painted = h.paint_part(part, points);
+                let place = painted.place;
+                let window = Rect::from_min_size(Pos2::ZERO, place.size());
+                assert!(area.contains_rect(place), "{part:?} {place}");
+                let mut drawn = Rect::NOTHING;
+                for shape in &painted.output.shapes {
+                    drawn = drawn.union(shape.shape.visual_bounding_rect() * points);
+                }
+                assert!(window.expand(0.1).contains_rect(drawn), "{part:?}");
+                let spare = place.size() - drawn.size();
+                assert!(spare.x <= 110.0 && spare.y <= 50.0, "{part:?}: {spare}");
+                // Where the user put it, as with one window over the game.
+                let Part::Widget(id) = part else { panic!() };
+                let look = h.app.settings.overlay.widget(id);
+                let (x, y) = (look.x, look.y);
+                let expected = area.min + (area.size() - drawn.size()) * vec2(x, y);
+                let real = drawn.min + place.min.to_vec2();
+                assert!(
+                    (real - expected).abs().max_elem() < 2.0,
+                    "{part:?} {points}: {real}, not {expected}"
+                );
+                covered += place.area();
+            }
+            assert!(covered < area.area() * 0.05, "{covered}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_grows_is_off_the_screen_until_it_is_painted() {
+        let mut o = Overlays::new(overlay_settings());
+        o.publish(|s| {
+            (s.game.running, s.game.focused) = (true, true);
+            let level = limiter_model::Level::Info;
+            let text = "Short".into();
+            s.notifications = vec![limiter_model::Notification { text, level }];
+        });
+        o.settle();
+        let small = o.h.places[&NOTES.viewport()];
+        assert!(o.h.on_screen(NOTES));
+        // Only a little longer: the window has room for that.
+        o.publish(|s| s.notifications[0].text = "Shorts".into());
+        let painted = o.paint(NOTES);
+        assert_eq!((painted.frames, painted.moves), (1, 0));
+
+        o.publish(|s| s.notifications[0].text = "A much longer text than before".into());
+        let painted = o.paint(NOTES);
+        assert!(painted.place.contains_rect(small));
+        assert_eq!(painted.moves, 1);
+        assert!(painted.frames >= 3, "painted before it is seen");
+        assert!(painted.draws() && o.h.on_screen(NOTES));
+        // It does not shrink at once.
+        o.publish(|s| s.notifications[0].text = "Short".into());
+        assert_eq!(o.paint(NOTES).moves, 0);
     }
 
     #[test]
     fn a_change_before_the_overlay_was_emptied_is_not_lost() {
         let mut o = Overlays::new(overlay_settings());
-        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
-        o.h.frame(vec![]);
-        let id = overlay_viewport();
-        assert!(o.paint(id));
+        o.publish(|s| {
+            (s.game.running, s.game.focused) = (true, true);
+            *lock(&o.h.fake.held) = vec!["Q".into()];
+        });
+        o.settle();
+        assert!(o.paint(KEYS).draws());
         // Two snapshots before the next frame.
         o.publish(|s| s.game.focused = false);
-        o.publish(|s| s.pressed_keys = vec!["W".into()]);
-        assert!(o.requested(id));
-        assert!(!o.paint(id));
+        o.publish(|_| *lock(&o.h.fake.held) = vec!["W".into()]);
+        assert!(o.requested(KEYS));
+        assert!(!o.paint(KEYS).draws());
+    }
+
+    /// At that moment it still shows the same time as before.
+    #[test]
+    fn a_clock_that_starts_or_goes_on_begins_to_move() {
+        for accumulated in [Duration::ZERO, Duration::from_secs(61)] {
+            let mut settings = overlay_settings();
+            settings.overlay.run_timer.enabled = true;
+            let mut o = Overlays::new(settings);
+            o.publish(|s| {
+                (s.game.running, s.game.focused) = (true, true);
+                s.run_timer.accumulated = accumulated;
+            });
+            o.settle();
+            o.publish(|_| {});
+            assert!(!o.requested(RUN), "it stands");
+            o.publish(|s| s.run_timer.running_since = Some(Instant::now()));
+            assert!(o.requested(RUN), "{accumulated:?}");
+            let output = o.paint(RUN).output;
+            let delay = output.viewport_output[&RUN.viewport()].repaint_delay;
+            assert!(delay <= Duration::from_millis(101), "{delay:?}");
+        }
+    }
+
+    #[test]
+    fn inputs_from_before_or_behind_another_window_are_not_shown_later() {
+        // A key that was held when the game lost the focus.
+        let mut o = running(InputLayout::Keys);
+        o.h.app.settings.overlay.inputs.transitions = true;
+        o.publish(|_| *lock(&o.h.fake.held) = vec!["W".into()]);
+        o.settle();
+        assert!(o.paint(KEYS).draws());
+        o.publish(|s| s.game.focused = false);
+        assert!(!o.paint(KEYS).draws());
+        o.publish(|_| lock(&o.h.fake.held).clear());
+        o.publish(|s| s.game.focused = true);
+        assert!(!o.paint(KEYS).draws(), "it does not fade now");
+
+        // Mouse movement and wheel from meanwhile.
+        let mut o = running(InputLayout::Mouse);
+        o.publish(|s| s.game.focused = false);
+        o.paint(KEYS);
+        *lock(&o.h.fake.mouse) = (600, 0, 120);
+        o.publish(|s| s.game.focused = true);
+        let delay = |o: &mut Overlays| {
+            let painted = o.paint(KEYS);
+            assert!(painted.draws());
+            painted.output.viewport_output[&KEYS.viewport()].repaint_delay
+        };
+        assert_eq!(delay(&mut o), Duration::MAX, "nothing moves");
+        *lock(&o.h.fake.mouse) = (30, 0, 0);
+        assert_eq!(delay(&mut o), crate::inputs::FRAME, "but now it does");
+    }
+
+    #[test]
+    fn edit_mode_shows_a_paused_track_and_lets_released_keys_fade() {
+        let mut settings = overlay_settings();
+        settings.overlay.now_playing.enabled = true;
+        settings.overlay.now_playing_hide_paused = true;
+        settings.overlay.inputs.transitions = true;
+        let mut o = Overlays::new(settings);
+        *lock(&o.h.fake.held) = vec!["Q".into()];
+        o.h.app.shared.editing.store(true, SeqCst);
+        o.settle();
+        let shown = texts(&o.paint(Part::Edit).output);
+        assert!(shown.iter().any(|t| t == "Song title"), "{shown:?}");
+        lock(&o.h.fake.held).clear();
+        let painted = o.paint(Part::Edit).output;
+        let delay = painted.viewport_output[&Part::Edit.viewport()].repaint_delay;
+        assert_eq!(delay, crate::inputs::FRAME);
     }
 
     #[test]
     fn settings_edit_mode_and_game_pause_wake_an_empty_overlay() {
         let mut o = Overlays::new(overlay_settings());
-        let id = overlay_viewport();
         o.publish(|s| s.game.running = true);
-        o.h.frame(vec![]);
-        assert!(!o.paint(id));
+        o.settle();
+        assert!(!open(&o, BADGES));
 
         o.publish(|s| {
-            let pause = s.modules.entry(ModuleId::GamePause).or_default();
-            pause.active_since = Some(Instant::now());
+            s.modules.insert(ModuleId::GamePause, on_since(0));
         });
-        assert!(o.requested(id) && o.paint(id));
+        o.settle();
+        assert!(o.h.on_screen(BADGES) && o.paint(BADGES).draws());
         o.publish(|s| s.modules.clear());
-        assert!(o.requested(id) && !o.paint(id));
+        assert!(o.requested(BADGES) && !o.paint(BADGES).draws());
 
         for always in [true, false] {
             o.h.app.settings.overlay.always_visible = always;
             o.h.frame(vec![]);
-            assert!(o.requested(id));
-            assert_eq!(o.paint(id), always);
+            assert!(o.requested(ACTIVITY));
+            assert_eq!(o.paint(ACTIVITY).draws(), always);
+            assert_eq!(o.h.on_screen(ACTIVITY), always);
         }
         o.publish(|_| {});
-        assert!(!o.requested(id));
+        assert!(!o.requested(ACTIVITY));
 
-        // The page and the Done button ask for a frame themselves.
+        // Over the whole game but one row, and only while it is needed.
+        o.h.app.settings.overlay.always_visible = true;
         o.h.app.shared.editing.store(true, SeqCst);
-        o.publish(|_| {});
-        assert!(o.requested(id) && o.paint(id));
+        o.settle();
+        let edit = o.paint(Part::Edit);
+        assert!(edit.draws() && o.h.on_screen(Part::Edit));
+        assert_eq!(edit.place.size(), vec2(1920.0, 1079.0));
+        for text in ["ACTIVITY", "Notifications appear here", "Done"] {
+            assert!(texts(&edit.output).iter().any(|t| t == text), "{text}");
+        }
+        assert!(!o.h.on_screen(ACTIVITY), "not twice");
         o.h.app.shared.editing.store(false, SeqCst);
-        o.publish(|_| {});
-        assert!(o.requested(id) && !o.paint(id));
+        o.h.frame(vec![]);
+        assert!(!open(&o, Part::Edit));
+        assert!(o.requested(ACTIVITY) && o.paint(ACTIVITY).draws());
+        assert!(o.h.on_screen(ACTIVITY));
     }
 
     #[test]
     fn every_new_overlay_window_loses_its_frame_once() {
         let mut o = Overlays::new(overlay_settings());
-        let id = overlay_viewport();
         o.h.fake.no_window.store(1, SeqCst);
         let titles = |o: &Overlays| std::mem::take(&mut *lock(&o.h.fake.frames));
         for expected in [2, 1] {
-            o.publish(|s| s.game.running = true);
+            o.publish(|s| (s.game.running, s.game.focused) = (true, true));
             o.h.frame(vec![]);
-            assert!(o.requested(id));
+            assert!(o.requested(ACTIVITY));
             for _ in 0..4 {
-                o.paint(id);
+                o.paint(ACTIVITY);
             }
             // The first time the window is not found at once.
-            assert_eq!(titles(&o), vec!["Limiter Overlay"; expected]);
+            let title = "Limiter Overlay: Activity timer";
+            assert_eq!(titles(&o), vec![title; expected]);
             o.publish(|s| s.game.running = false);
             o.h.frame(vec![]);
         }
         o.publish(|s| s.game.running = true);
         o.h.frame(vec![]);
-        o.paint(crosshair_viewport());
+        o.paint(Part::Crosshair);
         assert_eq!(titles(&o), ["Limiter Crosshair"]);
     }
 
@@ -932,8 +1509,6 @@ mod tests {
         let mut settings = overlay_settings();
         settings.overlay.always_visible = false;
         let mut o = Overlays::new(settings);
-        // It exists from the frame after the one that asks for it.
-        *lock(&o.h.fake.windows) = vec!["Limiter Overlay".into(), "Limiter Crosshair".into()];
         let told = |o: &mut Overlays| {
             o.h.frame(vec![]);
             o.h.frame(vec![]);
@@ -949,10 +1524,13 @@ mod tests {
             told.collect::<Vec<_>>()
         };
         assert_eq!(told(&mut o), []);
-        o.publish(|s| s.game.running = true);
+        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+        // However many windows the overlay has, it is one for the log.
         let both = |opened, reason| [(Overlay, opened, reason), (Crosshair, opened, reason)];
         assert_eq!(told(&mut o), both(true, GameStarted));
         assert_eq!(told(&mut o), [], "once");
+        o.publish(|_| *lock(&o.h.fake.held) = vec!["W".into()]);
+        assert_eq!(told(&mut o), [], "another widget");
         o.h.app.settings.overlay.visible = false;
         o.h.app.settings.crosshair.enabled = false;
         assert_eq!(told(&mut o), both(false, TurnedOff));
@@ -970,28 +1548,146 @@ mod tests {
     #[test]
     fn the_overlay_and_the_crosshair_are_made_hidden_and_shown_later() {
         let mut o = Overlays::new(overlay_settings());
-        o.publish(|s| s.game.running = true);
-        for id in [overlay_viewport(), crosshair_viewport()] {
+        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+        let output = o.h.frame(vec![]);
+        for part in [ACTIVITY, Part::Logo, Part::Crosshair] {
+            let id = part.viewport();
+            let builder = &output.viewport_output[&id].builder;
+            assert_eq!(builder.visible, Some(false), "{:?}", builder.title);
+            // Each frame on its own.
             let mut shows = 0;
-            for _ in 0..5 {
-                let output = o.h.frame(vec![]);
-                let builder = &output.viewport_output[&id].builder;
-                assert_eq!(builder.visible, Some(false), "{:?}", builder.title);
+            for frame in 1..=5 {
                 let shared = &o.h.app.shared;
+                let size = o.h.places.get(&id).map_or(vec2(800.0, 600.0), Rect::size);
                 let input = RawInput {
                     viewport_id: id,
                     viewports: [(id, ViewportInfo::default())].into_iter().collect(),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                     ..Default::default()
                 };
                 let mut output = o.h.ctx.run_ui(input, |ui| {
-                    crate::overlay::paint_window(ui, shared, id);
+                    crate::overlay::paint_window(ui, shared, part);
                 });
                 output.textures_delta.clear();
-                let commands = &output.viewport_output[&id].commands;
-                let show = |c: &&ViewportCommand| matches!(c, ViewportCommand::Visible(true));
-                shows += commands.iter().filter(show).count();
+                for command in &output.viewport_output[&id].commands {
+                    match command {
+                        ViewportCommand::Visible(true) => shows += 1,
+                        ViewportCommand::InnerSize(size) => {
+                            let place = Rect::from_min_size(Pos2::ZERO, *size);
+                            o.h.places.insert(id, place);
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(o.h.on_screen(part), frame >= 3, "{part:?} {frame}");
             }
             assert_eq!(shows, 1);
+        }
+    }
+
+    #[test]
+    fn the_windows_are_counted_for_the_test_log() {
+        let mut o = Overlays::new(overlay_settings());
+        o.publish(|s| (s.game.running, s.game.focused) = (true, true));
+        o.settle();
+        o.h.app.waker.window_numbers();
+        for n in 0..3 {
+            o.publish(|_| *lock(&o.h.fake.held) = vec![n.to_string()]);
+            o.settle();
+        }
+        let numbers = o.h.app.waker.window_numbers();
+        let of = |name: &str| numbers.iter().find(|w| w.name == name);
+        let keys = of("Inputs").unwrap();
+        assert!(keys.exists && keys.shown && keys.repaints >= 3);
+        assert!(keys.width > 0 && keys.width < 300, "{keys:?}");
+        assert!(keys.longest > Duration::ZERO);
+        assert_eq!(of("Crosshair").unwrap().repaints, 0);
+        assert!(of("Main window").unwrap().repaints >= 6);
+        assert_eq!(of("Net monitor"), None, "it has no window");
+        let again = o.h.app.waker.window_numbers();
+        assert!(again.iter().all(|w| w.repaints == 0 && w.longest.is_zero()));
+        assert_eq!(again.len(), numbers.len());
+    }
+
+    /// Does for two seconds what eframe does, while traffic changes every
+    /// snapshot. Returns how many frames the overlay windows got.
+    fn frames_in_two_seconds(change: impl FnOnce(&mut Settings, &mut AppSnapshot)) -> usize {
+        let (mut settings, mut first) = (Settings::default(), AppSnapshot::default());
+        settings.crosshair.enabled = true;
+        (first.game.running, first.game.focused) = (true, true);
+        change(&mut settings, &mut first);
+        let mut o = Overlays::new(settings);
+        o.publish(|s| *s = first);
+        o.settle();
+        let due: Arc<Mutex<HashMap<ViewportId, Instant>>> = Arc::default();
+        let asked = due.clone();
+        o.h.ctx.set_request_repaint_callback(move |info| {
+            let (mut asked, at) = (lock(&asked), Instant::now() + info.delay);
+            let first = asked.entry(info.viewport_id).or_insert(at);
+            *first = at.min(*first);
+        });
+        // As the clocks of the windows that are open already.
+        o.h.app.shared.repaint_overlay(&o.h.ctx);
+        o.h.app.waker.window_numbers();
+        let (began, mut frames, mut published) = (Instant::now(), 0, 0);
+        while began.elapsed() < Duration::from_secs(2) {
+            if began.elapsed() >= Duration::from_millis(100) * published {
+                published += 1;
+                o.publish(|s| {
+                    let stats = s.stats.entry(limiter_model::Port::P3074).or_default();
+                    stats.packets += 1;
+                });
+            }
+            for part in Part::all() {
+                let id = part.viewport();
+                let mut all = lock(&due);
+                if all.get(&id).is_some_and(|at| *at <= Instant::now()) {
+                    all.remove(&id);
+                    drop(all);
+                    frames += o.h.paint_part(part, 1.0).frames;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let counted = o.h.app.waker.window_numbers();
+        let counted = counted.iter().filter(|w| w.name != "Main window");
+        let counted: u32 = counted.map(|w| w.repaints).sum();
+        assert_eq!(frames, counted as usize, "the test log has the same number");
+        frames
+    }
+
+    #[test]
+    fn traffic_alone_paints_nothing_and_clocks_paint_as_often_as_they_change() {
+        // One frame of each window belongs to the start.
+        let nothing = frames_in_two_seconds(|_, _| {});
+        assert!(nothing <= 2, "{nothing}");
+        let block = frames_in_two_seconds(|_, s| {
+            s.modules.insert(ModuleId::Dl3074, on_since(0));
+        });
+        assert!((2..=6).contains(&block), "{block}");
+        let run = frames_in_two_seconds(|settings, s| {
+            settings.overlay.run_timer.enabled = true;
+            s.run_timer.running_since = Some(Instant::now());
+        });
+        assert!((15..=24).contains(&run), "{run}");
+        println!("frames in 2 s: nothing {nothing}, block {block}, run timer {run}");
+    }
+
+    /// Nobody sees them. They were a lot of work for nothing.
+    #[test]
+    fn live_data_does_not_paint_a_minimised_main_window() {
+        let mut o = Overlays::new(Settings::default());
+        o.h.app.open_page(Page::Home);
+        for minimised in [false, true] {
+            o.h.minimised = minimised;
+            for _ in 0..10 {
+                o.h.frame(vec![]);
+            }
+            lock(&o.requests).clear();
+            o.publish(|_| {});
+            let delay = lock(&o.requests).remove(&ViewportId::ROOT);
+            let soon = delay.is_some_and(|delay| delay == SOON);
+            assert_eq!(soon, !minimised, "{delay:?}");
         }
     }
 
@@ -1079,12 +1775,14 @@ mod tests {
         use limiter_model::{LogCause, LogChange, LogRow, Port};
         let mut h = Harness::new(Settings::default());
         h.app.open_page(Page::Log);
-        let row = |port, name: &str, change, cause| LogRow {
-            time: "21:04:17.352".into(),
-            port,
-            name: name.into(),
-            change,
-            cause,
+        let row = |port, name: &str, change, cause| {
+            Arc::new(LogRow {
+                time: "21:04:17.352".into(),
+                port,
+                name: name.into(),
+                change,
+                cause,
+            })
         };
         lock(&h.fake.snapshot).log = Arc::new(vec![
             row(Some(Port::P3074), "3074 DL", LogChange::On, LogCause::Key),
@@ -1096,7 +1794,7 @@ mod tests {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         // The 3074 filter.
-        h.click(188.0, 210.0);
+        h.click(188.0, 250.0);
         let shown = texts(&h.frame(vec![]));
         assert!(shown.iter().any(|t| t == "3074 DL"));
         assert!(!shown.iter().any(|t| t == "Game Pause"), "{shown:?}");
@@ -1136,7 +1834,7 @@ mod tests {
         assert!(!h.app.settings.general.test_log);
     }
 
-    /// Draws the overlay window. Returns its texts with their positions.
+    /// Draws the overlay. Returns its texts with their positions.
     fn draw_overlay(h: &mut Harness) -> Vec<(String, Rect)> {
         let output = overlay_output(h, vec2(1920.0, 1079.0), 1.0);
         let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
@@ -1148,32 +1846,34 @@ mod tests {
             .collect()
     }
 
-    /// The overlay on a screen with this size in pixels.
-    fn overlay_output(h: &mut Harness, pixels: egui::Vec2, pixels_per_point: f32) -> FullOutput {
+    /// What all overlay windows show together, over a game that is one row
+    /// higher than this, in pixels.
+    fn overlay_output(h: &mut Harness, pixels: egui::Vec2, points: f32) -> FullOutput {
+        lock(&h.fake.snapshot).game.window = Some(ScreenRect {
+            x: 0,
+            y: 0,
+            width: pixels.x as u32,
+            height: pixels.y as u32 + 1,
+        });
         let output = h.frame(vec![]);
-        let draw = output.viewport_output[&overlay_viewport()]
-            .viewport_ui_cb
-            .clone()
-            .expect("the overlay is open");
-        let input = RawInput {
-            viewport_id: overlay_viewport(),
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, pixels / pixels_per_point)),
-            viewports: [ViewportId::ROOT, overlay_viewport()]
-                .map(|id| {
-                    let info = ViewportInfo {
-                        native_pixels_per_point: Some(pixels_per_point),
-                        ..Default::default()
-                    };
-                    (id, info)
-                })
-                .into_iter()
-                .collect(),
-            time: Some(h.time),
-            ..Default::default()
-        };
-        let mut output = h.ctx.run_ui(input, |ui| draw(ui));
-        output.textures_delta.clear();
-        output
+        let open = output.viewport_output;
+        let mut all: Option<FullOutput> = None;
+        for part in Part::all().filter(|part| *part != Part::Crosshair) {
+            if !open.contains_key(&part.viewport()) {
+                continue;
+            }
+            let Painted {
+                mut output, place, ..
+            } = h.paint_part(part, points);
+            for clipped in &mut output.shapes {
+                clipped.shape.translate(place.min.to_vec2() / points);
+            }
+            match &mut all {
+                Some(all) => all.shapes.append(&mut output.shapes),
+                None => all = Some(output),
+            }
+        }
+        all.unwrap_or_default()
     }
 
     #[test]
@@ -1360,7 +2060,7 @@ mod tests {
             let mut snapshot = lock(&h.fake.snapshot);
             snapshot.game.running = true;
             snapshot.game.focused = true;
-            snapshot.pressed_keys = vec!["Q".into()];
+            *lock(&h.fake.held) = vec!["Q".into()];
             snapshot.run_best = Some(Duration::from_secs(61));
             snapshot.first_input_timer.armed = true;
             snapshot.macros = vec![MacroStatus {
@@ -1454,6 +2154,30 @@ mod tests {
     }
 
     // ---- Title bar ----
+
+    #[test]
+    fn traffic_can_be_paused_on_the_log_page_and_every_page_shows_it() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Log);
+        let output = h.frame(vec![]);
+        assert!(!texts(&output).iter().any(|t| t.contains("Traffic paused")));
+        let at = find(&output, "Pause traffic handling").center().y;
+        for pause in [true, false] {
+            h.click(690.0, at);
+            assert_eq!(h.sent(), [UiCommand::PauseTraffic(pause)]);
+            // The switch shows what the app says.
+            lock(&h.fake.snapshot).traffic_paused = pause;
+            for page in Page::ALL {
+                h.app.open_page(page);
+                let shown = texts(&h.frame(vec![]));
+                let sign = shown.iter().any(|t| t == "Traffic paused");
+                assert_eq!(sign, pause, "{page:?}");
+            }
+            h.app.open_page(Page::Log);
+            h.frame(vec![]);
+        }
+        assert_eq!(h.sent(), [], "it is not a setting");
+    }
 
     /// What was asked of the main window.
     fn window_commands(output: &FullOutput) -> &[ViewportCommand] {
@@ -3497,8 +4221,8 @@ mod tests {
             );
         }
         let output = h.frame(vec![]);
-        for id in [overlay_viewport(), crosshair_viewport()] {
-            let builder = &output.viewport_output[&id].builder;
+        for part in [BADGES, Part::Crosshair] {
+            let builder = &output.viewport_output[&part.viewport()].builder;
             assert_eq!(builder.mouse_passthrough, Some(true));
             assert_eq!(builder.transparent, Some(true));
             assert_eq!(
@@ -3507,19 +4231,18 @@ mod tests {
             );
         }
 
-        let draw = output.viewport_output[&overlay_viewport()]
-            .viewport_ui_cb
-            .clone()
-            .expect("the overlay is a deferred viewport");
+        let id = BADGES.viewport();
+        let draw = output.viewport_output[&id].viewport_ui_cb.clone();
+        let draw = draw.expect("it is a deferred viewport");
         let mut commands = Vec::new();
         let mut shown = Vec::new();
         let mut delay = Duration::ZERO;
         // The first frames of a window always repaint.
-        for i in 1..=5 {
+        for i in 1..=8 {
             let input = RawInput {
-                viewport_id: overlay_viewport(),
+                viewport_id: id,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1079.0))),
-                viewports: [ViewportId::ROOT, overlay_viewport()]
+                viewports: [ViewportId::ROOT, id]
                     .map(|id| (id, ViewportInfo::default()))
                     .into_iter()
                     .collect(),
@@ -3529,17 +4252,21 @@ mod tests {
             let mut output = h.ctx.run_ui(input, |ui| draw(ui));
             output.textures_delta.clear();
             shown = texts(&output);
-            let overlay = &output.viewport_output[&overlay_viewport()];
+            let overlay = &output.viewport_output[&id];
             commands.extend(overlay.commands.iter().cloned());
             delay = overlay.repaint_delay;
         }
         assert!(shown.iter().any(|t| t == "Pause"), "{shown:?}");
         assert!(shows_clock(&shown, 75, began), "{shown:?}");
+        // It never gets its size here. It is shown all the same.
+        let sizes = commands.iter();
+        let sizes = sizes.filter(|c| matches!(c, ViewportCommand::InnerSize(_)));
+        assert_eq!(sizes.count(), 5);
         // Sent once, not on every frame.
         commands.retain(|c| matches!(c, ViewportCommand::ContentProtected(_)));
         assert_eq!(commands, [ViewportCommand::ContentProtected(true)]);
         // Redraws when the shown second changes, not continuously.
-        assert!(delay > Duration::ZERO, "{delay:?}");
+        assert!(delay > SOON, "{delay:?}");
         assert!(delay <= Duration::from_millis(1001), "{delay:?}");
     }
 

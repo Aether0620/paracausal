@@ -602,3 +602,107 @@ fn held_tcp_data_arriving_out_of_order_is_replayed_complete_and_unchanged() {
         assert_eq!(seen, end, "{mode:?}");
     }
 }
+
+/// The worker only looks at copies while `needs_divert` is false. Then no packet may
+/// be touched, nothing else may be sent, and only a command that announced it may
+/// change that.
+#[test]
+fn nothing_is_touched_while_packets_need_not_wait() {
+    fn pick<T: Copy>(rng: &mut Lcg, from: &[T]) -> T {
+        from[usize::try_from(rng.below(u32::try_from(from.len()).unwrap())).unwrap()]
+    }
+    for provider in ProviderId::ALL {
+        let (modules, switches) = (modules_of(provider), switches_of(provider));
+        let options = options_of(provider);
+        let (mut watched, mut diverted) = (0, 0);
+        for seed in 0..40 {
+            let mut rng = Lcg::new(0x5EED_0000 + seed * 7919 + u64::from(provider as u8));
+            let mut rig = Rig::new(provider, &modules);
+            for step in 0..600 {
+                let name = format!("{provider:?} seed {seed} step {step}");
+                let idle = !rig.engine.needs_divert();
+                // Mostly off, so that it often gets idle.
+                let command = match rng.below(40) {
+                    0 => Some(Command::Set(pick(&mut rng, &switches), true)),
+                    1 => Some(Command::Toggle(pick(&mut rng, &switches))),
+                    2..=7 => Some(Command::Set(pick(&mut rng, &switches), false)),
+                    8 => Some(Command::Enable(pick(&mut rng, &modules), false)),
+                    9..=11 => Some(Command::Enable(pick(&mut rng, &modules), true)),
+                    12 => Some(Command::SetOption(pick(&mut rng, &options), rng.flag())),
+                    13 => Some(Command::Configure(random_config(&mut rng, provider))),
+                    14 => Some(Command::Flush {
+                        provider,
+                        inbound: None,
+                    }),
+                    15 if provider == ProviderId::Tcp30k => Some(Command::Reconnect),
+                    15 if provider == ProviderId::Tcp7500 => Some(Command::Reset7500),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    let announced = rig.engine.command_needs_divert(command);
+                    let sent = rig.command(command);
+                    if idle && !announced {
+                        assert!(sent.is_empty(), "{name} {command:?}");
+                        assert!(!rig.engine.needs_divert(), "{name} {command:?}");
+                    }
+                    continue;
+                }
+                if rng.below(4) == 0 {
+                    let time = u64::try_from((rig.now - rig.t0).as_millis()).unwrap();
+                    let sent = rig.run_to(time + pick(&mut rng, &[20, 300, 3000, 9000]));
+                    assert!(!idle || sent.is_empty(), "{name}");
+                    continue;
+                }
+                let sizes = [0, 42, 73, 128, 136, 233, 718, 1166, 1220, 1258, 1300];
+                let length = pick(&mut rng, &sizes);
+                let raw = random_packet(&mut rng, provider, length);
+                if idle {
+                    watched += 1;
+                    assert!(rig.passes(raw), "{name}");
+                    assert!(!rig.engine.needs_divert(), "{name}");
+                } else {
+                    diverted += 1;
+                    rig.packet(raw);
+                }
+            }
+        }
+        assert!(watched > 1000 && diverted > 1000, "{watched} {diverted}");
+    }
+}
+
+/// Every switch asks for it by itself, except the rate limit, which needs 30K.
+#[test]
+fn every_switch_makes_packets_wait() {
+    for provider in ProviderId::ALL {
+        for switch in switches_of(provider) {
+            let wanted = switch != Switch::RateLimit;
+            let mut rig = Rig::new(provider, &[]);
+            let on = Command::Set(switch, true);
+            assert!(!rig.engine.command_needs_divert(on), "{switch:?} disabled");
+            rig = Rig::new(provider, &modules_of(provider));
+            assert!(!rig.engine.needs_divert());
+            for command in [on, Command::Toggle(switch)] {
+                assert_eq!(rig.engine.command_needs_divert(command), wanted);
+            }
+            rig.command(on);
+            assert_eq!(rig.engine.needs_divert(), wanted, "{switch:?}");
+            rig.set(switch, false);
+            assert!(!rig.engine.needs_divert(), "{switch:?}");
+        }
+    }
+}
+
+/// A resync may still send a 3074 packet that was dropped before the untick.
+#[test]
+fn dropped_3074_packets_make_later_ones_wait() {
+    let mut rig = Rig::new(ProviderId::Xbox3074, &[ModuleId::Pve]);
+    rig.command(Command::SetOption(ModuleOption::PveBuffer, false));
+    rig.set(Switch::PveInbound, true);
+    rig.packet(udp(PEER, 3074, true, &message(9, 128)));
+    rig.set(Switch::PveInbound, false);
+    assert_eq!(rig.held(), 0);
+    assert!(rig.engine.needs_divert());
+    // It is out of the history.
+    rig.run_to(7000);
+    assert!(!rig.engine.needs_divert());
+}

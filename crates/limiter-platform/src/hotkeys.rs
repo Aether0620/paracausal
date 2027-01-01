@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -294,7 +294,7 @@ enum Message {
 
 /// The keys and mouse buttons held now, for a display. Any thread can read it,
 /// without a lock. Input sent by programs is not in it. Do not log or save it.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HeldKeys([AtomicU64; 8]);
 
 impl HeldKeys {
@@ -304,6 +304,12 @@ impl HeldKeys {
         let code = usize::from(key.code());
         let word = self.0.get(code / 64);
         word.is_some_and(|word| word.load(Ordering::Relaxed) & (1 << (code % 64)) != 0)
+    }
+
+    /// All that are held.
+    pub fn keys(&self) -> impl Iterator<Item = Key> + '_ {
+        let codes = 0..self.0.len() as u16 * 64;
+        codes.map(Key::from_code).filter(|key| self.is_down(*key))
     }
 
     fn set(&self, held: &BTreeSet<Key>) {
@@ -323,8 +329,7 @@ impl HeldKeys {
 /// Runs the hooks until dropped.
 pub struct HotkeyManager {
     messages: Sender<Message>,
-    held: Arc<Mutex<Vec<Key>>>,
-    held_state: Arc<HeldKeys>,
+    held: Arc<HeldKeys>,
     hook_thread_id: u32,
     hook_thread: Option<JoinHandle<()>>,
     worker: Option<JoinHandle<()>>,
@@ -353,13 +358,10 @@ impl HotkeyManager {
             }
             Err(_) => return Err(std::io::Error::other("it ended at once").into()),
         };
-        let held = Arc::new(Mutex::new(Vec::new()));
-        let held_state = Arc::new(HeldKeys::default());
-        let shown = held_state.clone();
+        let held = Arc::new(HeldKeys::default());
         let mut manager = Self {
             messages,
             held: held.clone(),
-            held_state,
             hook_thread_id,
             hook_thread: Some(hook_thread),
             worker: None,
@@ -368,7 +370,7 @@ impl HotkeyManager {
         let worker = thread::Builder::new()
             .name("hotkeys".into())
             .spawn(move || {
-                run_worker(&message_queue, &events, &held, &shown, &is_game_focused);
+                run_worker(&message_queue, &events, &held, &is_game_focused);
             })?;
         manager.worker = Some(worker);
         Ok((manager, event_queue))
@@ -411,20 +413,12 @@ impl HotkeyManager {
         MOUSE_TRAVEL.load(Ordering::Relaxed)
     }
 
-    /// Keys held now, for the key display.
-    pub fn held_keys(&self) -> Vec<Key> {
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+    /// The keys held now, and from now on.
+    pub fn held_keys(&self) -> Arc<HeldKeys> {
+        self.held.clone()
     }
 
-    /// The same keys, to be read at any time without a lock.
-    pub fn held_state(&self) -> Arc<HeldKeys> {
-        self.held_state.clone()
-    }
-
-    /// Calls `changed` after [`Self::held_state`] has changed, on the hotkey
+    /// Calls `changed` after [`Self::held_keys`] have changed, on the hotkey
     /// thread. It must return quickly. Replaces an earlier one.
     pub fn on_held_change(&self, changed: impl Fn() + Send + 'static) {
         self.send(Message::OnHeldChange(Box::new(changed)));
@@ -460,8 +454,7 @@ impl Drop for HotkeyManager {
 fn run_worker(
     messages: &Receiver<Message>,
     events: &Sender<HotkeyEvent>,
-    held: &Mutex<Vec<Key>>,
-    held_state: &HeldKeys,
+    held: &HeldKeys,
     is_focused: &dyn Fn() -> bool,
 ) {
     let mut engine = Engine::default();
@@ -503,9 +496,7 @@ fn run_worker(
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
         }
         if !changes.is_empty() {
-            *held.lock().unwrap_or_else(PoisonError::into_inner) =
-                engine.held.iter().copied().collect();
-            held_state.set(&engine.held);
+            held.set(&engine.held);
             if let Some(changed) = &held_changed {
                 changed();
             }
@@ -715,6 +706,7 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::Mutex;
 
     use windows::Win32::System::Threading::GetThreadPriority;
 
@@ -1009,7 +1001,7 @@ mod tests {
         for message in messages.into_iter().chain([Message::Stop]) {
             send.send(message).unwrap();
         }
-        run_worker(&queue, &events, &Mutex::new(Vec::new()), &held, &|| false);
+        run_worker(&queue, &events, &held, &|| false);
         let seen = seen.lock().unwrap().clone();
         seen
     }
@@ -1035,8 +1027,9 @@ mod tests {
         held.set(&BTreeSet::from(keys));
         assert!(keys.into_iter().all(|key| held.is_down(key)));
         assert!(!held.is_down(Key::Return) && !held.is_down(Key::from_code(u16::MAX)));
+        assert_eq!(held.keys().collect::<BTreeSet<_>>(), BTreeSet::from(keys));
         held.set(&BTreeSet::new());
-        assert!(!keys.into_iter().any(|key| held.is_down(key)));
+        assert_eq!(held.keys().next(), None);
     }
 
     #[test]

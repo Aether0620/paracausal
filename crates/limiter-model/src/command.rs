@@ -76,6 +76,9 @@ pub enum UiCommand {
     RestoreBackup(String),
     OpenBackupsFolder,
     OpenTestLogsFolder,
+    /// Stop the packet engine until this says otherwise or the app starts again.
+    /// Answered with `traffic_paused` in the snapshot.
+    PauseTraffic(bool),
     /// The user looks at 75 Damage. Get the pictures it needs, if they are
     /// missing.
     LoadGunIcons,

@@ -1,5 +1,7 @@
 //! What was turned on and off, local statistics and crash logs.
 
+use std::sync::Arc;
+
 use eframe::egui::{pos2, vec2, Align2, Color32, Rect, Ui, UiBuilder};
 use limiter_model::{LogCause, LogChange, LogRow, Port, UiCommand};
 
@@ -66,7 +68,7 @@ fn note(ui: &Ui, card: Rect, message: &str) {
 
 fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
-    card(ui, cx.at(80.0, 104.0, 634.0, 80.0));
+    card(ui, cx.at(80.0, 104.0, 634.0, 120.0));
     let row = cx.at(80.0, 104.0, 634.0, 40.0);
     fixed_row(
         ui,
@@ -91,11 +93,25 @@ fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
     if row.button("Folder").clicked() {
         cx.commands.push(UiCommand::OpenTestLogsFolder);
     }
+    let mut paused = cx.snapshot.traffic_paused;
+    fixed_row(
+        ui,
+        accent,
+        cx.at(80.0, 184.0, 634.0, 40.0),
+        true,
+        "Pause traffic handling",
+        "to see whether the game runs better. Nothing can be blocked",
+        true,
+    )
+    .toggle(&mut paused);
+    if paused != cx.snapshot.traffic_paused {
+        cx.send(UiCommand::PauseTraffic(paused));
+    }
 
     segmented_at(
         ui,
         ui.scope_id().with("log port"),
-        cx.at(80.0, 196.0, 360.0, 28.0),
+        cx.at(80.0, 236.0, 360.0, 28.0),
         &mut cx.state.log.port,
         &[
             ("All", None),
@@ -107,11 +123,11 @@ fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
         true,
         accent,
     );
-    let clear = cx.at(630.0, 196.0, 84.0, 28.0);
+    let clear = cx.at(630.0, 236.0, 84.0, 28.0);
     if button_at(ui, ui.scope_id().with("clear log"), clear, "Clear", true).clicked() {
         cx.send(UiCommand::ClearLog);
     }
-    let table = cx.at(80.0, 236.0, 634.0, 535.0);
+    let table = cx.at(80.0, 276.0, 634.0, 495.0);
     card(ui, table);
     const COLUMNS: [(&str, f32); 5] = [
         ("Time", 14.0),
@@ -125,7 +141,7 @@ fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
     }
     let state = &cx.state.log;
     // Newest first.
-    let shown: Vec<&LogRow> = cx
+    let shown: Vec<&Arc<LogRow>> = cx
         .snapshot
         .log
         .iter()

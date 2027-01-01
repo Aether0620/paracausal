@@ -58,6 +58,12 @@ pub(crate) trait Module: std::fmt::Debug + Send {
     /// Since when it has been acting on packets, if it is.
     fn active_since(&self) -> Option<Instant>;
 
+    /// Whether it could do something to a packet, if it is enabled. Until then
+    /// packets do not have to wait for it. When in doubt, it says yes.
+    fn needs_divert(&self) -> bool {
+        self.active_since().is_some()
+    }
+
     /// Its switches and their states.
     fn switches(&self) -> Vec<(Switch, bool)>;
 

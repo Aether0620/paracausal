@@ -12,6 +12,7 @@ mod backend;
 mod change_log;
 mod configure;
 mod controller;
+mod health;
 mod instance;
 mod macros;
 mod map;
@@ -70,7 +71,8 @@ fn start() -> Result<(), String> {
         let (shared, sender) = (shared.clone(), sender.clone());
         move || {
             let dll = windows::windivert_dll();
-            let (world, hotkeys, failed) = WindowsWorld::start(sender, dll, storage);
+            let (world, hotkeys, failed) =
+                WindowsWorld::start(sender, dll, storage, shared.clone());
             let mut problems = loaded.problems;
             problems.extend(failed);
             let start = Start {
@@ -96,6 +98,7 @@ fn start() -> Result<(), String> {
             let text = format!("Keybinds may not work in this window: {}.", error.message());
             let _ = problems.send(Message::Problem(text));
         }
+        let _ = problems.send(Message::RawInputStopped);
     };
     // The controller has to put everything back even if the UI crashes.
     let ui = catch_unwind(AssertUnwindSafe(|| {

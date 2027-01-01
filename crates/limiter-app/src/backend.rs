@@ -1,10 +1,12 @@
 //! What the UI thread and the controller thread share.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::SystemTime;
 
 use crossbeam_channel::Sender;
-use limiter_model::{AppEvent, AppSnapshot, ScreenRect, UiCommand};
+use limiter_model::{AppEvent, AppSnapshot, ScreenRect, UiCommand, WindowNumbers};
+use limiter_platform::hotkeys::HeldKeys;
+use limiter_platform::mouse_raw::RawMouse;
 use limiter_platform::{frame, system};
 use limiter_ui::{Backend, Waker};
 
@@ -16,6 +18,9 @@ pub struct Shared {
     snapshot: Mutex<Arc<AppSnapshot>>,
     events: Mutex<Vec<AppEvent>>,
     waker: Mutex<Option<Waker>>,
+    /// Read by the overlay directly, without the controller.
+    pub held: OnceLock<Arc<HeldKeys>>,
+    mouse: Mutex<Option<RawMouse>>,
 }
 
 impl Shared {
@@ -41,6 +46,55 @@ impl Shared {
         lock(&self.snapshot).clone()
     }
 
+    /// Call after the held keys changed.
+    pub fn keys_changed(&self) {
+        let waker = lock(&self.waker).clone();
+        if let Some(waker) = waker {
+            waker.keys_changed();
+        }
+    }
+
+    fn mouse_moved(&self) {
+        let waker = lock(&self.waker).clone();
+        if let Some(waker) = waker {
+            waker.mouse_moved();
+        }
+    }
+
+    /// Replaces the raw mouse watcher, of which there is only ever one.
+    pub fn watch_raw_mouse(self: &Arc<Self>, movement: Option<bool>) -> std::io::Result<()> {
+        // Dropped without the lock, since its thread may be in `mouse_moved`.
+        let old = lock(&self.mouse).take();
+        drop(old);
+        if let Some(movement) = movement {
+            let shared: Weak<Self> = Arc::downgrade(self);
+            let mouse = RawMouse::start(movement, move || {
+                if let Some(shared) = shared.upgrade() {
+                    shared.mouse_moved();
+                }
+            })?;
+            *lock(&self.mouse) = Some(mouse);
+        }
+        Ok(())
+    }
+
+    /// The names of the held keys, as `limiter-platform` names them.
+    pub fn held_keys(&self) -> Vec<String> {
+        let keys = self.held.get().into_iter().flat_map(|held| held.keys());
+        keys.map(|key| key.name().into_owned()).collect()
+    }
+
+    fn drain_mouse(&self) -> (i32, i32, i32) {
+        let movement = lock(&self.mouse).as_ref().map(RawMouse::drain);
+        movement.map_or((0, 0, 0), |m| (m.dx, m.dy, m.wheel))
+    }
+
+    /// What the windows did since the last call, for the test log.
+    pub fn window_numbers(&self) -> Vec<WindowNumbers> {
+        let waker = lock(&self.waker).clone();
+        waker.map_or_else(Vec::new, |waker| waker.window_numbers())
+    }
+
     pub fn take_events(&self) -> Vec<AppEvent> {
         std::mem::take(&mut lock(&self.events))
     }
@@ -59,6 +113,14 @@ pub struct AppBackend {
 impl Backend for AppBackend {
     fn snapshot(&self) -> Arc<AppSnapshot> {
         self.shared.snapshot()
+    }
+
+    fn held_keys(&self) -> Vec<String> {
+        self.shared.held_keys()
+    }
+
+    fn drain_mouse(&self) -> (i32, i32, i32) {
+        self.shared.drain_mouse()
     }
 
     fn send(&self, command: UiCommand) {

@@ -9,28 +9,29 @@ use limiter_platform::system::local_time;
 pub const MAX_ROWS: usize = 1000;
 
 #[derive(Default)]
-pub struct ChangeLog(Arc<Vec<LogRow>>);
+pub struct ChangeLog(Arc<Vec<Arc<LogRow>>>);
 
 impl ChangeLog {
     pub fn add(&mut self, port: Option<Port>, name: &str, change: LogChange, cause: LogCause) {
+        // While the UI has the old list, this copies it, but not its rows.
         let rows = Arc::make_mut(&mut self.0);
         if rows.len() >= MAX_ROWS {
             rows.remove(0);
         }
-        rows.push(LogRow {
+        rows.push(Arc::new(LogRow {
             time: local_time().to_string(),
             port,
             name: name.to_owned(),
             change,
             cause,
-        });
+        }));
     }
 
     pub fn clear(&mut self) {
         self.0 = Arc::default();
     }
 
-    pub fn rows(&self) -> Arc<Vec<LogRow>> {
+    pub fn rows(&self) -> Arc<Vec<Arc<LogRow>>> {
         self.0.clone()
     }
 }
@@ -48,6 +49,8 @@ mod tests {
         let rows = log.rows();
         assert_eq!(rows.len(), MAX_ROWS);
         assert_eq!(rows[0].name, "5");
+        log.add(None, "new", LogChange::On, LogCause::Key);
+        assert!(Arc::ptr_eq(&rows[1], &log.rows()[0]), "rows are not copied");
         log.clear();
         assert!(log.rows().is_empty());
         assert_eq!(rows.len(), MAX_ROWS, "an older snapshot stays as it was");

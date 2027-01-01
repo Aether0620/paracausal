@@ -40,6 +40,12 @@ pub const WISHES: [&str; 14] = [
 pub const WIDGET_SCALE: (f32, f32) = (0.75, 1.75);
 /// Most keybind profiles a user can have.
 pub const MAX_KEYBIND_PROFILES: usize = 8;
+/// Smallest and largest movement of the dot on the inputs overlay's mouse pad.
+pub const PAD_SENSITIVITY: (f32, f32) = (0.1, 5.0);
+/// Most characters of a custom key label in the inputs overlay.
+pub const MAX_LABEL_CHARS: usize = 8;
+/// Most custom key labels.
+pub const MAX_LABELS: usize = 128;
 
 /// An opaque colour, saved as `"#RRGGBB"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,6 +137,78 @@ choice!(ImageFit {
     /// Stretch to the window size.
     Resize
 });
+
+choice!(
+    /// What the inputs overlay shows.
+    InputLayout {
+        /// The pressed keys, each on its own chip.
+        Keys,
+        Destiny,
+        WasdMouse,
+        Mouse,
+        Full
+    }
+);
+
+impl InputLayout {
+    pub const ALL: [Self; 5] = [
+        Self::Keys,
+        Self::Destiny,
+        Self::WasdMouse,
+        Self::Mouse,
+        Self::Full,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keys => "Pressed keys",
+            Self::Destiny => "Destiny",
+            Self::WasdMouse => "WASD + mouse",
+            Self::Mouse => "Mouse",
+            Self::Full => "Full",
+        }
+    }
+}
+
+/// Own labels for keys of the inputs overlay, by platform key name. Entries
+/// that are not text are dropped. `Debug` leaves out the keys.
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct KeyLabels(pub BTreeMap<String, String>);
+
+impl fmt::Debug for KeyLabels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KeyLabels({})", self.0.len())
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyLabels {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let raw = BTreeMap::<String, serde_json::Value>::deserialize(de)?;
+        let labels = raw.into_iter().filter_map(|(key, label)| {
+            let label = label.as_str()?.chars().take(MAX_LABEL_CHARS);
+            let label: String = label.collect();
+            (!label.trim().is_empty()).then_some((key, label))
+        });
+        Ok(Self(labels.take(MAX_LABELS).collect()))
+    }
+}
+
+settings! {
+    /// What the inputs overlay shows. Its place, size and colours are those of
+    /// [`OverlaySettings::key_display`].
+    pub struct InputsSettings {
+        layout: InputLayout = InputLayout::Keys;
+        /// For layouts with a mouse.
+        mouse_pad: bool = true;
+        /// For layouts with a mouse.
+        wheel: bool = true;
+        /// Short fades, and a dot that glides back.
+        transitions: bool = true;
+        pad_sensitivity: f32 = 1.0, in PAD_SENSITIVITY.0, PAD_SENSITIVITY.1;
+        labels: KeyLabels = KeyLabels::default();
+    }
+}
 
 settings! {
     /// Buffering options shared by 3074 and 27K.
@@ -634,10 +712,11 @@ pub enum WidgetId {
     KeyDisplay,
     MacroStatus,
     Notifications,
+    NowPlaying,
 }
 
 impl WidgetId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Badges,
         Self::ActivityTimer,
         Self::RunTimer,
@@ -646,6 +725,7 @@ impl WidgetId {
         Self::KeyDisplay,
         Self::MacroStatus,
         Self::Notifications,
+        Self::NowPlaying,
     ];
 
     pub fn label(self) -> &'static str {
@@ -655,9 +735,10 @@ impl WidgetId {
             Self::RunTimer => "Run timer",
             Self::FirstInputTimer => "First input timer",
             Self::NetMonitor => "Net monitor",
-            Self::KeyDisplay => "Key display",
+            Self::KeyDisplay => "Inputs",
             Self::MacroStatus => "Macro status",
             Self::Notifications => "Notifications",
+            Self::NowPlaying => "Now playing",
         }
     }
 }
@@ -687,7 +768,12 @@ settings! {
         key_display: WidgetSettings = widget(false, 0.99, 0.8);
         macro_status: WidgetSettings = widget(true, 0.5, 0.09);
         notifications: WidgetSettings = widget(true, 0.99, 0.02);
+        now_playing: WidgetSettings = widget(false, 0.01, 0.8);
 
+        inputs: InputsSettings = InputsSettings::default();
+        now_playing_cover: bool = true;
+        now_playing_progress: bool = true;
+        now_playing_hide_paused: bool = false;
         badge_position: BadgePosition = BadgePosition::Default; // chosen
         /// Only used with the default position.
         show_inactive: bool = false;
@@ -708,6 +794,7 @@ impl OverlaySettings {
             WidgetId::KeyDisplay => &self.key_display,
             WidgetId::MacroStatus => &self.macro_status,
             WidgetId::Notifications => &self.notifications,
+            WidgetId::NowPlaying => &self.now_playing,
         }
     }
 
@@ -721,6 +808,7 @@ impl OverlaySettings {
             WidgetId::KeyDisplay => &mut self.key_display,
             WidgetId::MacroStatus => &mut self.macro_status,
             WidgetId::Notifications => &mut self.notifications,
+            WidgetId::NowPlaying => &mut self.now_playing,
         }
     }
 }

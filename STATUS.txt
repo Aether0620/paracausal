@@ -9,8 +9,11 @@ For preview 7: item 41 was worked on again and item 45 is new. Both are written 
 tests and accepted by the lead, but not tried yet. Item 46 is written and not tried.
 75 Damage is back to the steps and times of preview 3 (item 47), not tried either.
 Item 48 was looked into, without a change.
-Items 49 to 52 were asked for after preview 6 and are also for preview 7. Item
-49 is being looked into; items 50 to 52 are not started.
+Items 49 to 52 were asked for after preview 6 and are also for preview 7. Items 49
+to 51 are written, not tried in the game; 50 and 51 are also reviewed.
+The cause of the FPS drop (item 49) is not known. Item 52: the clean-up and
+its review are done. The connection of the watch-only capture (item 49) to the app
+was read and accepted by the lead, without a separate review.
 No block has been confirmed in the game on its own. Of the macros, swaps and 75
 Damage have, and GroundSkate works most of the time.
 Confirmed by the user in preview 1
@@ -375,9 +378,9 @@ Requested after preview 6
     loadout was clicked about 7 times within 0.4 s, until its send was recognised.
     Now it is clicked at most 3 times, 180 ms apart. It stops as soon as the swap
     shows at the watch point or its send is recognised, and then counts, so a
-    reserved last one gives 20 / 20. The same limit for swaps without a 30K
-    connection at the start is being written. Profiles set to the fixed timing keep
-    their own number of clicks.
+    reserved last one gives 20 / 20. Without a 30K connection the same limit holds:
+    at most 3 clicks, 180 ms apart, until the swap shows at the watch point.
+    Profiles set to the fixed timing keep their own number of clicks.
 47. [to do] After a couple of 75 Damage rounds, weapon models do not load once 7500
     is unticked. In preview 6 this happened at every delay the user tried: 1100,
     1200, 1300 and 1500 ms. The cause is NOT proven: 1,440 simulated rounds for each
@@ -398,26 +401,93 @@ Requested after preview 6
 
 Requested after preview 6, also for preview 7
  49. [to do] Game lag that grows the longer Limiter stays open; better memory
-    handling. Being looked into.
+    handling. The cause is not known yet. A lighter overlay and the means to find
+    the cause are written, not tried in the game.
     What the user reported: after a while the game's FPS goes from about 110 on
     average to 60 to 70, and stays there until Limiter is closed. Connection
     delays while Limiter is open although no port is ticked; sometimes very
     noticeable, sometimes barely.
     Causes not proven. For the connection delays the main suspect is that
-    Limiter passes all of the game's traffic through itself the whole time,
+    Limiter passed all of the game's traffic through itself the whole time,
     also with nothing ticked. For the FPS the cause is open; the full-screen
-    overlay window is one suspect.
+    overlay window was one suspect.
+    Watch-only capture, for the connection delays: while nothing is ticked, the
+    game's packets no longer wait for Limiter, which only gets copies. A tick
+    makes them go through Limiter again, and about 5 to 10 s after the last need it
+    goes back to watching. Swaps that hold ports, 75 Damage and Load Manipulation
+    ask for it when they start, and 75 Damage again in every round (7500 and
+    3074). Smooth release keeps 3074 ready while 7500 is on, so 3074 packets pass
+    through Limiter during that time. A size filter that is left on keeps its port going through
+    Limiter. Written, only tested with a simulated driver. To check in the game:
+      1. With nothing ticked and no size filter on, are the delays gone?
+      2. Do a tick, swaps and 75 Damage still work as quickly as before?
+      3. Keep the test log: it has how long each change took, once a minute.
     A 22 minute log of preview 5 showed steady memory (107 to 118 MB) and about
     1.4 % of one processor core, so no leak was seen in that time.
+    Lighter overlay: there is no window of the size of the game any more, except
+    while the overlay is edited. Each widget, the logo and the crosshair have a
+    small window of their own, hidden while there is nothing to show. A window is
+    only painted when something visible in it changes, and the crosshair once.
+    For the cause, the test log now has a line "health" once a minute: memory,
+    handles, threads and processor time of Limiter, memory of Destiny and the PC,
+    memory and name of the graphics card, size and repaints of each of Limiter's
+    windows, packets per port, how busy Limiter's main loop was, and whether the
+    overlay, the crosshair and traffic handling were on. For each port also whether
+    it is off, watching or diverting, how long the changes took, the longest delay
+    of a packet, and what is held or waiting.
+    New switch Log > Pause traffic handling: Limiter lets go of everything it holds
+    and no longer touches the game's traffic. Blocks cannot be turned on meanwhile.
+    It is not saved: after a restart, traffic is handled as usual.
+    Short test for the user, with the test log on. When the FPS has dropped, look at
+    it after each step:
+      1. Hide the overlay with the eye button. Wait 10 s.
+      2. Turn the crosshair off. Wait 10 s.
+      3. Turn on Log > Pause traffic handling. Wait 10 s.
+      4. Close Limiter.
+    Note which step helped, and keep the test log.
  50. [to do] Now playing overlay: if Spotify is running, show what is playing.
-    Not started. Switch in the Overlay tab. While it is on, also a tile on
-    the Home tab. Without a Spotify account or internet.
- 51. [to do] Inputs overlay like github.com/girlglock/input-overlay: keys,
-    mouse buttons, scroll wheel and mouse movement. Not started. That project
-    is GPL-3.0, so its look and behaviour are recreated without copying its
-    code or files. Inputs are never stored or logged.
+    Without a Spotify account or internet. Written and reviewed, not yet tried on
+    screen or in the game:
+    Overlay > Widgets > Now playing, with cover, progress bar and "hide while
+    paused". While it is on, Home has a tile too. Titles and artists are never
+    saved or logged. To check:
+      1. Is Spotify read while Limiter runs as administrator? This is the most
+         uncertain part.
+      2. Cover, title, artist and position, also after skipping and seeking.
+      3. Adverts.
+      4. Close Spotify: the widget goes, and Home says it is not running.
+51. [to do] Inputs overlay like github.com/girlglock/input-overlay: keys,
+    mouse buttons, scroll wheel and mouse movement. That project is GPL-3.0, so
+    its behaviour is recreated without copying its code or files. Inputs are
+    never stored or logged. Written and reviewed, not yet tried on screen or in the
+    game: Overlay > Widgets >
+    Inputs (the former Key display), with the layouts Pressed keys, Destiny,
+    WASD + mouse, Mouse and Full (no number pad), mouse pad, wheel,
+    transitions, pad sensitivity and own key labels. To check:
+      1. With Inputs on a mouse layout, set a keybind in Limiter's own window,
+         and press a key there. Both must still work.
+      2. Mouse movement and wheel in the game, with the pointer hidden. A
+         precision touchpad may not be seen.
+      3. Keys show at once. What a macro presses does not show.
+      4. FPS with the mouse pad on and off while moving the mouse.
  52. [to do] Review and clean-up of the whole code: lighter and simpler, with
-    all agreed functions kept. Not started.
+    all agreed functions kept. The clean-up is done, and so is the review of the
+    app half (program, windows, settings, Windows functions). It found four overlay
+    bugs. The fixes are written and tested, not tried in the game:
+      - a timer could stay frozen at its start
+      - keys or mouse movement from before a change of focus came back
+      - Now playing was missing in Edit positions when hidden while paused
+      - fades got stuck in Edit positions
+    The review of the packet engine, the capture and the macros is done too. It
+    found two bugs in the watch-only capture, fixed with tests:
+      - held packets were lost if something was unticked right after a capture
+        handle broke
+      - packets could be lost if the PC stalled for over 2 s while a handle closed
+    It found no bugs in the packet engine or the macros, and no cause for the FPS
+    drop. The connection of the watch-only capture to the app was read and accepted
+    by the lead, without a separate review.
+ 53. Inventory and loadout tool: on hold at the user's request, not started. Don't
+     start it until the user says so.
 
 Dropped by the user
     Damage UL Slow
@@ -524,7 +594,7 @@ swaps
 overlay
   module badges
   net monitor
-  key display (keys and mouse buttons)
+  Inputs (keys and mouse buttons)
   widget position editing
   overlay panels: notifications, macro status, port speeds, mouse/keyboard
   hide-from-recordings
@@ -734,6 +804,9 @@ run reports after a redirect
   back to www.bungie.net.
 packet worker crash
   trying again restarts all four port groups and turns other blocks off.
+size filter left on
+  its port keeps going through Limiter, also with nothing ticked, so the watch-only
+  capture (item 49) does not help there.
 size filters after a driver failure
   a filter can still read on in the settings. The error bar, the title bar
   and the Home page show the failure.

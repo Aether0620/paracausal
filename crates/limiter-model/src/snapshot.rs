@@ -176,6 +176,21 @@ impl AppWindow {
     }
 }
 
+/// What one of Limiter's windows did since the last line of the test log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowNumbers {
+    pub name: &'static str,
+    pub exists: bool,
+    /// It is on the screen.
+    pub shown: bool,
+    /// In pixels, when it was painted last.
+    pub width: u32,
+    pub height: u32,
+    pub repaints: u32,
+    /// Without the time that the graphics driver takes.
+    pub longest: Duration,
+}
+
 /// Why one of them was opened or closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WindowReason {
@@ -191,6 +206,8 @@ pub enum WindowReason {
     User,
     /// What it showed is no longer known.
     NothingToShow,
+    /// It was not needed before.
+    SomethingToShow,
     /// It was replaced although nobody asked for that.
     Recreated,
     /// It went away although it should be there.
@@ -203,6 +220,7 @@ impl WindowReason {
             Self::GameStarted => "game started",
             Self::GameClosed => "game closed",
             Self::TurnedOn => "turned on",
+            Self::SomethingToShow => "something to show",
             Self::TurnedOff => "turned off",
             Self::Editing => "editing",
             Self::EditingDone => "editing done",
@@ -370,6 +388,8 @@ pub struct CrashLog {
 pub struct AppSnapshot {
     pub admin: bool,
     pub driver: DriverState,
+    /// The user has paused all traffic handling, to compare.
+    pub traffic_paused: bool,
     pub game: GameState,
     pub modules: BTreeMap<ModuleId, ModuleState>,
     pub rates: BTreeMap<Port, PortRate>,
@@ -394,10 +414,10 @@ pub struct AppSnapshot {
     pub gun_icons: GunIcons,
     /// Pictures the user has taken for 75 Damage. Not needed.
     pub guns: BTreeMap<Gun, GunPicture>,
-    /// Platform names of the keys held now.
-    pub pressed_keys: Vec<String>,
+    /// What Spotify plays, while the widget for it is on.
+    pub now_playing: crate::NowPlaying,
     /// Oldest first. Shared, so that a snapshot stays cheap to clone.
-    pub log: Arc<Vec<LogRow>>,
+    pub log: Arc<Vec<Arc<LogRow>>>,
     pub notifications: Vec<Notification>,
     pub errors: Vec<AppError>,
     pub scripts: Vec<ScriptInfo>,

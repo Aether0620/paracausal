@@ -12,7 +12,9 @@ use limiter_model::{
     ScriptInfo, Secret, Settings, UiCommand,
 };
 use limiter_net::NetEvent;
+use limiter_platform::health::Health;
 use limiter_platform::hotkeys::Binding;
+use limiter_platform::media::MediaEvent;
 
 use crate::map::MacroId;
 use crate::test_log::TestLog;
@@ -43,6 +45,12 @@ pub enum Message {
     GunIcons(Outcome<GunPictures>),
     /// The test log cannot be written.
     TestLogFailed,
+    /// From the media watcher started with this number.
+    Media(u64, MediaEvent),
+    /// The window no longer takes raw input, so the mouse can be asked for.
+    RawInputStopped,
+    /// The answer to [`World::measure_health`].
+    Health(Health),
     /// Something failed in the background.
     Problem(String),
     /// Shut down.
@@ -65,6 +73,8 @@ pub trait World: Send {
     /// Starts the packet engine. Its events carry this number.
     fn start_engine(&mut self, number: u64) -> Outcome;
     fn send(&mut self, command: Command) -> Outcome;
+    /// A macro may tick something of this provider within this time.
+    fn prepare(&mut self, provider: ProviderId, time: Duration);
     fn engine_state(&self, provider: ProviderId) -> Option<Snapshot>;
     fn stop_engine(&mut self);
 
@@ -107,6 +117,13 @@ pub trait World: Send {
     fn watch_mouse(&mut self, on: bool);
     fn mouse_travel(&mut self) -> u32;
 
+    /// Starts to watch what Spotify plays, with events of this number, or
+    /// stops. Returns at once.
+    fn watch_media(&mut self, number: Option<u64>) -> Outcome;
+    /// Takes in the mouse for the inputs overlay, with its movement or only the
+    /// wheel, or stops. Only once the window takes no raw input.
+    fn watch_raw_mouse(&mut self, movement: Option<bool>) -> Outcome;
+
     /// Loads in the background. A bad file is reported with
     /// [`Message::Problem`].
     fn load_sound(&mut self, path: Option<&str>, volume: u32) -> Outcome;
@@ -132,6 +149,11 @@ pub trait World: Send {
     /// there is a [`Message::TestLogFailed`].
     fn start_test_log(&mut self) -> Outcome<TestLog>;
     fn open_test_logs(&mut self) -> Outcome;
+    /// For the test log. Answered with [`Message::Health`], if at all.
+    fn measure_health(&mut self);
+    /// For the test log: limiter-net's own numbers, if it runs. Only for the health
+    /// line, since some of them start over with each call.
+    fn engine_health(&self) -> Option<serde_json::Value>;
     /// The time at this moment, for the test log.
     fn now(&self) -> Instant;
     fn crash_logs(&mut self) -> Vec<CrashLog>;

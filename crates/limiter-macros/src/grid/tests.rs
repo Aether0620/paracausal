@@ -391,6 +391,7 @@ fn finds_the_slots_in_all_combinations() {
         }
     }
 }
+
 #[test]
 fn rows_can_be_missing() {
     for covered in [vec![8, 9, 10, 11], vec![7], vec![2, 3, 9, 14]] {
@@ -745,6 +746,7 @@ fn a_slot_under_the_mouse_does_not_move_the_grid() {
         }
     }
 }
+
 #[test]
 fn windows_can_be_anywhere_and_any_size() {
     let mut scene = Scene::new(1600, 900);

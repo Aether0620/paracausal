@@ -47,6 +47,7 @@ impl Traffic {
     pub fn released(&mut self, provider: ProviderId, inbound: bool, size: u32, now: Instant) {
         self.deliver(map::port(provider), inbound, size, now);
     }
+
     /// Packets that were kept have been thrown away.
     pub fn dropped(&mut self, provider: ProviderId, packets: usize) {
         self.stats.entry(map::port(provider)).or_default().dropped += packets as u64;
@@ -70,6 +71,7 @@ impl Traffic {
     pub fn deadline(&self) -> Option<Instant> {
         self.window.map(|start| start + RATE_WINDOW)
     }
+
     /// Updates the speeds if that is due. True if there is something to show.
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(start) = self.window else {

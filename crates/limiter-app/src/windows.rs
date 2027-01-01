@@ -21,12 +21,15 @@ use limiter_net::Limiter;
 use limiter_platform::ahk::ScriptFolder;
 use limiter_platform::destiny_keys::{self, Bound};
 use limiter_platform::game::{self, GameError, GameProcess};
+use limiter_platform::health;
 use limiter_platform::hotkeys::{Binding, HotkeyEvent, HotkeyManager};
 use limiter_platform::input::InputSender;
+use limiter_platform::media::MediaWatcher;
 use limiter_platform::sound::{Sound, SoundPlayer};
 use limiter_platform::suspend::{GameSuspender, SuspendGuard};
 use limiter_platform::{dialog, screen};
 
+use crate::backend::Shared;
 use crate::map::{self, MacroId};
 use crate::storage::Storage;
 use crate::test_log::{self, TestLog};
@@ -47,6 +50,8 @@ pub struct WindowsWorld {
     frozen: Option<SuspendGuard>,
     screen: Option<Sender<ScreenJob>>,
     hotkeys: Option<HotkeyManager>,
+    shared: Arc<Shared>,
+    media: Option<Detached<MediaWatcher>>,
     sound: Option<SoundPlayer>,
     scripts_folder: PathBuf,
     scripts: Option<ScriptFolder>,
@@ -64,6 +69,7 @@ impl WindowsWorld {
         messages: Sender<Message>,
         dll: PathBuf,
         storage: Storage,
+        shared: Arc<Shared>,
     ) -> (Self, Receiver<HotkeyEvent>, Vec<String>) {
         let mut problems = Vec::new();
         let (hotkeys, events) = match HotkeyManager::start(game::is_game_focused) {
@@ -73,6 +79,11 @@ impl WindowsWorld {
                 (None, never())
             }
         };
+        if let Some(hotkeys) = &hotkeys {
+            let _ = shared.held.set(hotkeys.held_keys());
+            let changed = shared.clone();
+            hotkeys.on_held_change(move || changed.keys_changed());
+        }
         let suspender = match GameSuspender::new() {
             Ok(suspender) => Some(suspender),
             Err(error) => {
@@ -98,6 +109,8 @@ impl WindowsWorld {
             frozen: None,
             screen,
             hotkeys,
+            shared,
+            media: None,
             sound: None,
             scripts_folder: storage.scripts(),
             scripts: None,
@@ -128,6 +141,26 @@ impl WindowsWorld {
             self.game = GameProcess::find().ok();
         }
         self.game.as_ref().map(GameProcess::pid)
+    }
+}
+
+/// Drops what it holds on a thread of its own, for things that may take seconds
+/// to stop, such as the media watcher.
+struct Detached<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Detached<T> {
+    fn new(held: T) -> Self {
+        Self(Some(held))
+    }
+}
+
+impl<T: Send + 'static> Drop for Detached<T> {
+    fn drop(&mut self) {
+        if let Some(held) = self.0.take() {
+            // If no thread can be started, it is dropped here after all.
+            let dropper = std::thread::Builder::new().name("dropper".into());
+            let _ = dropper.spawn(move || drop(held));
+        }
     }
 }
 
@@ -374,6 +407,13 @@ impl World for WindowsWorld {
         }
     }
 
+    fn prepare(&mut self, provider: ProviderId, time: Duration) {
+        if let Some(limiter) = &self.limiter {
+            // If it fails, so does the tick, and that is reported.
+            let _ = limiter.prepare(provider, time);
+        }
+    }
+
     fn engine_state(&self, provider: ProviderId) -> Option<Snapshot> {
         self.limiter.as_ref()?.snapshot(provider).ok()
     }
@@ -531,9 +571,7 @@ impl World for WindowsWorld {
     }
 
     fn held_keys(&mut self) -> Vec<String> {
-        let held = self.hotkeys.as_ref().map(HotkeyManager::held_keys);
-        let keys = held.unwrap_or_default().into_iter();
-        keys.map(|key| key.name().into_owned()).collect()
+        self.shared.held_keys()
     }
 
     fn watch_mouse(&mut self, on: bool) {
@@ -544,6 +582,22 @@ impl World for WindowsWorld {
 
     fn mouse_travel(&mut self) -> u32 {
         self.hotkeys.as_ref().map_or(0, HotkeyManager::mouse_travel)
+    }
+
+    fn watch_media(&mut self, number: Option<u64>) -> Outcome {
+        self.media = None;
+        if let Some(number) = number {
+            let messages = self.messages.clone();
+            let watcher = MediaWatcher::start(move |event| {
+                let _ = messages.send(Message::Media(number, event));
+            });
+            self.media = Some(Detached::new(watcher.map_err(text)?));
+        }
+        Ok(())
+    }
+
+    fn watch_raw_mouse(&mut self, movement: Option<bool>) -> Outcome {
+        self.shared.watch_raw_mouse(movement).map_err(text)
     }
 
     fn load_sound(&mut self, path: Option<&str>, volume: u32) -> Outcome {
@@ -639,6 +693,21 @@ impl World for WindowsWorld {
 
     fn open_test_logs(&mut self) -> Outcome {
         open_folder(&self.storage.test_logs())
+    }
+
+    fn measure_health(&mut self) {
+        let messages = self.messages.clone();
+        // Too slow for the controller. Without the thread there is no line.
+        let _ = thread::Builder::new().name("health".into()).spawn(move || {
+            let _ = messages.send(Message::Health(health::measure()));
+        });
+    }
+
+    fn engine_health(&self) -> Option<serde_json::Value> {
+        let limiter = self.limiter.as_ref()?;
+        let ports = ProviderId::ALL.into_iter();
+        let ports = ports.filter_map(|p| Some((map::port(p), limiter.health(p).ok()?)));
+        Some(crate::health::engine(ports))
     }
 
     fn now(&self) -> Instant {
@@ -910,5 +979,22 @@ mod tests {
         let message = error.err().unwrap().to_string();
         assert!(message.contains("WinDivert.dll was not found"), "{message}");
         assert!(windivert_dll().ends_with("windivert\\WinDivert.dll"));
+    }
+
+    #[test]
+    fn a_watcher_is_dropped_on_a_thread_of_its_own() {
+        struct Slow(Sender<std::thread::ThreadId>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let (dropped, received) = unbounded();
+        let began = std::time::Instant::now();
+        drop(Detached::new(Slow(dropped)));
+        assert!(began.elapsed() < Duration::from_millis(200));
+        let thread = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_ne!(thread, std::thread::current().id());
     }
 }

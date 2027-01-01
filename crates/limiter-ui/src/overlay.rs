@@ -1,41 +1,93 @@
-//! The in-game overlay: a transparent, click-through, always-on-top window
-//! with movable widgets, and a second small window for the crosshair.
+//! The in-game overlay: transparent, click-through windows that are always on
+//! top, one for each widget and one for the crosshair.
 //!
-//! Both are deferred viewports. They redraw on their own, when the snapshot
-//! changes or a running clock ticks, without the main window redrawing. While
-//! they show nothing they are not redrawn at all.
+//! Each window is only as large as what it shows, and off the screen while that
+//! is nothing. One window around all widgets would cover most of the game, since
+//! they usually are in different corners, and would have to move all of them
+//! whenever one appears. Only to move the widgets there is one over the whole
+//! game.
+//!
+//! All are deferred viewports. They are painted on their own, without the main
+//! window, and only when they would look different: see [`Shared::wake`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
+mod content;
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Key, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId,
+    pos2, vec2, Align2, Color32, Context, CursorIcon, Key, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId,
 };
 use limiter_model::{
-    key_label, AppSnapshot, AppWindow, BadgePosition, Direction, Level, MacroStatus, ModuleId,
-    ModuleState, Notification, Port, ScreenRect, Settings, TimerState, WidgetId, WidgetSettings,
-    WindowReason, WIDGET_SCALE,
+    AppSnapshot, AppWindow, BadgePosition, Level, MacroStatus, ModuleId, ModuleState, Notification,
+    NowPlaying, PlayState, Settings, Track, WidgetId, WidgetSettings, WindowNumbers, WindowReason,
+    WIDGET_SCALE,
 };
 
+use self::content::{Content, Drawing, Live};
 use crate::backend::Backend;
 use crate::crosshair;
-use crate::icons::{direction_arrows, Icon};
+use crate::icons::Icon;
 use crate::images::Images;
+use crate::inputs;
 use crate::pages::run::{run_viewport, RunWindow};
-use crate::theme::{
-    mono, mono_bold, semibold, ui_font, Accent, WidgetColors, BG, DIVIDER, HINT, TEXT, VALUE,
-};
-use crate::widgets::{accent_button_at, bytes, clock, clock_tenths};
-use crate::window::Window;
+use crate::theme::{ui_font, Accent, WidgetColors, BG, DIVIDER, HINT, TEXT, VALUE};
+use crate::widgets::accent_button_at;
+use crate::window::{Place, Window, SOON};
 
-pub fn overlay_viewport() -> ViewportId {
-    ViewportId::from_hash_of("limiter overlay")
+/// Shortest time between two frames of a window because of new snapshots.
+const FRAME_GAP: Duration = Duration::from_millis(100);
+/// How long a window stays larger than it has to be.
+const SHRINK_AFTER: Duration = Duration::from_secs(10);
+/// Windows grow in steps of this, in pixels, so that a new digit rarely needs
+/// another size.
+const STEP: Vec2 = vec2(96.0, 32.0);
+/// Around what a window shows, in pixels.
+const MARGIN: f32 = 4.0;
+
+const INPUTS: Part = Part::Widget(WidgetId::KeyDisplay);
+
+/// What has a window of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// All widgets, to be moved. Covers the game.
+    Edit,
+    Logo,
+    Widget(WidgetId),
+    Crosshair,
 }
 
-pub fn crosshair_viewport() -> ViewportId {
-    ViewportId::from_hash_of("limiter crosshair")
+impl Part {
+    pub fn all() -> impl Iterator<Item = Self> {
+        let widgets = WidgetId::ALL.into_iter().map(Self::Widget);
+        [Self::Edit, Self::Logo]
+            .into_iter()
+            .chain(widgets)
+            .chain([Self::Crosshair])
+    }
+
+    pub fn viewport(self) -> ViewportId {
+        ViewportId::from_hash_of(("limiter overlay", self.label()))
+    }
+
+    /// Also for the test log.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Edit => "Edit positions",
+            Self::Logo => "Logo",
+            Self::Widget(id) => id.label(),
+            Self::Crosshair => "Crosshair",
+        }
+    }
+
+    pub(crate) fn title(self) -> String {
+        match self {
+            Self::Edit | Self::Crosshair => format!("{} {}", crate::APP_NAME, self.label()),
+            part => format!("{} Overlay: {}", crate::APP_NAME, part.label()),
+        }
+    }
 }
 
 /// State shared by the main window and the overlay windows.
@@ -50,51 +102,99 @@ pub struct Shared {
     /// The window with the details of a run.
     pub run: Mutex<RunWindow>,
     pub(crate) run_window: Window,
-    overlay: OverlayWindow,
-    crosshair: OverlayWindow,
+    panels: Vec<Panel>,
     /// What the overlay and the crosshair depended on in the last root frame.
     wanted: Mutex<Wanted>,
+    /// Size of the main window's monitor in pixels.
+    pub(crate) monitor: Mutex<Option<Vec2>>,
+    /// For the test log.
+    pub(crate) main_frames: Frames,
+    pub(crate) run_frames: Frames,
+    pub(crate) main_shown: AtomicBool,
 }
 
-/// The overlay or the crosshair window.
-struct OverlayWindow {
-    window: Window,
-    /// Something is on it, or is about to be.
-    drawn: AtomicBool,
+/// Counts the frames of a window. Costs next to nothing.
+#[derive(Default)]
+pub(crate) struct Frames(Mutex<Counted>);
+
+#[derive(Default, Clone, Copy)]
+struct Counted {
+    last: Option<u64>,
+    frames: u32,
+    longest: Duration,
+    size: Vec2,
 }
 
-impl OverlayWindow {
-    fn new(kind: AppWindow) -> Self {
-        Self {
-            window: Window::new(kind),
-            drawn: AtomicBool::new(false),
+impl Frames {
+    /// Call at the end of a pass that began then.
+    pub fn count(&self, ctx: &Context, began: Instant) {
+        let mut counted = lock(&self.0);
+        let frame = Some(ctx.cumulative_frame_nr());
+        // egui may run a pass twice.
+        counted.frames += u32::from(counted.last != frame);
+        counted.last = frame;
+        counted.longest = counted.longest.max(began.elapsed());
+        counted.size = (ctx.content_rect().size() * ctx.pixels_per_point()).round();
+    }
+
+    /// The numbers since the last call.
+    fn take(&self, name: &'static str, (exists, shown): (bool, bool)) -> WindowNumbers {
+        let mut counted = lock(&self.0);
+        let now = *counted;
+        (counted.frames, counted.longest) = (0, Duration::ZERO);
+        WindowNumbers {
+            name,
+            exists,
+            shown,
+            width: now.size.x as u32,
+            height: now.size.y as u32,
+            repaints: now.frames,
+            longest: now.longest,
         }
     }
+}
 
-    fn close(&self, shared: &Shared, reason: WindowReason) {
-        self.window.close(&*shared.backend, reason);
-        self.drawn.store(false, Ordering::SeqCst);
-    }
+/// One overlay window.
+struct Panel {
+    part: Part,
+    window: Window,
+    /// It should exist.
+    open: AtomicBool,
+    drawn: Mutex<Drawn>,
+    live: Mutex<Live>,
+    frames: Frames,
+}
 
-    /// Call at the start of every frame of the window.
-    fn set_up(&self, ctx: &Context, shared: &Shared) {
-        let protect = shared.settings().overlay.hide_from_recordings;
-        self.window.paint(ctx, &*shared.backend, true, protect);
-    }
+/// The last frame of a window.
+#[derive(Default)]
+struct Drawn {
+    content: Option<Content>,
+    /// Where the game was, in pixels.
+    area: Option<Rect>,
+    at: Option<Instant>,
+    /// Its own place, and since when that is larger than needed.
+    place: Option<Rect>,
+    loose: Option<Instant>,
+}
 
-    /// Runs `draws` to find out whether this frame shows anything. Until then
-    /// the window counts as drawn, so that a snapshot published in the
-    /// meantime always leads to another frame.
-    fn begin<T>(&self, draws: impl FnOnce() -> Option<T>) -> Option<T> {
-        self.drawn.store(true, Ordering::SeqCst);
-        let drawn = draws();
-        self.drawn.store(drawn.is_some(), Ordering::SeqCst);
-        drawn
-    }
-
-    /// Whether a new snapshot has to be painted.
-    fn needs_frame(&self, draws: bool) -> bool {
-        draws || self.drawn.load(Ordering::SeqCst)
+impl Drawn {
+    /// Where the window goes for something that needs `needed`, and would get
+    /// `roomy` if it was new. Stays where it is if it can.
+    fn fit(&mut self, needed: Rect, roomy: Rect, shown: bool, now: Instant) -> Rect {
+        let area = |rect: Rect| rect.width() * rect.height();
+        if let Some(place) = self.place.filter(|place| place.contains_rect(needed)) {
+            if area(place) <= area(roomy) {
+                self.loose = None;
+                return place;
+            }
+            let since = *self.loose.get_or_insert(now);
+            // Nobody sees the change of a window that is off the screen.
+            if shown && now.saturating_duration_since(since) < SHRINK_AFTER {
+                return place;
+            }
+        }
+        (self.place, self.loose) = (Some(roomy), None);
+        roomy
     }
 }
 
@@ -104,7 +204,21 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     pub fn new(backend: Arc<dyn Backend>, settings: Settings) -> Self {
+        // For the app all but the crosshair are one overlay.
+        let overlay = Arc::new(AtomicUsize::new(0));
+        let panels = Part::all().map(|part| Panel {
+            part,
+            window: match part {
+                Part::Crosshair => Window::new(AppWindow::Crosshair),
+                _ => Window::one_of(AppWindow::Overlay, &overlay),
+            },
+            open: AtomicBool::new(false),
+            drawn: Mutex::default(),
+            live: Mutex::default(),
+            frames: Frames::default(),
+        });
         Self {
+            panels: panels.collect(),
             backend,
             settings: RwLock::new(Arc::new(settings)),
             images: Mutex::default(),
@@ -112,22 +226,23 @@ impl Shared {
             moved: Mutex::default(),
             run: Mutex::default(),
             run_window: Window::new(AppWindow::Run),
-            overlay: OverlayWindow::new(AppWindow::Overlay),
-            crosshair: OverlayWindow::new(AppWindow::Crosshair),
             wanted: Mutex::default(),
+            monitor: Mutex::default(),
+            main_frames: Frames::default(),
+            run_frames: Frames::default(),
+            main_shown: AtomicBool::new(true),
         }
     }
 
     /// Looks after the windows. Call at the start of every root frame, also
     /// while the main window is minimised.
     pub(crate) fn check_windows(&self, ctx: &Context, now: Instant) {
-        for (window, id) in [
-            (&self.overlay.window, overlay_viewport()),
-            (&self.crosshair.window, crosshair_viewport()),
-            (&self.run_window, run_viewport()),
-        ] {
-            window.check(ctx, id, &*self.backend, now);
+        for panel in &self.panels {
+            let id = panel.part.viewport();
+            panel.window.check(ctx, id, &*self.backend, now);
         }
+        self.run_window
+            .check(ctx, run_viewport(), &*self.backend, now);
     }
 
     pub fn settings(&self) -> Arc<Settings> {
@@ -141,17 +256,125 @@ impl Shared {
         self.editing.load(Ordering::Relaxed)
     }
 
-    /// Whether the overlay has to be painted for a new snapshot: it shows
-    /// something, or still has to be emptied.
-    pub(crate) fn overlay_needs_frame(&self, snapshot: &AppSnapshot) -> bool {
-        let draws = overlay_draws(&self.settings(), snapshot, self.is_editing());
-        self.overlay.needs_frame(draws)
+    /// Asks for a frame of every overlay window that looks different with this
+    /// snapshot, and for one of the main window if it has to open another.
+    pub(crate) fn wake(&self, ctx: &Context, snapshot: &AppSnapshot) {
+        let (settings, editing) = (self.settings(), self.is_editing());
+        let now = Instant::now();
+        let area = self.area(snapshot);
+        let held = self.backend.held_keys();
+        for panel in &self.panels {
+            let drawn = lock(&panel.drawn);
+            // At the time of the last frame, since a clock that runs on has asked
+            // for its next frame itself.
+            let then = drawn.at.unwrap_or(now);
+            let (content, _) = view(panel.part, &settings, snapshot, editing, &held, then);
+            if !panel.open.load(Ordering::SeqCst) {
+                if content.is_some() {
+                    ctx.request_repaint_after_for(SOON, ViewportId::ROOT);
+                }
+                continue;
+            }
+            let moved = content.is_some() && drawn.area != Some(area);
+            if content == drawn.content && !moved {
+                continue;
+            }
+            let delay = match drawn.at {
+                // Something that appears or goes does so at once.
+                Some(at) if content.is_some() && drawn.content.is_some() => {
+                    // A held key has to show at once.
+                    let gap = match panel.part {
+                        INPUTS => inputs::FRAME,
+                        _ => FRAME_GAP,
+                    };
+                    gap.saturating_sub(now.saturating_duration_since(at))
+                }
+                _ => SOON,
+            };
+            ctx.request_repaint_after_for(delay.max(SOON), panel.part.viewport());
+        }
     }
 
-    /// The same for the crosshair.
-    pub(crate) fn crosshair_needs_frame(&self, snapshot: &AppSnapshot) -> bool {
-        let draws = crosshair_draws(&self.settings(), snapshot);
-        self.crosshair.needs_frame(draws)
+    /// For a change of the held keys, which is not in the snapshot.
+    pub(crate) fn wake_keys(&self, ctx: &Context) {
+        self.wake_inputs(ctx, false);
+    }
+
+    /// For mouse movement or a turn of the wheel.
+    pub(crate) fn wake_mouse(&self, ctx: &Context) {
+        self.wake_inputs(ctx, true);
+    }
+
+    /// Asks for a frame of the inputs overlay, if it is open and shows this.
+    fn wake_inputs(&self, ctx: &Context, mouse: bool) {
+        let Some(panel) = self.panels.iter().find(|panel| panel.part == INPUTS) else {
+            return;
+        };
+        if !panel.open.load(Ordering::SeqCst) {
+            return;
+        }
+        let settings = self.settings();
+        let snapshot = self.backend.snapshot();
+        let held = self.backend.held_keys();
+        let now = Instant::now();
+        let drawn = lock(&panel.drawn);
+        let editing = self.is_editing();
+        let (content, _) = view(INPUTS, &settings, &snapshot, editing, &held, now);
+        if content.is_none() {
+            return;
+        }
+        let inputs = &settings.overlay.inputs;
+        let changes = if mouse {
+            shows_mouse(&settings) && (inputs.mouse_pad || inputs.wheel)
+        } else {
+            content != drawn.content
+        };
+        if changes {
+            let wait = drawn.at.map_or(SOON, |at| {
+                inputs::FRAME.saturating_sub(now.saturating_duration_since(at))
+            });
+            ctx.request_repaint_after_for(wait.max(SOON), INPUTS.viewport());
+        }
+    }
+
+    /// For changes that [`Self::wake`] does not see, such as the settings.
+    pub(crate) fn repaint_overlay(&self, ctx: &Context) {
+        for panel in &self.panels {
+            if panel.open.load(Ordering::SeqCst) {
+                ctx.request_repaint_after_for(SOON, panel.part.viewport());
+            }
+        }
+    }
+
+    /// Where the widgets go, in pixels: over the game, but one pixel lower than
+    /// it, or Windows treats a window of that size as a fullscreen app, which
+    /// breaks transparency.
+    fn area(&self, snapshot: &AppSnapshot) -> Rect {
+        let game = snapshot.game.window;
+        let screen = match game.filter(|window| window.width > 0 && window.height > 0) {
+            Some(window) => Rect::from_min_size(
+                pos2(window.x as f32, window.y as f32),
+                vec2(window.width as f32, window.height as f32),
+            ),
+            None => {
+                let size = lock(&self.monitor).unwrap_or(vec2(1920.0, 1080.0));
+                Rect::from_min_size(Pos2::ZERO, size.round())
+            }
+        };
+        screen.with_max_y(screen.bottom() - 1.0)
+    }
+
+    /// What the windows did since the last call, for the test log.
+    pub(crate) fn window_numbers(&self) -> Vec<WindowNumbers> {
+        let shown = self.main_shown.load(Ordering::Relaxed);
+        let mut all = vec![
+            self.main_frames.take("Main window", (true, shown)),
+            self.run_frames.take("Run window", self.run_window.now()),
+        ];
+        let panels = self.panels.iter();
+        all.extend(panels.map(|p| p.frames.take(p.part.label(), p.window.now())));
+        all.retain(|window| window.exists || window.repaints > 0);
+        all
     }
 }
 
@@ -164,14 +387,17 @@ pub struct Wanted {
     editing: bool,
     running: bool,
     paused: bool,
+    /// The user has it turned on.
+    on: bool,
 }
 
 impl Wanted {
-    pub fn new(snapshot: &AppSnapshot, editing: bool) -> Self {
+    pub fn new(settings: &Settings, snapshot: &AppSnapshot, editing: bool) -> Self {
         Self {
             editing,
             running: snapshot.game.running,
             paused: game_paused(snapshot),
+            on: settings.overlay.visible,
         }
     }
 
@@ -183,8 +409,10 @@ impl Wanted {
             WindowReason::GameStarted
         } else if self.paused && !before.paused {
             WindowReason::GamePaused
-        } else {
+        } else if self.on && !before.on {
             WindowReason::TurnedOn
+        } else {
+            WindowReason::SomethingToShow
         }
     }
 
@@ -201,99 +429,137 @@ impl Wanted {
         }
     }
 
-    /// Only the game matters for the crosshair.
-    fn of_crosshair(self) -> Self {
+    /// The crosshair is there whenever it is on and the game runs.
+    fn of_crosshair(self, open: bool) -> Self {
         Self {
             running: self.running,
+            on: open,
             ..Self::default()
         }
     }
 }
 
-/// Which overlay windows should exist, and where, in points.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Windows {
-    overlay: Option<Rect>,
-    crosshair: Option<Rect>,
+/// Which overlay windows should exist.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Windows(Vec<Part>);
+
+/// Whether this can show something, now or later.
+fn may_open(part: Part, settings: &Settings, snapshot: &AppSnapshot, editing: bool) -> bool {
+    let (o, running) = (&settings.overlay, snapshot.game.running);
+    let overlay = o.visible && (running || o.always_visible || game_paused(snapshot));
+    match part {
+        Part::Edit => editing,
+        Part::Logo => overlay && o.app_icon,
+        Part::Widget(id) => overlay && o.widget(id).enabled,
+        Part::Crosshair => running && settings.crosshair.enabled,
+    }
+}
+
+/// What this shows at `now`, if anything, and when that changes by itself.
+fn view(
+    part: Part,
+    settings: &Settings,
+    snapshot: &AppSnapshot,
+    editing: bool,
+    held: &[String],
+    now: Instant,
+) -> (Option<Content>, Option<Duration>) {
+    if !may_open(part, settings, snapshot, editing) {
+        return (None, None);
+    }
+    match part {
+        Part::Edit => {
+            let snapshot = sample_snapshot(snapshot, now);
+            let mut shown = settings.clone();
+            shown.overlay.now_playing_hide_paused = false;
+            let settings = &shown;
+            let held = if held.is_empty() {
+                &["W".to_owned(), "LShift".to_owned()][..]
+            } else {
+                held
+            };
+            let enabled = WidgetId::ALL
+                .into_iter()
+                .filter(|id| settings.overlay.widget(*id).enabled);
+            let widgets = enabled.filter_map(|id| {
+                let (content, _) = content::widget(id, settings, &snapshot, held, now);
+                Some((id, content?))
+            });
+            (Some(Content::Edit(widgets.collect())), None)
+        }
+        Part::Crosshair => {
+            let (s, game) = (&settings.crosshair, &snapshot.game);
+            let shown = game.focused && !(s.hide_in_menus && game.in_menu);
+            (shown.then_some(Content::Crosshair), None)
+        }
+        // The window to move them shows them meanwhile.
+        _ if editing || !shown_now(settings, snapshot) => (None, None),
+        Part::Logo => (Some(Content::Logo), None),
+        Part::Widget(id) => content::widget(id, settings, snapshot, held, now),
+    }
+}
+
+/// Whether the inputs overlay's layout has a mouse.
+fn shows_mouse(settings: &Settings) -> bool {
+    let layout = settings.overlay.inputs.layout.data();
+    layout.is_some_and(|layout| layout.mouse.is_some())
 }
 
 impl Windows {
-    /// `monitor` is the size of the main window's monitor in points.
-    pub fn plan(
-        settings: &Settings,
-        snapshot: &AppSnapshot,
-        editing: bool,
-        monitor: Option<Vec2>,
-        pixels_per_point: f32,
-    ) -> Self {
-        let screen = match snapshot.game.window {
-            Some(ScreenRect {
-                x,
-                y,
-                width,
-                height,
-            }) if width > 0 && height > 0 => Rect::from_min_size(
-                pos2(x as f32, y as f32) / pixels_per_point,
-                vec2(width as f32, height as f32) / pixels_per_point,
-            ),
-            _ => Rect::from_min_size(Pos2::ZERO, monitor.unwrap_or(vec2(1920.0, 1080.0))),
-        };
-        let o = &settings.overlay;
-        let overlay = editing
-            || (o.visible && (snapshot.game.running || o.always_visible || game_paused(snapshot)));
-        let crosshair = settings.crosshair.enabled && snapshot.game.running;
-        // One pixel short of the full screen, or Windows treats the window
-        // as a fullscreen app, which breaks transparency.
-        let overlay_rect = screen.with_max_y(screen.bottom() - 1.0 / pixels_per_point);
-        let side = crosshair::extent(&settings.crosshair) / pixels_per_point;
-        Self {
-            overlay: overlay.then_some(overlay_rect),
-            crosshair: crosshair
-                .then(|| Rect::from_center_size(screen.center(), Vec2::splat(side))),
-        }
+    /// A widget gets its window once it has something to show, and keeps it
+    /// while the overlay is on. `before` are the windows that exist.
+    pub fn plan(settings: &Settings, snapshot: &AppSnapshot, editing: bool, before: &Self) -> Self {
+        let now = Instant::now();
+        let open = Part::all().filter(|part| {
+            may_open(*part, settings, snapshot, editing)
+                && (*part == Part::Crosshair
+                    || before.0.contains(part)
+                    || view(*part, settings, snapshot, editing, &[], now)
+                        .0
+                        .is_some())
+        });
+        Self(open.collect())
     }
 
-    /// Opens, updates or closes the windows. Call on every root frame.
-    pub fn show(self, ctx: &Context, shared: &Arc<Shared>, wanted: Wanted) {
+    /// Opens, keeps or closes the windows. Call on every root frame.
+    pub fn show(&self, ctx: &Context, shared: &Arc<Shared>, wanted: Wanted) {
         let before = std::mem::replace(&mut *lock(&shared.wanted), wanted);
-        if let Some(rect) = self.overlay {
-            let builder = window(OVERLAY, rect).with_mouse_passthrough(!shared.is_editing());
-            let (id, reason) = (overlay_viewport(), wanted.opens(before));
-            let builder = shared.overlay.window.open(ctx, id, builder, reason);
-            let state = shared.clone();
-            ctx.show_viewport_deferred(id, builder, move |ui, _| {
-                paint_window(ui, &state, overlay_viewport());
-            });
-        } else {
-            shared.overlay.close(shared, wanted.closes(before));
+        for panel in &shared.panels {
+            let part = panel.part;
+            let open = self.0.contains(&part);
+            let was_open = panel.open.swap(open, Ordering::SeqCst);
+            let (wanted, before) = match part {
+                Part::Crosshair => (wanted.of_crosshair(open), before.of_crosshair(was_open)),
+                _ => (wanted, before),
+            };
+            if open {
+                let id = part.viewport();
+                let builder = panel
+                    .window
+                    .open(ctx, id, builder(part), wanted.opens(before));
+                let state = shared.clone();
+                ctx.show_viewport_deferred(id, builder, move |ui, _| {
+                    paint_window(ui, &state, part);
+                });
+            } else {
+                panel.window.close(&*shared.backend, wanted.closes(before));
+                if was_open {
+                    *lock(&panel.drawn) = Drawn::default();
+                    // Also frees its cover.
+                    *lock(&panel.live) = Live::default();
+                }
+            }
         }
-        let (wanted, before) = (wanted.of_crosshair(), before.of_crosshair());
-        if let Some(rect) = self.crosshair {
-            let builder = window(CROSSHAIR, rect).with_mouse_passthrough(true);
-            let (id, reason) = (crosshair_viewport(), wanted.opens(before));
-            let builder = shared.crosshair.window.open(ctx, id, builder, reason);
-            let state = shared.clone();
-            ctx.show_viewport_deferred(id, builder, move |ui, _| {
-                paint_window(ui, &state, crosshair_viewport());
-            });
-        } else {
-            shared.crosshair.close(shared, wanted.closes(before));
+        if wanted.editing != before.editing {
+            shared.repaint_overlay(ctx);
         }
     }
 }
 
-const OVERLAY: &str = "Overlay";
-const CROSSHAIR: &str = "Crosshair";
-
-fn title(name: &str) -> String {
-    format!("{} {name}", crate::APP_NAME)
-}
-
-fn window(name: &str, rect: Rect) -> ViewportBuilder {
+/// The first frame of the window sends it to its place.
+fn builder(part: Part) -> ViewportBuilder {
     ViewportBuilder::default()
-        .with_title(title(name))
-        .with_position(rect.min)
-        .with_inner_size(rect.size())
+        .with_title(part.title())
         .with_clamp_size_to_monitor_size(false)
         .with_decorations(false)
         .with_has_shadow(false)
@@ -302,35 +568,127 @@ fn window(name: &str, rect: Rect) -> ViewportBuilder {
         .with_always_on_top()
         .with_taskbar(false)
         .with_active(false)
+        .with_mouse_passthrough(part != Part::Edit)
 }
 
-/// A frame of the overlay or the crosshair window.
-pub(crate) fn paint_window(ui: &mut Ui, shared: &Shared, id: ViewportId) {
-    if id == overlay_viewport() {
-        shared.overlay.set_up(ui.ctx(), shared);
-        show_overlay(ui, shared);
-    } else {
-        shared.crosshair.set_up(ui.ctx(), shared);
-        show_crosshair(ui, shared);
+// ---- Painting ----
+
+/// A frame of one of the windows.
+pub(crate) fn paint_window(ui: &mut Ui, shared: &Shared, part: Part) {
+    let began = Instant::now();
+    if let Some(panel) = shared.panels.iter().find(|panel| panel.part == part) {
+        panel.paint(ui, shared, began);
+        panel.frames.count(ui.ctx(), began);
     }
 }
 
-/// Whether the crosshair window shows the crosshair. Decides both what is
-/// painted and which snapshots wake the window.
-fn crosshair_draws(settings: &Settings, snapshot: &AppSnapshot) -> bool {
-    let (s, game) = (&settings.crosshair, &snapshot.game);
-    s.enabled && game.focused && !(s.hide_in_menus && game.in_menu)
-}
+impl Panel {
+    fn paint(&self, ui: &Ui, shared: &Shared, now: Instant) {
+        let (settings, editing) = (shared.settings(), shared.is_editing());
+        let ctx = ui.ctx();
+        let points = ctx.pixels_per_point();
+        let mut drawn = lock(&self.drawn);
+        // Read while this is locked, so that a later snapshot is compared with
+        // this frame.
+        let snapshot = shared.backend.snapshot();
+        let held = shared.backend.held_keys();
+        let (content, next) = view(self.part, &settings, &snapshot, editing, &held, now);
+        let area = shared.area(&snapshot);
+        (drawn.area, drawn.at) = (Some(area), Some(now));
+        let appears = drawn.content.is_none();
+        drawn.content.clone_from(&content);
 
-fn show_crosshair(ui: &Ui, shared: &Shared) {
-    let settings = shared.crosshair.begin(|| {
-        let settings = shared.settings();
-        crosshair_draws(&settings, &shared.backend.snapshot()).then_some(settings)
-    });
-    if let Some(settings) = settings {
-        let center = ui.max_rect().center();
-        let images = &mut lock(&shared.images);
-        crosshair::paint(ui.ctx(), ui.painter(), center, &settings.crosshair, images);
+        let mut live = lock(&self.live);
+        match content {
+            Some(Content::NowPlaying(_) | Content::Edit(_)) => {}
+            Some(_) => live.cover.clear(),
+            // What is held now must not fade when the window comes back.
+            None => *live = Live::default(),
+        }
+        // The only reader of the mouse, once for each frame that shows it.
+        let mut mouse = (0, 0, 0);
+        let frame = Some(ctx.cumulative_frame_nr());
+        let shows = self.part == INPUTS && content.is_some() && shows_mouse(&settings);
+        if shows && live.frame != frame {
+            live.frame = frame;
+            let moved = shared.backend.drain_mouse();
+            // What came in while nothing was shown is old.
+            if !appears {
+                mouse = moved;
+            }
+        }
+
+        // The game, in points and from its own corner.
+        let screen = Rect::from_min_size(Pos2::ZERO, area.size() / points);
+        let mut widget = None;
+        let place = match (&content, self.part) {
+            (None, _) => None,
+            (Some(_), Part::Edit) => Some(area),
+            (Some(_), Part::Crosshair) => {
+                let side = Vec2::splat(crosshair::extent(&settings.crosshair));
+                let center = area.with_max_y(area.bottom() + 1.0).center();
+                Some(Rect::from_min_size(
+                    (center - side / 2.0).round(),
+                    side.round(),
+                ))
+            }
+            (Some(_), Part::Logo) => {
+                let side = 32.0 * widget_scale(1.0, screen.height(), points) * points;
+                Some(Rect::from_min_size(area.min, Vec2::splat(side).ceil()))
+            }
+            (Some(content), Part::Widget(id)) => {
+                let mut input = (&mut *live, &mut mouse, now);
+                widget = prepare(ui, shared, &settings, id, content, screen, &mut input);
+                widget.as_ref().map(|widget| {
+                    let size = widget.rect.size() * points;
+                    let roomy = ((size / STEP).ceil() * STEP).min(area.size()).max(size);
+                    // At the same spot as the widget, which therefore is inside.
+                    let place = |size: Vec2| {
+                        let free = (area.size() - size).max(Vec2::ZERO);
+                        let at = area.min + free * vec2(widget.look.x, widget.look.y);
+                        let rect = Rect::from_min_size(at, size).expand(MARGIN);
+                        Rect::from_min_max(rect.min.floor(), rect.max.ceil()).intersect(area)
+                    };
+                    let shown = self.window.now().1;
+                    drawn.fit(place(size), place(roomy), shown, now)
+                })
+            }
+        };
+        drop(drawn);
+
+        let protect = settings.overlay.hide_from_recordings;
+        let to = place.map_or(Place::Empty, Place::At);
+        self.window.paint(ctx, &*shared.backend, true, protect, to);
+        let Some(place) = place else {
+            return;
+        };
+        // From the corner of the game to that of this window.
+        let corner = ui.max_rect().min;
+        let offset = corner.to_vec2() - (place.min - area.min) / points;
+        match &content {
+            Some(Content::Edit(widgets)) => {
+                let screen = screen.translate(offset);
+                let mut input = (&mut *live, &mut mouse, now);
+                edit(ui, shared, &settings, widgets, screen, &mut input);
+            }
+            Some(Content::Crosshair) => {
+                let center = corner + place.size() / points / 2.0;
+                let images = &mut lock(&shared.images);
+                crosshair::paint(ctx, ui.painter(), center, &settings.crosshair, images);
+            }
+            Some(Content::Logo) => logo(ui, &settings, screen.translate(offset)),
+            _ => {
+                if let Some(widget) = widget {
+                    if let Some(delay) = widget.repaint {
+                        ctx.request_repaint_after(delay);
+                    }
+                    widget.paint(ui, offset);
+                }
+            }
+        }
+        if let Some(delay) = next {
+            ctx.request_repaint_after(delay);
+        }
     }
 }
 
@@ -350,119 +708,105 @@ fn widget_scale(chosen: f32, height: f32, pixels_per_point: f32) -> f32 {
     (automatic * chosen).max(MIN_SIZE) / pixels_per_point
 }
 
-fn show_overlay(ui: &mut Ui, shared: &Shared) {
-    let state = shared.overlay.begin(|| {
-        let state = (
-            shared.backend.snapshot(),
-            shared.settings(),
-            shared.is_editing(),
-        );
-        overlay_draws(&state.1, &state.0, state.2).then_some(state)
-    });
-    let Some((snapshot, settings, editing)) = state else {
-        return;
-    };
-    let o = &settings.overlay;
-    let screen = ui.max_rect();
-    let pixels_per_point = ui.ctx().pixels_per_point();
-    let accent = Accent::new(settings.general.accent);
-    let highlight = o.color.unwrap_or(settings.general.accent);
-    if editing {
-        ui.painter()
-            .rect_filled(screen, 0.0, Color32::from_black_alpha(90));
-    }
-    if o.app_icon {
-        let app_icon = widget_scale(1.0, screen.height(), pixels_per_point);
-        Icon::Logo.paint(
-            ui.painter(),
-            screen.min + Vec2::splat(16.0) * app_icon,
-            1.6 * app_icon,
-            crate::theme::color(highlight),
-        );
-    }
+fn logo(ui: &Ui, settings: &Settings, screen: Rect) {
+    let scale = widget_scale(1.0, screen.height(), ui.ctx().pixels_per_point());
+    let color = settings.overlay.color.unwrap_or(settings.general.accent);
+    Icon::Logo.paint(
+        ui.painter(),
+        screen.min + Vec2::splat(16.0) * scale,
+        1.6 * scale,
+        crate::theme::color(color),
+    );
+}
 
-    let sample = editing.then(|| sample_snapshot(&snapshot));
-    let snapshot = sample.as_ref().unwrap_or(&snapshot);
-    let now = Instant::now();
-    let mut next_tick = None;
-    for id in WidgetId::ALL {
-        let moved = lock(&shared.moved)
-            .iter()
-            .rev()
-            .find(|(w, _)| *w == id)
-            .map(|(_, look)| look.clone());
-        let mut look = moved.unwrap_or_else(|| o.widget(id).clone());
-        if !look.enabled {
-            continue;
-        }
-        if id == WidgetId::Badges && o.badge_position == BadgePosition::Default {
-            (look.x, look.y) = (0.5, 0.02);
-        }
-        let colors = WidgetColors::new(
-            look.color.or(o.color),
-            highlight,
-            look.background_color.unwrap_or(o.background_color),
-            o.background_opacity,
-        );
-        let draw = |scale| {
-            let mut drawing = Drawing {
-                painter: ui.painter(),
-                shapes: Vec::new(),
-                size: Vec2::ZERO,
-                scale,
-                colors,
-                now,
-                next_tick: None,
-            };
-            drawing.widget(id, &settings, snapshot, &mut lock(&shared.images));
-            drawing
-        };
-        let scale = widget_scale(look.scale, screen.height(), pixels_per_point);
-        let mut drawing = draw(scale);
-        if drawing.size.x > screen.width() {
-            // Such as many badges. Smaller, but never too small to read.
-            let fitting = scale * screen.width() / drawing.size.x;
-            drawing = draw(fitting.max(MIN_SIZE / pixels_per_point));
-        }
-        let Drawing {
-            shapes,
-            size,
-            next_tick: tick,
-            ..
-        } = drawing;
-        next_tick = [next_tick, tick].into_iter().flatten().min();
-        if size == Vec2::ZERO {
-            continue;
-        }
+/// A widget that only has to be painted.
+struct Ready {
+    shapes: Vec<Shape>,
+    look: WidgetSettings,
+    /// Where it is on the screen, and how far it can be moved.
+    rect: Rect,
+    free: Vec2,
+    repaint: Option<Duration>,
+}
 
-        let free = (screen.size() - size).max(Vec2::ZERO);
-        let rect = Rect::from_min_size(screen.min + free * vec2(look.x, look.y), size);
+/// What the painters that remember something get.
+type Painting<'a> = (&'a mut Live, &'a mut (i32, i32, i32), Instant);
+
+impl Ready {
+    /// Returns where it is in the window.
+    fn paint(self, ui: &Ui, offset: Vec2) -> Rect {
+        let rect = self.rect.translate(offset);
         let mut painter = ui.painter().clone();
-        painter.multiply_opacity(look.opacity);
-        painter.extend(shapes.into_iter().map(|mut shape| {
+        painter.multiply_opacity(self.look.opacity);
+        painter.extend(self.shapes.into_iter().map(|mut shape| {
             shape.translate(rect.min.to_vec2());
             shape
         }));
-        if editing {
-            edit_widget(ui, shared, id, look, rect, free, accent);
-        }
+        rect
     }
+}
 
-    if editing {
-        edit_toolbar(ui, shared, screen, accent);
-    } else if let Some(delay) = next_tick {
-        ui.ctx().request_repaint_after(delay);
+/// Draws a widget for this screen, in points.
+fn prepare(
+    ui: &Ui,
+    shared: &Shared,
+    settings: &Settings,
+    id: WidgetId,
+    content: &Content,
+    screen: Rect,
+    (live, mouse, now): &mut Painting<'_>,
+) -> Option<Ready> {
+    let o = &settings.overlay;
+    let points = ui.ctx().pixels_per_point();
+    let moved = lock(&shared.moved)
+        .iter()
+        .rev()
+        .find(|(w, _)| *w == id)
+        .map(|(_, look)| look.clone());
+    let mut look = moved.unwrap_or_else(|| o.widget(id).clone());
+    if id == WidgetId::Badges && o.badge_position == BadgePosition::Default {
+        (look.x, look.y) = (0.5, 0.02);
     }
+    let colors = WidgetColors::new(
+        look.color.or(o.color),
+        o.color.unwrap_or(settings.general.accent),
+        look.background_color.unwrap_or(o.background_color),
+        o.background_opacity,
+    );
+    let mut draw = |scale| {
+        let mut drawing = Drawing {
+            painter: ui.painter(),
+            shapes: Vec::new(),
+            size: Vec2::ZERO,
+            scale,
+            colors,
+            live,
+            mouse,
+            now: *now,
+            repaint: None,
+        };
+        drawing.widget(settings, content, &mut lock(&shared.images));
+        (drawing.shapes, drawing.size, drawing.repaint)
+    };
+    let scale = widget_scale(look.scale, screen.height(), points);
+    let (mut shapes, mut size, mut repaint) = draw(scale);
+    if size.x > screen.width() {
+        // Such as many badges. Smaller, but never too small to read.
+        let fitting = scale * screen.width() / size.x;
+        (shapes, size, repaint) = draw(fitting.max(MIN_SIZE / points));
+    }
+    let free = (screen.size() - size).max(Vec2::ZERO);
+    (size != Vec2::ZERO).then(|| Ready {
+        shapes,
+        rect: Rect::from_min_size(screen.min + free * vec2(look.x, look.y), size),
+        look,
+        free,
+        repaint,
+    })
 }
 
 fn game_paused(snapshot: &AppSnapshot) -> bool {
     snapshot.module(ModuleId::GamePause).is_active()
-}
-
-/// Whether the overlay window shows anything. Decides both what is painted and
-/// which snapshots wake the window.
-fn overlay_draws(settings: &Settings, snapshot: &AppSnapshot, editing: bool) -> bool {
-    editing || settings.overlay.visible && shown_now(settings, snapshot)
 }
 
 /// Whether an open overlay draws its widgets. A paused game keeps it up even
@@ -485,6 +829,33 @@ pub fn why_hidden(settings: &Settings, snapshot: &AppSnapshot) -> Option<&'stati
 }
 
 // ---- Edit mode ----
+
+fn edit(
+    ui: &Ui,
+    shared: &Shared,
+    settings: &Settings,
+    widgets: &[(WidgetId, Content)],
+    screen: Rect,
+    input: &mut Painting<'_>,
+) {
+    let accent = Accent::new(settings.general.accent);
+    ui.painter()
+        .rect_filled(screen, 0.0, Color32::from_black_alpha(90));
+    if settings.overlay.app_icon {
+        logo(ui, settings, screen);
+    }
+    for (id, content) in widgets {
+        if let Some(widget) = prepare(ui, shared, settings, *id, content, screen, input) {
+            let (look, free) = (widget.look.clone(), widget.free);
+            if let Some(delay) = widget.repaint {
+                ui.ctx().request_repaint_after(delay);
+            }
+            let rect = widget.paint(ui, Vec2::ZERO);
+            edit_widget(ui, shared, *id, look, rect, free, accent);
+        }
+    }
+    edit_toolbar(ui, shared, screen, accent);
+}
 
 fn edit_widget(
     ui: &Ui,
@@ -562,21 +933,28 @@ fn edit_toolbar(ui: &Ui, shared: &Shared, screen: Rect, accent: Accent) {
     if done || ui.input(|i| i.key_pressed(Key::Escape)) {
         shared.editing.store(false, Ordering::Relaxed);
         ui.ctx().request_repaint_of(ViewportId::ROOT);
-        ui.ctx().request_repaint();
     }
 }
 
 /// Fills empty widgets with example content, so they can be seen and placed.
-fn sample_snapshot(real: &AppSnapshot) -> AppSnapshot {
-    let now = Instant::now();
+fn sample_snapshot(real: &AppSnapshot, now: Instant) -> AppSnapshot {
     let mut s = real.clone();
     if !s.modules.values().any(ModuleState::is_active) {
         for id in [ModuleId::Dl3074, ModuleId::Block30k] {
             s.modules.entry(id).or_default().active_since = Some(now);
         }
     }
-    if s.pressed_keys.is_empty() {
-        s.pressed_keys = vec!["W".into(), "LShift".into()];
+    if !matches!(s.now_playing, NowPlaying::Track(_)) {
+        s.now_playing = NowPlaying::Track(Track {
+            title: "Song title".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            state: PlayState::Paused,
+            position: Duration::from_secs(74),
+            read_at: now,
+            length: Duration::from_secs(201),
+            cover: None,
+        });
     }
     if s.macros.is_empty() && s.swap.is_none() {
         s.macros.push(MacroStatus {
@@ -594,404 +972,10 @@ fn sample_snapshot(real: &AppSnapshot) -> AppSnapshot {
     s
 }
 
-// ---- Widgets ----
-
-/// Longest line of a notification.
-const NOTE_WIDTH: f32 = 400.0;
-
-/// Collects the shapes of one widget with its top left at the origin.
-struct Drawing<'a> {
-    painter: &'a Painter,
-    shapes: Vec<Shape>,
-    size: Vec2,
-    scale: f32,
-    colors: WidgetColors,
-    now: Instant,
-    /// When the shown content changes by itself.
-    next_tick: Option<Duration>,
-}
-
-impl Drawing<'_> {
-    fn widget(
-        &mut self,
-        id: WidgetId,
-        settings: &Settings,
-        snapshot: &AppSnapshot,
-        images: &mut Images,
-    ) {
-        match id {
-            WidgetId::Badges => self.badges(settings, snapshot, images),
-            WidgetId::ActivityTimer => self.timer("ACTIVITY", snapshot.activity_timer, None, false),
-            WidgetId::RunTimer => {
-                self.timer("RUN", snapshot.run_timer, snapshot.run_best, true);
-            }
-            WidgetId::FirstInputTimer => {
-                self.timer("FIRST INPUT", snapshot.first_input_timer, None, true);
-            }
-            WidgetId::NetMonitor => self.net_monitor(snapshot),
-            WidgetId::KeyDisplay => self.keys(snapshot),
-            WidgetId::MacroStatus => self.macros(settings, snapshot),
-            WidgetId::Notifications => self.notifications(snapshot),
-        }
-    }
-
-    /// Unscaled text; returns its unscaled width.
-    fn text(&mut self, pos: Pos2, anchor: Align2, text: &str, font: FontId, color: Color32) -> f32 {
-        let font = FontId::new(font.size * self.scale, font.family);
-        let galley = self.painter.layout_no_wrap(text.to_owned(), font, color);
-        let rect = anchor.anchor_size(pos * self.scale, galley.size());
-        let width = rect.width() / self.scale;
-        self.shapes.push(Shape::galley(rect.min, galley, color));
-        width
-    }
-
-    fn width(&self, text: &str, font: FontId) -> f32 {
-        let galley = self
-            .painter
-            .layout_no_wrap(text.to_owned(), font, Color32::WHITE);
-        galley.size().x
-    }
-
-    fn rect(&mut self, rect: Rect, radius: f32, fill: Color32) {
-        self.shapes.push(Shape::rect_filled(
-            rect * self.scale,
-            radius * self.scale,
-            fill,
-        ));
-    }
-
-    fn icon(&mut self, icon: Icon, center: Pos2, scale: f32, color: Color32) {
-        let shapes = icon.shapes(self.painter, center * self.scale, scale * self.scale, color);
-        self.shapes.extend(shapes);
-    }
-
-    /// Grows the widget to include this unscaled rect.
-    fn grow(&mut self, rect: Rect) {
-        self.size = self.size.max(rect.max.to_vec2() * self.scale);
-    }
-
-    fn panel(&mut self, rect: Rect) {
-        self.rect(rect, 8.0, self.colors.background);
-        self.grow(rect);
-    }
-
-    fn tick_in(&mut self, delay: Duration) {
-        self.next_tick = Some(self.next_tick.map_or(delay, |t| t.min(delay)));
-    }
-
-    /// Schedules a redraw for when a clock showing `elapsed` changes.
-    fn tick(&mut self, elapsed: Duration, tenths: bool) {
-        let step = if tenths { 100 } else { 1000 };
-        let left = step - elapsed.as_millis() as u64 % step;
-        self.tick_in(Duration::from_millis(left + 1));
-    }
-
-    fn badges(&mut self, settings: &Settings, snapshot: &AppSnapshot, images: &mut Images) {
-        let o = &settings.overlay;
-        let show_inactive = o.show_inactive && o.badge_position == BadgePosition::Default;
-        let shown: Vec<_> = ModuleId::ALL
-            .iter()
-            .map(|id| (*id, snapshot.module(*id)))
-            .filter(|(id, state)| {
-                // With everything shown, only list the plain port blocks and
-                // whatever else is on, or the row would fill the screen.
-                state.is_active() || (show_inactive && is_main_module(*id))
-            })
-            .collect();
-        if shown.is_empty() {
-            return;
-        }
-        let height = 26.0;
-
-        let mut x = 0.0;
-        for (id, state) in &shown {
-            let info = id.info();
-            let on = state.is_active();
-            let color = if on {
-                self.colors.highlight
-            } else {
-                self.colors.off
-            };
-            let pill = self.shapes.len();
-            self.shapes.push(Shape::Noop);
-            let left = x;
-            x += 11.0;
-            let y = height / 2.0;
-            if o.badge_icons {
-                let custom = settings
-                    .general
-                    .badge_icons
-                    .0
-                    .get(id)
-                    .and_then(|path| images.get(self.painter.ctx(), path).ok());
-                if let Some(texture) = custom {
-                    let size = texture.resolution_vec2();
-                    let size = size * (18.0 / size.max_elem().max(1.0));
-                    let rect = Rect::from_center_size(pos2(x + 8.0, y), size) * self.scale;
-                    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                    let tint = Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.4 });
-                    self.shapes.push(Shape::image(texture.id(), rect, uv, tint));
-                } else {
-                    self.icon(Icon::for_group(info.group), pos2(x + 8.0, y), 0.95, color);
-                }
-                x += 16.0;
-            } else {
-                x += self.text(
-                    pos2(x, y),
-                    Align2::LEFT_CENTER,
-                    info.badge,
-                    semibold(13.0),
-                    if on {
-                        self.colors.text
-                    } else {
-                        self.colors.off
-                    },
-                );
-            }
-            if o.direction_arrows && info.direction != Direction::None {
-                x += 4.0;
-                for arrow in direction_arrows(info.direction) {
-                    self.icon(*arrow, pos2(x + 4.0, y), 0.9, color);
-                    x += 9.0;
-                }
-            }
-            if let (true, Some(since)) = (o.active_time, state.active_since) {
-                let elapsed = self.now.saturating_duration_since(since);
-                let label = if elapsed.as_secs() < 60 {
-                    format!("{}s", elapsed.as_secs())
-                } else {
-                    clock(elapsed)
-                };
-                x += 6.0;
-                x += self.text(
-                    pos2(x, y),
-                    Align2::LEFT_CENTER,
-                    &label,
-                    mono(12.0),
-                    self.colors.highlight,
-                );
-                self.tick(elapsed, false);
-            }
-            x += 11.0;
-            let rect = Rect::from_min_max(pos2(left, 0.0), pos2(x, height));
-            self.shapes[pill] = Shape::rect_filled(
-                rect * self.scale,
-                height / 2.0 * self.scale,
-                self.colors.background,
-            );
-            x += 6.0;
-            self.grow(rect);
-        }
-    }
-
-    fn timer(&mut self, label: &str, timer: TimerState, best: Option<Duration>, tenths: bool) {
-        let elapsed = timer.elapsed(self.now);
-        let (value, color) = if timer.armed {
-            ("armed".to_owned(), self.colors.highlight)
-        } else if tenths {
-            (clock_tenths(elapsed), self.colors.text)
-        } else {
-            (clock(elapsed), self.colors.text)
-        };
-        if timer.running_since.is_some() {
-            self.tick(elapsed, tenths);
-        }
-        let best = best.map(|b| format!("PB {}", clock_tenths(b)));
-        let label_width = self.width(label, ui_font(10.0));
-        // Digits have equal widths, so the panel does not wobble.
-        let mut width = 12.0 + label_width + 10.0 + self.width(&value, mono_bold(16.0)) + 12.0;
-        if let Some(best) = &best {
-            width += 10.0 + self.width(best, mono(11.0));
-        }
-        self.panel(Rect::from_min_size(Pos2::ZERO, vec2(width, 28.0)));
-        let y = 14.0;
-        self.text(
-            pos2(12.0, y),
-            Align2::LEFT_CENTER,
-            label,
-            ui_font(10.0),
-            self.colors.off,
-        );
-        let x = 12.0 + label_width + 10.0;
-        let value_width = self.text(
-            pos2(x, y),
-            Align2::LEFT_CENTER,
-            &value,
-            mono_bold(16.0),
-            color,
-        );
-        if let Some(best) = &best {
-            self.text(
-                pos2(x + value_width + 10.0, y),
-                Align2::LEFT_CENTER,
-                best,
-                mono(11.0),
-                self.colors.off,
-            );
-        }
-    }
-
-    fn net_monitor(&mut self, snapshot: &AppSnapshot) {
-        let ports = [Port::P3074, Port::P27k, Port::P30k];
-        let size = vec2(214.0, 12.0 + 18.0 * ports.len() as f32);
-        self.panel(Rect::from_min_size(Pos2::ZERO, size));
-        for (i, port) in ports.into_iter().enumerate() {
-            let y = 15.0 + 18.0 * i as f32;
-            let rate = snapshot.rate(port);
-            self.text(
-                pos2(12.0, y),
-                Align2::LEFT_CENTER,
-                port.label(),
-                semibold(12.0),
-                self.colors.value,
-            );
-            for (icon, value, right) in [
-                (Icon::ArrowDown, rate.download, 128.0),
-                (Icon::ArrowUp, rate.upload, 204.0),
-            ] {
-                let color = if value > 0.0 {
-                    self.colors.highlight
-                } else {
-                    self.colors.off
-                };
-                self.icon(icon, pos2(right - 67.0, y), 0.8, color);
-                self.text(
-                    pos2(right, y),
-                    Align2::RIGHT_CENTER,
-                    &format!("{}/s", bytes(f64::from(value))),
-                    mono(11.0),
-                    if value > 0.0 {
-                        self.colors.text
-                    } else {
-                        self.colors.off
-                    },
-                );
-            }
-        }
-    }
-
-    fn keys(&mut self, snapshot: &AppSnapshot) {
-        let mut x = 0.0;
-        for key in snapshot.pressed_keys.iter().take(10) {
-            let label = key_label(key);
-            let width = (self.width(&label, semibold(14.0)) + 20.0).max(32.0);
-            let rect = Rect::from_min_size(pos2(x, 0.0), vec2(width, 32.0));
-            self.panel(rect);
-            self.shapes.push(Shape::rect_stroke(
-                rect * self.scale,
-                8.0 * self.scale,
-                Stroke::new(self.scale, self.colors.highlight.gamma_multiply(0.6)),
-                StrokeKind::Inside,
-            ));
-            self.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                &label,
-                semibold(14.0),
-                self.colors.text,
-            );
-            x += width + 6.0;
-        }
-    }
-
-    fn macros(&mut self, settings: &Settings, snapshot: &AppSnapshot) {
-        let swap = snapshot
-            .swap
-            .filter(|s| settings.swaps.get(s.profile).swap_counter)
-            .map(|s| MacroStatus {
-                name: format!("Swap {}", s.profile.label()),
-                detail: s
-                    .total
-                    .map_or_else(|| s.done.to_string(), |t| format!("{} / {t}", s.done)),
-                progress: s.total.map(|t| s.done as f32 / t.max(1) as f32),
-            });
-        for (i, status) in swap.iter().chain(&snapshot.macros).take(6).enumerate() {
-            let rect = Rect::from_min_size(pos2(0.0, 34.0 * i as f32), vec2(200.0, 30.0));
-            self.panel(rect);
-            let y = rect.top() + 13.0;
-            self.text(
-                pos2(12.0, y),
-                Align2::LEFT_CENTER,
-                &status.name,
-                semibold(12.0),
-                self.colors.text,
-            );
-            self.text(
-                pos2(188.0, y),
-                Align2::RIGHT_CENTER,
-                &status.detail,
-                mono(12.0),
-                self.colors.highlight,
-            );
-            if let Some(progress) = status.progress {
-                let track = Rect::from_min_size(
-                    pos2(12.0, rect.bottom() - 6.0),
-                    vec2(176.0 * progress.clamp(0.0, 1.0), 2.0),
-                );
-                self.rect(track, 1.0, self.colors.highlight);
-            }
-        }
-    }
-
-    fn notifications(&mut self, snapshot: &AppSnapshot) {
-        let list = &snapshot.notifications;
-        let newest = &list[list.len().saturating_sub(4)..];
-        // Long ones, such as the result of a swap, get more lines.
-        let font = FontId::new(12.0 * self.scale, ui_font(12.0).family);
-        let texts: Vec<_> = newest
-            .iter()
-            .map(|n| {
-                let (text, color) = (n.text.clone(), self.colors.text);
-                let width = NOTE_WIDTH * self.scale;
-                self.painter.layout(text, font.clone(), color, width)
-            })
-            .collect();
-        let widths = texts.iter().map(|text| text.size().x / self.scale + 36.0);
-        let width = widths.fold(0.0, f32::max);
-        let mut top = 0.0;
-        for (notification, text) in newest.iter().zip(texts) {
-            let height = (text.size().y / self.scale + 14.0).max(30.0);
-            let rect = Rect::from_min_size(pos2(0.0, top), vec2(width, height));
-            top += height + 4.0;
-            self.panel(rect);
-            let color = match notification.level {
-                Level::Info => self.colors.value,
-                Level::Success => self.colors.highlight,
-                Level::Warning => self.colors.warning,
-            };
-            if notification.level == Level::Warning {
-                // Not only a colour, which can look like the user's own.
-                let at = pos2(14.0, rect.center().y);
-                self.text(at, Align2::CENTER_CENTER, "!", semibold(15.0), color);
-            } else {
-                self.shapes.push(Shape::circle_filled(
-                    pos2(14.0, rect.center().y) * self.scale,
-                    3.0 * self.scale,
-                    color,
-                ));
-            }
-            let at = pos2(24.0, rect.center().y) * self.scale;
-            let at = Align2::LEFT_CENTER.anchor_size(at, text.size()).min;
-            self.shapes.push(Shape::galley(at, text, self.colors.text));
-        }
-    }
-}
-
-/// Modules listed by "Show inactive modules".
-fn is_main_module(id: ModuleId) -> bool {
-    matches!(
-        id,
-        ModuleId::Dl3074
-            | ModuleId::Ul3074
-            | ModuleId::Dl27k
-            | ModuleId::Ul27k
-            | ModuleId::Block30k
-            | ModuleId::Block7500
-    )
-}
-
 #[cfg(test)]
 mod tests {
+    use limiter_model::ScreenRect;
+
     use super::*;
 
     fn game(running: bool) -> AppSnapshot {
@@ -999,6 +983,13 @@ mod tests {
         s.game.running = running;
         s
     }
+
+    fn plan(settings: &Settings, snapshot: &AppSnapshot, editing: bool) -> Vec<Part> {
+        Windows::plan(settings, snapshot, editing, &Windows::default()).0
+    }
+
+    const TIMER: Part = Part::Widget(WidgetId::ActivityTimer);
+    const BADGES: Part = Part::Widget(WidgetId::Badges);
 
     #[test]
     fn widgets_have_the_planned_sizes() {
@@ -1023,22 +1014,34 @@ mod tests {
     #[test]
     fn overlay_opens_only_when_needed() {
         let mut settings = Settings::default();
-        let open = |s: &Settings, running, editing| {
-            Windows::plan(s, &game(running), editing, None, 1.0)
-                .overlay
-                .is_some()
-        };
-        assert!(open(&settings, true, false));
-        assert!(why_hidden(&settings, &game(true)).is_some_and(|w| w.contains("in front")));
+        let mut snapshot = game(true);
+        assert_eq!(plan(&settings, &snapshot, false), [], "nothing to show yet");
+        assert!(why_hidden(&settings, &snapshot).is_some_and(|w| w.contains("in front")));
+        snapshot.game.focused = true;
+        // Nothing else has anything to show.
+        assert_eq!(plan(&settings, &snapshot, false), [TIMER]);
+        let paused = snapshot.modules.entry(ModuleId::GamePause).or_default();
+        paused.active_since = Some(Instant::now());
+        let both = Windows(plan(&settings, &snapshot, false));
+        assert_eq!(both.0, [BADGES, TIMER]);
+        // They stay, also with nothing on them.
+        let plan_after =
+            |settings: &Settings, running| Windows::plan(settings, &game(running), false, &both);
+        assert_eq!(plan_after(&settings, true), both);
+        assert_eq!(plan_after(&settings, false).0, []);
+
         assert!(why_hidden(&settings, &game(false)).is_some_and(|w| w.contains("running")));
-        assert!(!open(&settings, false, false));
-        assert!(open(&settings, false, true));
+        assert_eq!(plan(&settings, &game(false), false), []);
+        assert_eq!(plan(&settings, &game(false), true), [Part::Edit]);
         settings.overlay.always_visible = true;
-        assert!(open(&settings, false, false));
+        assert_eq!(plan(&settings, &game(false), false), [TIMER]);
         assert_eq!(why_hidden(&settings, &game(false)), None);
         settings.overlay.visible = false;
-        assert!(!open(&settings, true, false));
+        assert_eq!(plan(&settings, &game(true), false), []);
+        assert_eq!(plan_after(&settings, true).0, []);
         assert!(why_hidden(&settings, &game(true)).is_some_and(|w| w.contains("eye")));
+        settings.crosshair.enabled = true;
+        assert_eq!(plan(&settings, &game(true), false), [Part::Crosshair]);
     }
 
     #[test]
@@ -1051,50 +1054,73 @@ mod tests {
         assert!(shown_now(&settings, &snapshot));
         // Even if the frozen game is briefly not found.
         snapshot.game.running = false;
-        let plan = Windows::plan(&settings, &snapshot, false, None, 1.0);
-        assert!(plan.overlay.is_some());
+        assert!(plan(&settings, &snapshot, false).contains(&BADGES));
     }
 
     #[test]
-    fn windows_follow_the_game_in_points() {
-        let mut settings = Settings::default();
-        settings.crosshair.enabled = true;
-        let mut snapshot = game(true);
-        snapshot.game.window = Some(ScreenRect {
-            x: 2560,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        });
-        let plan = Windows::plan(&settings, &snapshot, false, None, 1.25);
-        let overlay = plan.overlay.unwrap();
-        assert_eq!(overlay.min, pos2(2048.0, 0.0));
-        assert_eq!(overlay.width(), 1536.0);
-        assert!(overlay.height() < 864.0);
-        let center = plan.crosshair.unwrap().center();
-        assert!((center - pos2(2816.0, 432.0)).length() < 0.01);
+    fn a_window_grows_at_once_and_shrinks_later() {
+        let rect = |w: f32| Rect::from_min_size(pos2(10.0, 10.0), vec2(w, 30.0));
+        let (mut drawn, start) = (Drawn::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(drawn.fit(rect(50.0), rect(96.0), true, at(0)), rect(96.0));
+        // A few more digits still fit, and two fewer change nothing.
+        for (needed, seconds) in [(90.0, 1), (40.0, 2), (96.0, 300)] {
+            let place = drawn.fit(rect(needed), rect(96.0), true, at(seconds));
+            assert_eq!(place, rect(96.0));
+        }
+        let wide = rect(192.0);
+        assert_eq!(drawn.fit(rect(97.0), wide, true, at(301)), wide);
+        for seconds in [302, 308, 311] {
+            assert_eq!(drawn.fit(rect(50.0), rect(96.0), true, at(seconds)), wide);
+        }
+        // Needed again in between, so it starts to wait again.
+        assert_eq!(drawn.fit(rect(150.0), wide, true, at(311)), wide);
+        assert_eq!(drawn.fit(rect(50.0), rect(96.0), true, at(313)), wide);
+        assert_eq!(drawn.fit(rect(50.0), rect(96.0), true, at(322)), wide);
+        let small = drawn.fit(rect(50.0), rect(96.0), true, at(323));
+        assert_eq!(small, rect(96.0));
+        // Off the screen it can change at once.
+        drawn.fit(rect(97.0), wide, true, at(324));
+        let small = drawn.fit(rect(50.0), rect(96.0), false, at(325));
+        assert_eq!(small, rect(96.0));
+        // The game was moved.
+        let other = rect(96.0).translate(vec2(500.0, 0.0));
+        assert_eq!(drawn.fit(other, other, true, at(326)), other);
     }
 
     /// One row less than the game, or Windows takes it for a fullscreen app.
     #[test]
     fn the_overlay_is_exactly_one_pixel_lower_than_the_game() {
-        let settings = Settings::default();
+        struct Nothing;
+        impl Backend for Nothing {
+            fn snapshot(&self) -> Arc<AppSnapshot> {
+                Arc::default()
+            }
+            fn send(&self, _command: limiter_model::UiCommand) {}
+            fn take_events(&self) -> Vec<limiter_model::AppEvent> {
+                Vec::new()
+            }
+            fn set_waker(&self, _waker: crate::backend::Waker) {}
+        }
+        let shared = Shared::new(Arc::new(Nothing), Settings::default());
         let mut snapshot = game(true);
         for (width, height) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
             for (x, y) in [(0, 0), (-3840, -2160), (2560, 361)] {
+                snapshot.game.window = Some(ScreenRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                let area = shared.area(&snapshot);
+                assert_eq!(area.size(), vec2(width as f32, height as f32 - 1.0));
+                assert_eq!(area.min, pos2(x as f32, y as f32));
                 for scaling in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
-                    snapshot.game.window = Some(ScreenRect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    });
-                    let plan = Windows::plan(&settings, &snapshot, false, None, scaling);
                     // As egui-winit and winit turn it into pixels.
-                    let window = plan.overlay.unwrap() * scaling;
-                    let size = window.size().round();
-                    assert_eq!(size, vec2(width as f32, height as f32 - 1.0), "{scaling}");
-                    assert_eq!(window.min.round(), pos2(x as f32, y as f32), "{scaling}");
+                    let size = (area.size() / scaling * scaling).round();
+                    assert_eq!(size, area.size(), "{scaling}");
+                    let at = ((area.min / scaling) * scaling).round();
+                    assert_eq!(at, area.min, "{scaling}");
                 }
             }
         }

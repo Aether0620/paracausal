@@ -8,11 +8,15 @@
 //!
 //! The window asks to be shown itself, and the builder always says hidden.
 //! That way a window that egui replaces starts hidden as well.
+//!
+//! A window with nothing to show is cloaked too, and so is one that changes its
+//! place or size, until it was painted there.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Context, ViewportBuilder, ViewportCommand, ViewportId};
+use eframe::egui::{Context, Rect, ViewportBuilder, ViewportCommand, ViewportId};
 use limiter_model::{AppWindow, UiCommand, WindowReason};
 
 use crate::backend::Backend;
@@ -22,8 +26,28 @@ use crate::overlay::lock;
 /// a flash than no window.
 pub(crate) const LATEST: Duration = Duration::from_secs(1);
 
+/// How often to ask for the same size before a window is shown with the one that
+/// it has.
+const TRIES: u32 = 5;
+
+/// What the window shows in this frame, and where.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// Where its builder says.
+    Builder,
+    /// Nothing, so it is off the screen.
+    Empty,
+    /// Something, here. In whole pixels of the screen.
+    At(Rect),
+}
+
+/// Another frame, soon. egui turns one without a delay into two.
+pub(crate) const SOON: Duration = Duration::from_millis(1);
+
 pub struct Window {
     kind: AppWindow,
+    /// How many windows of this kind there are, if they count as one.
+    others: Option<Arc<AtomicUsize>>,
     /// `None` while the window should not exist.
     state: Mutex<Option<State>>,
 }
@@ -40,17 +64,31 @@ struct State {
     frameless: bool,
     /// Last hide-from-recordings state sent to it.
     protected: Option<bool>,
+    /// Where it was sent last, and how often.
+    place: Option<Rect>,
+    tries: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
     Hidden,
+    /// Hidden or cloaked, since there is nothing to show.
+    Away {
+        window: Option<isize>,
+    },
     /// Shown, but kept off the screen, since this frame.
     Cloaked {
         window: isize,
         frame: u64,
     },
     Shown,
+}
+
+impl Step {
+    /// It is where it should be.
+    fn rests(self) -> bool {
+        matches!(self, Self::Shown | Self::Away { .. })
+    }
 }
 
 impl State {
@@ -63,11 +101,58 @@ impl State {
             step: Step::Hidden,
             frameless: false,
             protected: None,
+            place: None,
+            tries: 0,
         }
     }
 
     fn title(&self) -> &str {
         self.builder.title.as_deref().unwrap_or_default()
+    }
+
+    /// Takes it off the screen, if it can.
+    fn empty(&mut self, backend: &dyn Backend) {
+        self.step = match self.step {
+            Step::Hidden => Step::Away { window: None },
+            Step::Cloaked { window, .. } => Step::Away {
+                window: Some(window),
+            },
+            // If that does not work, it stays there with nothing on it.
+            Step::Shown => match self.handle.filter(|window| backend.cloak(*window, true)) {
+                Some(window) => Step::Away {
+                    window: Some(window),
+                },
+                None => Step::Shown,
+            },
+            away @ Step::Away { .. } => away,
+        };
+    }
+
+    /// Sends it to its place, in pixels. Whether it still has to get there, so
+    /// that this frame is not painted for it.
+    fn go_to(&mut self, ctx: &Context, place: Rect) -> bool {
+        let points = ctx.pixels_per_point();
+        let is = (ctx.content_rect().size() * points).round();
+        let sent = self.place == Some(place);
+        if sent && (is == place.size() || self.tries >= TRIES) {
+            return false;
+        }
+        // Again, since another monitor can have another scaling.
+        self.tries = if sent { self.tries + 1 } else { 1 };
+        self.place = Some(place);
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(place.min / points));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(place.size() / points));
+        ctx.request_repaint_after(SOON);
+        true
+    }
+
+    /// Starts to paint a cloaked window again.
+    fn cover(&mut self, ctx: &Context, window: isize, frame: u64) {
+        self.step = Step::Cloaked { window, frame };
+        self.since = Instant::now();
+        ctx.request_repaint_after(SOON);
+        // For `check`, in case it does not get on the screen.
+        ctx.request_repaint_after_for(LATEST, ViewportId::ROOT);
     }
 
     /// Begins again with a window that replaced the last one.
@@ -81,8 +166,25 @@ impl Window {
     pub fn new(kind: AppWindow) -> Self {
         Self {
             kind,
+            others: None,
             state: Mutex::default(),
         }
+    }
+
+    /// One of several windows that the app hears of as one. `others` counts them.
+    pub fn one_of(kind: AppWindow, others: &Arc<AtomicUsize>) -> Self {
+        Self {
+            others: Some(others.clone()),
+            ..Self::new(kind)
+        }
+    }
+
+    /// Whether Windows has it, and whether it is on the screen.
+    pub fn now(&self) -> (bool, bool) {
+        let state = lock(&self.state);
+        state.as_ref().map_or((false, false), |state| {
+            (state.handle.is_some(), state.step == Step::Shown)
+        })
     }
 
     /// Call on every root frame while the window should exist, and use the
@@ -106,9 +208,9 @@ impl Window {
             state.builder = builder.clone();
             ctx.request_repaint();
         }
-        if state.step != Step::Shown {
-            // Its first frames, even if it stays empty.
-            ctx.request_repaint_of(id);
+        if !state.step.rests() {
+            // Its first frames.
+            ctx.request_repaint_after_for(SOON, id);
         }
         builder
     }
@@ -143,7 +245,7 @@ impl Window {
                 self.tell(backend, true, state.reason);
             }
         }
-        if state.step == Step::Shown {
+        if state.step.rests() {
             return;
         }
         let waited = now.saturating_duration_since(state.since);
@@ -153,7 +255,7 @@ impl Window {
         }
         let done = match state.step {
             Step::Cloaked { window, .. } => backend.cloak(window, false),
-            Step::Hidden | Step::Shown => {
+            Step::Hidden | Step::Away { .. } | Step::Shown => {
                 ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
                 true
             }
@@ -169,7 +271,14 @@ impl Window {
     /// Call in every frame of the window, after anything that moves it.
     /// `frameless` takes the frame that Windows gives it. `protect` keeps it
     /// out of recordings.
-    pub fn paint(&self, ctx: &Context, backend: &dyn Backend, frameless: bool, protect: bool) {
+    pub fn paint(
+        &self,
+        ctx: &Context,
+        backend: &dyn Backend,
+        frameless: bool,
+        protect: bool,
+        place: Place,
+    ) {
         let mut state = lock(&self.state);
         let Some(state) = state.as_mut() else {
             return;
@@ -184,12 +293,38 @@ impl Window {
 
         // egui may run a pass twice, so that one frame presents nothing yet.
         let frame_now = ctx.cumulative_frame_nr();
+        let moved = match place {
+            Place::Builder => false,
+            Place::Empty => {
+                state.empty(backend);
+                return;
+            }
+            Place::At(rect) => state.go_to(ctx, rect),
+        };
         match state.step {
+            Step::Shown if moved => {
+                let window = state.handle;
+                if let Some(window) = window.filter(|window| backend.cloak(*window, true)) {
+                    state.cover(ctx, window, frame_now);
+                }
+            }
             Step::Shown => {}
-            Step::Hidden => {
+            Step::Away {
+                window: Some(window),
+            } => {
+                // What is painted now is presented before the next frame, unless
+                // it first has to go somewhere else.
+                let since = frame_now.saturating_sub(u64::from(!moved));
+                state.cover(ctx, window, since);
+            }
+            Step::Hidden | Step::Away { window: None } => {
+                if state.step != Step::Hidden {
+                    (state.step, state.since) = (Step::Hidden, Instant::now());
+                    ctx.request_repaint_after_for(LATEST, ViewportId::ROOT);
+                }
                 if frameless && !state.frameless {
                     // It is not found yet. `check` ends this at the latest.
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(SOON);
                     return;
                 }
                 let window = backend.window(state.title());
@@ -203,20 +338,37 @@ impl Window {
                 };
                 // Carried out after this frame was presented.
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                ctx.request_repaint_after(SOON);
             }
             // The frame after the command is the first one painted while the
             // window is shown, and the one after that finds it presented.
             Step::Cloaked { window, frame } => {
-                if frame_now >= frame + 2 && backend.cloak(window, false) {
+                if moved {
+                    state.step = Step::Cloaked {
+                        window,
+                        frame: frame_now,
+                    };
+                } else if frame_now >= frame + 2 && backend.cloak(window, false) {
                     state.step = Step::Shown;
-                } else {
-                    ctx.request_repaint();
+                    return;
                 }
+                ctx.request_repaint_after(SOON);
             }
         }
     }
 
     fn tell(&self, backend: &dyn Backend, opened: bool, reason: WindowReason) {
+        let expected = !matches!(reason, WindowReason::Recreated | WindowReason::Lost);
+        if let Some(others) = &self.others {
+            let left = if opened {
+                others.fetch_add(1, Ordering::SeqCst)
+            } else {
+                others.fetch_sub(1, Ordering::SeqCst) - 1
+            };
+            if left > 0 && expected {
+                return;
+            }
+        }
         backend.send(UiCommand::WindowChanged {
             window: self.kind,
             opened,
@@ -229,7 +381,7 @@ impl Window {
 mod tests {
     use std::sync::Arc;
 
-    use eframe::egui::{RawInput, ViewportInfo};
+    use eframe::egui::{self, pos2, vec2, RawInput, ViewportInfo};
     use limiter_model::{AppEvent, AppSnapshot};
 
     use super::*;
@@ -245,6 +397,8 @@ mod tests {
         protected: bool,
         /// A frame was presented while it counted as shown.
         presented: bool,
+        /// The last one was painted for the place that the window has.
+        right: bool,
     }
 
     #[derive(Default)]
@@ -301,6 +455,8 @@ mod tests {
         desktop: Desktop,
         commands: Vec<ViewportCommand>,
         now: Instant,
+        place: Place,
+        size: egui::Vec2,
     }
 
     fn id() -> ViewportId {
@@ -317,6 +473,8 @@ mod tests {
                 desktop,
                 commands: Vec::new(),
                 now: Instant::now(),
+                place: Place::Builder,
+                size: egui::vec2(800.0, 600.0),
             }
         }
 
@@ -381,15 +539,31 @@ mod tests {
         }
 
         fn child(&mut self) {
-            let (window, desktop) = (&self.window, &self.desktop);
-            let mut output = self.ctx.run_ui(Self::input(id()), |ui| {
-                window.paint(ui.ctx(), desktop, true, true);
+            let (window, desktop, place) = (&self.window, &self.desktop, self.place);
+            let size = self.size;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                ..Self::input(id())
+            };
+            let mut output = self.ctx.run_ui(input, |ui| {
+                window.paint(ui.ctx(), desktop, true, true, place);
             });
             output.textures_delta.clear();
             // The pass runs before its frame is presented.
             self.look();
             if let Some(window) = lock(&self.desktop.window).as_mut() {
                 window.presented |= window.visible;
+                // What is on it is only right for the size that it has.
+                window.right = match place {
+                    Place::Empty => false,
+                    Place::At(rect) => rect.size() == size,
+                    Place::Builder => true,
+                };
+            }
+            for command in &output.viewport_output[&id()].commands {
+                if let ViewportCommand::InnerSize(size) = command {
+                    self.size = *size;
+                }
             }
             self.carry_out(&output.viewport_output[&id()].commands);
             self.look();
@@ -406,6 +580,7 @@ mod tests {
                 let window = lock(&self.desktop.window);
                 let window = window.as_ref().unwrap();
                 assert!(window.presented, "nothing was painted");
+                assert!(window.right, "empty or at the wrong place");
                 assert!(window.frameless, "has a frame");
                 assert!(window.protected, "is in recordings");
             }
@@ -474,6 +649,49 @@ mod tests {
     }
 
     #[test]
+    fn a_window_is_only_seen_with_something_on_it_and_at_its_place() {
+        let at = |width| Place::At(Rect::from_min_size(pos2(7.0, 9.0), vec2(width, 32.0)));
+        let mut l = Loop::new(Desktop::default());
+        // Nothing to show yet, for as long as it takes.
+        l.place = Place::Empty;
+        for _ in 0..5 {
+            l.now += LATEST;
+            l.root(Some(GameStarted));
+            l.child();
+            assert!(!l.on_screen());
+        }
+        let shown = [ViewportCommand::ContentProtected(true)];
+        assert_eq!(l.commands, shown, "never shown, resized or cloaked");
+
+        l.now = Instant::now();
+        l.place = at(96.0);
+        assert!(l.frames(GameStarted) <= 4);
+        assert_eq!(l.size, vec2(96.0, 32.0));
+        // It grows. `look` checks every step.
+        l.place = at(192.0);
+        l.child();
+        assert!(!l.on_screen());
+        assert!(l.frames(GameStarted) <= 3);
+        // It goes and comes back, without another size or `Visible`.
+        let commands = l.commands.len();
+        for _ in 0..3 {
+            l.place = Place::Empty;
+            l.child();
+            assert!(!l.on_screen());
+            l.now += LATEST * 2;
+            l.root(Some(GameStarted));
+            assert!(!l.on_screen());
+            l.now = Instant::now();
+            l.place = at(192.0);
+            l.child();
+            assert!(!l.on_screen(), "it still shows the empty frame");
+            assert!(l.frames(GameStarted) <= 2);
+        }
+        assert_eq!(l.commands.len(), commands);
+        assert_eq!(l.told(), [(true, GameStarted)]);
+    }
+
+    #[test]
     fn nothing_is_repeated_once_the_window_is_shown() {
         let mut l = Loop::new(Desktop::default());
         l.frames(GameStarted);
@@ -536,7 +754,7 @@ mod tests {
         assert!(!l.on_screen());
         let (window, desktop) = (&l.window, &l.desktop);
         let output = l.ctx.run_ui(Loop::input(id()), |ui| {
-            window.paint(ui.ctx(), desktop, true, true);
+            window.paint(ui.ctx(), desktop, true, true, Place::Builder);
         });
         let commands = &output.viewport_output[&id()].commands;
         assert!(commands.contains(&ViewportCommand::Visible(true)));

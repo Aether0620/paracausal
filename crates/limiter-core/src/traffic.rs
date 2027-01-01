@@ -196,6 +196,20 @@ impl Traffic {
             + self.connections.values().map(blocked).sum::<usize>()
     }
 
+    /// Whether something here is still to be sent, or may be: a 3074 resync can
+    /// send a blocked packet for as long as it is in the history.
+    ///
+    /// Nothing else is left over from a block. Packets that come after released
+    /// or dropped TCP segments keep their own numbers.
+    pub fn needs_divert(&self) -> bool {
+        let unsent = |record: &Record| record.packet.is_some() && !record.sent;
+        self.held_packets() > 0
+            || self
+                .connections
+                .values()
+                .any(|connection| connection.history.iter().any(unsent))
+    }
+
     /// Packets one module holds. A TCP segment counts for each of its owners.
     pub fn held_by(&self, owner: ModuleId) -> usize {
         let segments: usize = self
