@@ -2,7 +2,7 @@
 name = "limiter-bungie"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Optional read-only lookups at the Bungie API for the instance display"
 
 [dependencies]

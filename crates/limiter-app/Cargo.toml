@@ -2,7 +2,7 @@
 name = "limiter-app"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Connects the UI, packet engine, macros and Windows"
 
 # Its tests would ask for administrator rights as well. There are none in it.

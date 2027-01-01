@@ -2,7 +2,7 @@
 name = "limiter-net"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "WinDivert capture workers for limiter-core"
 
 [dependencies]

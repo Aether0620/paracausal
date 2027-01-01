@@ -2,7 +2,7 @@
 name = "limiter-model"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Settings, commands and state shared by the limiter UI and app"
 
 [dependencies]

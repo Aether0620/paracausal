@@ -2,3 +2,4 @@ target/
 .env
 Data/
 *.log
+/docs/spec/

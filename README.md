@@ -196,6 +196,10 @@ The program asks for administrator rights, so `cargo run -p limiter-app` only wo
 
 [STATUS.txt](STATUS.txt) lists what works, what still has to be checked in the game, and the known limits.
 
-## WinDivert licence
+## License
 
-WinDivert is a separate project. It is dual-licensed: you can choose the GNU Lesser General Public License (LGPL) version 3 or the GNU General Public License (GPL) version 2. Keep its `LICENSE` file with the WinDivert files when you pass them on.
+Copyright (C) 2027 Aether0620. Paracausal is licensed under the GNU General Public License version 3. It comes with no warranty. See [LICENSE](LICENSE).
+
+## WinDivert license
+
+WinDivert is a separate project and keeps its own license, not that of Paracausal. It is dual-licensed: you can choose the GNU Lesser General Public License (LGPL) version 3 or the GNU General Public License (GPL) version 2. Keep its `LICENSE` file with the WinDivert files when you pass them on.

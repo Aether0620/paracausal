@@ -2,7 +2,7 @@
 name = "limiter-macros"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Macro and timer state machines (pure logic, no OS calls)"
 
 [dependencies]

@@ -2,7 +2,7 @@
 name = "limiter-platform"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Windows-specific platform abstractions for the limiter Destiny 2 tool"
 repository = "https://github.com/limiter/limiter"
 

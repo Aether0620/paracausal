@@ -2,7 +2,7 @@
 name = "limiter-core"
 version.workspace = true
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "Packet engine decision logic (pure, no OS calls)"
 
 [dependencies]

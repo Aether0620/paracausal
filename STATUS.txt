@@ -580,6 +580,8 @@ For version 1.0.0
     "app_mb" and "app_window".
     To check: the icon in the taskbar, Alt+Tab and Explorer, and the logo in the title
     bar, the window of a run and the overlay.
+ 62. [done] License: GNU GPL version 3, in the file LICENSE. A release folder
+    includes it. WinDivert keeps its own license.
 
 Dropped by the user
     Damage UL Slow
