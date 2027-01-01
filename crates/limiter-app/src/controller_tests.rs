@@ -1,6 +1,6 @@
 //! The controller with a fake world: no driver, no windows, no input, no files.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use limiter_core::{Config, ModuleSnapshot, PacketOutcome, Snapshot};
@@ -60,6 +60,10 @@ struct Fake {
     no_swap: bool,
     /// What each search for the loadout slots found.
     slots_seen: Vec<String>,
+    now: Option<Instant>,
+    /// File of the test log.
+    test_log: Option<PathBuf>,
+    test_log_failed: bool,
 }
 
 /// Destiny's inventory with two guns, one in the slot and one beside it.
@@ -348,6 +352,19 @@ impl World for FakeWorld {
     fn open_backups(&mut self) -> Outcome {
         self.get().call("open backups", String::new())
     }
+    fn start_test_log(&mut self) -> Outcome<TestLog> {
+        self.get().call("start test log", String::new())?;
+        let path = self.get().test_log.clone().ok_or("No folder.")?;
+        let fake = self.0.clone();
+        let failed = move || fake.lock().unwrap().test_log_failed = true;
+        TestLog::start(path, failed).map_err(|error| error.to_string())
+    }
+    fn open_test_logs(&mut self) -> Outcome {
+        self.get().call("open test logs", String::new())
+    }
+    fn now(&self) -> Instant {
+        self.get().now.expect("the test sets it")
+    }
     fn crash_logs(&mut self) -> Vec<CrashLog> {
         Vec::new()
     }
@@ -392,6 +409,7 @@ impl Test {
         prepare(&mut world.get());
         let shared = Arc::new(Shared::default());
         let now = Instant::now();
+        world.get().now = Some(now);
         let start = Start {
             settings,
             bests: Bests::new(),
@@ -456,10 +474,12 @@ impl Test {
         let end = self.now + time;
         while self.controller.deadline() <= end {
             self.now = self.controller.deadline().max(self.now);
+            self.world.get().now = Some(self.now);
             self.controller.tick(self.now);
             self.answer();
         }
         self.now = end;
+        self.world.get().now = Some(end);
     }
 
     /// Passes on what the screen reader has found.
@@ -979,6 +999,37 @@ fn the_log_says_what_changed_and_why() {
             row(p27k, "Size filter", Off, Automatic),
         ]
     );
+}
+
+#[test]
+fn windows_are_logged_but_cannot_fill_the_log() {
+    let mut test = Test::new(Settings::default());
+    let change = |opened| UiCommand::WindowChanged {
+        window: AppWindow::Overlay,
+        opened,
+        reason: WindowReason::Recreated,
+    };
+    let cause = LogCause::Window(WindowReason::Recreated);
+    test.ui(change(true));
+    let row = (None, "Overlay window".into(), LogChange::Opened, cause);
+    assert_eq!(logged(&mut test), [row]);
+
+    for n in 0..100 {
+        test.ui(change(n % 2 == 0));
+    }
+    let rows = logged(&mut test);
+    assert_eq!(rows.len(), 11);
+    assert_eq!(rows[10].1, "Overlay window, repeating");
+    // Other windows still count, and later so does this one.
+    test.ui(UiCommand::WindowChanged {
+        window: AppWindow::Run,
+        opened: false,
+        reason: WindowReason::User,
+    });
+    assert_eq!(logged(&mut test).len(), 1);
+    test.wait(WINDOW_ROWS_TIME);
+    test.ui(change(false));
+    assert_eq!(logged(&mut test)[0].1, "Overlay window");
 }
 
 #[test]
@@ -2074,104 +2125,101 @@ fn damage_75_swaps_between_the_guns() {
     }
 }
 
-#[test]
-fn damage_75_does_not_click_while_the_user_holds_the_left_button() {
-    let left = |test: &mut Test, down| {
-        let event = HotkeyEvent::Input {
-            key: Key::from_name("MouseLeft").unwrap(),
-            down,
-            cursor: (0, 0),
-        };
-        test.controller.hotkey(event, test.now);
-    };
-    let clicked = |test: &Test| test.calls().contains(&"press Mouse(Left)".to_owned());
-    // It is pressed while the macro runs, or was held before that.
-    for before in [false, true] {
-        let mut test = ready();
-        let held = if before {
-            vec!["MouseLeft".to_owned()]
-        } else {
-            vec![]
-        };
-        test.world.get().user_holds = held.clone();
-        test.fire(bind(ModuleId::Damage75));
-        assert!(test.calls().contains(&"input events true".to_owned()));
-        test.wait(KEY_GAP);
-        if !before {
-            left(&mut test, true);
-        }
-        test.wait(Duration::from_millis(1500));
-        assert!(!clicked(&test), "held before: {before}");
-        assert!(test.running(MacroId::Damage75));
-        left(&mut test, false);
-        test.wait(Duration::from_millis(100));
-        assert!(clicked(&test), "held before: {before}");
-    }
-
-    // One that was held at some time before is not held any more.
-    let mut test = ready();
-    left(&mut test, true);
-    test.fire(bind(ModuleId::Damage75));
-    test.wait(Duration::from_millis(1500));
-    assert!(clicked(&test));
-}
-
-#[test]
-fn damage_75_says_which_step_failed_after_5_failures() {
-    let mut test = ready();
-    test.world.get().no_guns = true;
-    test.tap(ModuleId::Damage75);
-    for _ in 0..600 {
-        if !test.running(MacroId::Damage75) {
-            break;
-        }
-        test.wait(Duration::from_millis(100));
-    }
+/// Nothing of it is left on or held.
+fn assert_damage_75_is_over(test: &Test) {
     assert!(!test.running(MacroId::Damage75));
-    let text = test.controller.macros.damage_75.status().text;
-    for part in ["5 failures in a row", "energy slot", "best match"] {
-        assert!(text.contains(part), "{text}");
-    }
-    // Long enough to read it in the game, and in Limiter until it is dismissed.
-    test.wait(Duration::from_secs(10));
-    assert_eq!(test.last_note(), text);
-    let errors = test.snapshot().errors.clone();
-    assert_eq!(errors.last().map(|error| &error.message), Some(&text));
-    assert!(test.world.get().held.is_empty());
     for module in [ModuleId::Block7500, ModuleId::Ul3074] {
         assert!(!test.controller.is_on(module), "{module:?}");
     }
+    let state = test.world.get();
+    assert!(state.held.is_empty(), "{:?}", state.held);
+    assert!(!state.inventory.open);
 }
 
-/// Unlike above, it gets as far as holding the ports.
+/// Runs until the macro ends by itself, and returns what it says then.
+fn end_of_damage_75(test: &mut Test, within: Duration) -> String {
+    let end = test.now + within;
+    while test.running(MacroId::Damage75) {
+        assert!(test.now < end, "it goes on");
+        test.wait(Duration::from_millis(100));
+    }
+    // Long enough to read it in the game, and in Limiter until it is dismissed.
+    test.wait(Duration::from_secs(10));
+    let text = test.controller.macros.damage_75.status().text;
+    assert_eq!(test.last_note(), text);
+    let errors = test.snapshot().errors.clone();
+    assert_eq!(errors.last().map(|error| &error.message), Some(&text));
+    text
+}
+
 #[test]
-fn damage_75_lets_go_of_the_ports_if_the_guns_never_swap() {
+fn damage_75_does_not_wait_for_a_left_button_that_the_user_holds() {
+    // It is pressed while the macro runs, or was held before that.
+    for before in [false, true] {
+        let mut test = ready();
+        let hold = |test: &Test| test.world.get().user_holds = vec!["MouseLeft".into()];
+        if before {
+            hold(&test);
+        }
+        test.fire(bind(ModuleId::Damage75));
+        test.wait(KEY_GAP);
+        if !before {
+            hold(&test);
+            let event = HotkeyEvent::Input {
+                key: Key::from_name("MouseLeft").unwrap(),
+                down: true,
+                cursor: (0, 0),
+            };
+            test.controller.hotkey(event, test.now);
+        }
+        test.wait(Duration::from_millis(1500));
+        let click = "press Mouse(Left)".to_owned();
+        assert!(test.calls().contains(&click), "held before: {before}");
+        // Also through a shot, for which it leaves the button to the user.
+        test.wait(Duration::from_secs(5));
+        assert!(test.running(MacroId::Damage75));
+        test.fire(bind(ModuleId::Damage75));
+        test.wait(Duration::from_secs(1));
+        assert_damage_75_is_over(&test);
+    }
+}
+
+#[test]
+fn damage_75_stops_at_the_first_step_that_fails_and_says_what_to_do() {
+    let mut test = ready();
+    test.world.get().no_guns = true;
+    test.tap(ModuleId::Damage75);
+    let text = end_of_damage_75(&mut test, Duration::from_secs(5));
+    for part in [
+        "no Duality or Lorentz Driver in the energy slot",
+        "best match",
+        "Equip Duality or Lorentz Driver first",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    let calls = test.calls();
+    let clicked = calls.iter().any(|call| call.starts_with("press Mouse"));
+    assert!(!clicked, "{calls:?}");
+    assert_damage_75_is_over(&test);
+}
+
+#[test]
+fn damage_75_stops_after_3_shots_without_a_swap_and_lets_go_of_the_ports() {
     let mut test = ready();
     test.world.get().no_swap = true;
     test.tap(ModuleId::Damage75);
-    for _ in 0..1200 {
-        if !test.running(MacroId::Damage75) {
-            break;
-        }
-        test.wait(Duration::from_millis(100));
-    }
-    assert!(!test.running(MacroId::Damage75));
-    let text = test.controller.macros.damage_75.status().text;
-    assert!(text.contains("Lorentz Driver was not equipped"), "{text}");
-    test.wait(Duration::from_secs(1));
+    let text = end_of_damage_75(&mut test, Duration::from_secs(60));
+    let wanted = "Lorentz Driver was not equipped after 3 shots in a row";
+    assert!(text.contains(wanted), "{text}");
     let commands = test.commands();
     for switch in [Switch::Api, Switch::PveOutbound] {
         let held = commands
             .iter()
             .filter(|c| **c == Command::Set(switch, true));
-        assert_eq!(held.count(), 5, "{switch:?}: {commands:?}");
+        assert_eq!(held.count(), 3, "{switch:?}: {commands:?}");
     }
     assert_eq!(left_on(Vec::new(), &commands), []);
-    for module in [ModuleId::Block7500, ModuleId::Ul3074] {
-        assert!(!test.controller.is_on(module), "{module:?}");
-    }
-    assert!(test.world.get().held.is_empty());
-    assert!(!test.world.get().inventory.open);
+    assert_damage_75_is_over(&test);
 }
 
 #[test]
@@ -2193,24 +2241,21 @@ fn damage_75_lets_go_if_a_port_cannot_be_held() {
     assert!(errors.iter().any(|e| e.message == "send failed."));
 }
 
-/// The tick comes 35 ms before the click on Lorentz Driver.
+/// The tick is the first thing it does.
 #[test]
-fn damage_75_does_not_click_lorentz_driver_if_7500_cannot_be_ticked() {
+fn damage_75_does_nothing_in_the_game_if_7500_cannot_be_ticked() {
     let mut test = ready();
-    test.tap(ModuleId::Damage75);
     test.world.get().fail.push("send");
+    test.tap(ModuleId::Damage75);
     test.wait(Duration::from_secs(5));
-    assert!(!test.running(MacroId::Damage75));
     let calls = test.calls();
     let tick = format!("send {:?}", Command::Set(Switch::Api, true));
     assert!(calls.contains(&tick), "{calls:?}");
-    assert!(
-        !calls.contains(&"press Mouse(Left)".to_owned()),
-        "{calls:?}"
-    );
-    assert!(!test.controller.is_on(ModuleId::Block7500));
-    assert!(test.world.get().held.is_empty());
-    assert!(!test.world.get().inventory.open);
+    let input = |call: &String| call.starts_with("press") || call.starts_with("move");
+    assert!(!calls.iter().any(input), "{calls:?}");
+    let errors = test.snapshot().errors.clone();
+    assert!(errors.iter().any(|e| e.message == "send failed."));
+    assert_damage_75_is_over(&test);
 }
 
 #[test]
@@ -2634,10 +2679,10 @@ fn macros_never_untick_7500_through_the_smooth_release() {
     assert!(test.controller.is_on(ModuleId::Ul3074));
 }
 
-/// 75 Damage unticks what the user has ticked, at the start and once it knows the gun
-/// in the slot.
+/// 75 Damage goes on with what the user has ticked, and lets go of it at its shots and
+/// its end.
 #[test]
-fn damage_75_frees_a_ticked_7500_without_a_smooth_release() {
+fn damage_75_takes_over_a_ticked_7500_without_a_smooth_release() {
     let mut settings = ready_settings();
     settings.modules.p7500.smooth_release = true;
     let ticked = || {
@@ -2665,38 +2710,31 @@ fn damage_75_frees_a_ticked_7500_without_a_smooth_release() {
         assert!(!test.controller.is_on(ModuleId::Ul3074));
         assert!(test.running(MacroId::Damage75));
 
-        for again in [false, true] {
-            let mut test = ticked();
-            start(&mut test, by_key);
-            let off = Command::Set(Switch::Api, false);
-            assert_eq!(test.commands(), [off], "by key: {by_key}");
-            if again {
-                test.set(ModuleId::Block7500, true);
-                for _ in 0..100 {
-                    if test.controller.is_on(ModuleId::Block7500) {
-                        test.wait(Duration::from_millis(5));
-                    }
-                }
-                // Long before the first shot.
-                let on = Command::Set(Switch::Api, true);
-                assert_eq!(test.commands(), [on, off], "by key: {by_key}");
-            }
-            for _ in 0..2000 {
-                test.wait(Duration::from_millis(5));
-                assert!(!test.running(MacroId::SmoothRelease));
-                assert!(test.running(MacroId::Damage75));
-            }
-            // On and off in turn, once for each round.
-            let sent = test.commands().into_iter();
-            let sent: Vec<bool> = sent
-                .filter_map(|command| match command {
-                    Command::Set(Switch::Api, on) => Some(on),
-                    _ => None,
-                })
-                .collect();
-            assert!((4..=8).contains(&sent.len()), "{sent:?}");
-            assert!(sent[0] && sent.windows(2).all(|two| two[0] != two[1]));
+        let mut test = ticked();
+        start(&mut test, by_key);
+        assert_eq!(test.commands(), [], "it is held already, by key: {by_key}");
+        assert!(test.controller.is_on(ModuleId::Block7500));
+        for _ in 0..2000 {
+            test.wait(Duration::from_millis(5));
+            assert!(!test.running(MacroId::SmoothRelease));
+            assert!(test.running(MacroId::Damage75));
         }
+        // Off and on in turn, once for each round.
+        let sent = test.commands().into_iter();
+        let sent: Vec<bool> = sent
+            .filter_map(|command| match command {
+                Command::Set(Switch::Api, on) => Some(on),
+                _ => None,
+            })
+            .collect();
+        assert!((3..=8).contains(&sent.len()), "{sent:?}");
+        assert!(!sent[0] && sent.windows(2).all(|two| two[0] != two[1]));
+
+        // It may not stay on because it was the user who ticked it.
+        test.set(ModuleId::Damage75, false);
+        assert!(!test.running(MacroId::SmoothRelease));
+        test.wait(Duration::from_secs(1));
+        assert_damage_75_is_over(&test);
     }
 }
 
@@ -3623,13 +3661,15 @@ impl Uploads {
         test.engine(ProviderId::Tcp30k, event);
     }
 
-    /// Until the swap has ended.
+    /// Until the swap has ended. Every loadout is 100 bytes more than the last.
     fn play(&mut self, test: &mut Test) {
+        let mut size = 2500;
         for _ in 0..4000 {
             test.wait(Duration::from_millis(5));
             let left = "press Mouse(Left)".to_owned();
             if test.calls().contains(&left) {
-                self.sent += 2500;
+                self.sent += size;
+                size += 100;
                 self.report(test);
             }
             if !test.running(MacroId::Swap) {
@@ -3766,4 +3806,397 @@ fn the_result_of_a_swap_outlasts_its_notification() {
     assert!(stopped.text.starts_with("Swap cancelled. "), "{stopped:?}");
     assert!(stopped.text.contains(" missed."), "{stopped:?}");
     assert!(!stopped.good);
+}
+
+// ---- The test log ----
+
+/// With the test log on, in a folder that is deleted afterwards.
+struct Logged {
+    test: Test,
+    path: PathBuf,
+    _folder: tempfile::TempDir,
+}
+
+impl Logged {
+    fn new(mut settings: Settings) -> Self {
+        settings.general.test_log = true;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("TestLogs").join("log.jsonl");
+        let test = Test::with(settings, true, |fake| {
+            prepare(fake);
+            fake.test_log = Some(path.clone());
+            fake.key = Some(Secret::new(KEY));
+        });
+        Self {
+            test,
+            path,
+            _folder: folder,
+        }
+    }
+
+    /// Ends the app and returns the file.
+    fn text(mut self) -> String {
+        self.test.controller.shutdown(self.test.now);
+        let text = std::fs::read_to_string(&self.path).unwrap();
+        if std::env::var_os("SHOW_TEST_LOG").is_some() {
+            println!("{text}");
+        }
+        text
+    }
+
+    fn lines(self) -> Vec<Value> {
+        let text = self.text();
+        let lines = text.lines().map(serde_json::from_str);
+        lines.collect::<Result<_, _>>().unwrap()
+    }
+}
+
+const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+fn of<'a>(lines: &'a [Value], event: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|line| line["event"] == event).collect()
+}
+
+fn ms(line: &Value) -> f64 {
+    line["ms"].as_f64().unwrap()
+}
+
+#[test]
+fn without_the_switch_there_is_no_test_log() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("log.jsonl");
+    let mut test = Test::with(ready_settings(), true, |fake| {
+        prepare(fake);
+        fake.test_log = Some(path.clone());
+    });
+    test.fire(bind(ModuleId::GroundSkate));
+    test.wait(Duration::from_secs(1));
+    assert!(test.controller.test_log.is_none());
+    assert!(test.controller.running_since.is_empty());
+    assert!(!test.calls().iter().any(|call| call == "start test log"));
+    test.controller.shutdown(test.now);
+    assert!(!path.exists());
+
+    // Turned on and off while the app runs.
+    let mut settings = ready_settings();
+    for on in [true, false] {
+        settings.general.test_log = on;
+        test.ui(UiCommand::SettingsChanged(Box::new(settings.clone())));
+        assert_eq!(test.controller.test_log.is_some(), on);
+    }
+}
+
+#[test]
+fn the_test_log_begins_with_what_matters() {
+    let mut settings = ready_settings();
+    settings.modules.p7500.damage_75_untick_ms = 1200;
+    settings.swaps.profiles[1].watch_tolerance = 33;
+    let lines = Logged::new(settings).lines();
+    let first = &lines[0];
+    assert_eq!(first["event"], "log_started");
+    assert_eq!(first["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(first["game_window"], serde_json::json!([1920, 1080]));
+    let settings = &first["settings"];
+    assert_eq!(settings["damage_75_untick_ms"], 1200);
+    assert_eq!(settings["ground_skate"]["swap_to_sword"], true);
+    assert_eq!(settings["swaps"][1]["profile"], "2");
+    assert_eq!(settings["swaps"][1]["watch_tolerance"], 33);
+    for name in ["end_on", "pace", "click_delay_ms"] {
+        assert!(!settings["swaps"][0][name].is_null(), "{name}");
+    }
+}
+
+#[test]
+fn the_test_log_has_every_key_of_ground_skate_with_its_time() {
+    let mut log = Logged::new(ready_settings());
+    log.test.wait(Duration::from_millis(500));
+    log.test.fire(bind(ModuleId::GroundSkate));
+    log.test.wait(Duration::from_secs(1));
+    // Cancelled half way.
+    log.test.fire(bind(ModuleId::GroundSkate));
+    log.test.wait(Duration::from_millis(10));
+    log.test.set(ModuleId::GroundSkate, false);
+    let lines = log.lines();
+    let starts = of(&lines, "macro_start");
+    assert_eq!(starts[0]["macro"], "GroundSkate");
+    assert_eq!(starts[0]["swap_to_sword"], true);
+    let start = ms(starts[0]);
+    assert_eq!(start, 500.0);
+    let inputs = of(&lines, "input");
+    let inputs: Vec<_> = inputs
+        .iter()
+        .map(|i| {
+            let (key, down) = (i["key"].as_str().unwrap(), i["down"].as_bool().unwrap());
+            ((ms(i) - start).round() as u64, key, down)
+        })
+        .collect();
+    let (jump, attack, dive) = ("Space", "MouseLeft", "X");
+    assert_eq!(
+        inputs[..10],
+        [
+            (0, "Key3", true),
+            (35, "Key3", false),
+            (600, jump, true),
+            (610, attack, true),
+            (635, jump, false),
+            (645, attack, false),
+            (710, jump, true),
+            (720, dive, true),
+            (745, jump, false),
+            (755, dive, false),
+        ]
+    );
+    assert_eq!(inputs[10..], [(1000, "Key3", true), (1010, "Key3", false)]);
+    let results = of(&lines, "macro_result");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["result"], "completed");
+    assert_eq!(results[0]["duration_ms"], 755.0);
+    assert_eq!(results[1]["result"], "cancelled");
+    assert_eq!(results[1]["text"], "GroundSkate cancelled.");
+    // Everything is let go of before the result.
+    assert_eq!(lines.iter().rposition(|l| l["event"] == "input"), {
+        let last = lines.iter().rposition(|l| l["event"] == "macro_result");
+        last.map(|last| last - 1)
+    });
+}
+
+#[test]
+fn the_test_log_has_the_steps_of_75_damage() {
+    let mut log = Logged::new(ready_settings());
+    log.test.tap(ModuleId::Damage75);
+    log.test.wait(Duration::from_secs(5));
+    log.test.fire(bind(ModuleId::Damage75));
+    log.test.wait(Duration::from_secs(1));
+    let lines = log.lines();
+    let start = of(&lines, "macro_start")[0];
+    assert_eq!(start["macro"], "75 Damage");
+    assert_eq!(start["untick_ms"], 1500);
+    let mut steps = Vec::new();
+    for line in &lines {
+        let on = |name: &str| line[name].as_bool().unwrap();
+        match line["event"].as_str().unwrap() {
+            "input" => {
+                let step = line["step"].as_str().unwrap();
+                steps.push((step, on("down"), ms(line)));
+            }
+            "block" if line["block"] == "7500" => {
+                assert_eq!(line["macro"], "75 Damage");
+                assert_eq!(line["source"], "macro");
+                steps.push(("7500", on("on"), ms(line)));
+            }
+            _ => {}
+        }
+    }
+    let names: Vec<_> = steps.iter().map(|(name, on, _)| (*name, *on)).collect();
+    let expected = [
+        // Duality is equipped, so the first click is on Lorentz Driver.
+        ("7500", true),
+        ("inventory", true),
+        ("inventory", false),
+        ("click", true),
+        ("click", false),
+        ("inventory", true),
+        ("inventory", false),
+        ("aim", true),
+        ("shot", true),
+        ("7500", false),
+        ("shot", false),
+        ("aim", false),
+        // The next round begins with Duality.
+        ("inventory", true),
+        ("inventory", false),
+        ("click", true),
+        ("click", false),
+        ("7500", true),
+        ("click", true),
+        ("click", false),
+    ];
+    assert!(names.starts_with(&expected), "{names:?}");
+    // The start is the tick, and later ticks come right before Lorentz Driver.
+    assert_eq!(steps[0].2, ms(start));
+    assert_eq!((steps[17].2 - steps[16].2).round(), 185.0);
+    let time = |step, on| steps.iter().find(|s| (s.0, s.1) == (step, on)).unwrap().2;
+    assert_eq!((time("7500", false) - time("shot", true)).round(), 50.0);
+    let closed = steps
+        .iter()
+        .rfind(|s| (s.0, s.1) == ("inventory", false) && s.2 < time("shot", true));
+    assert_eq!((time("7500", false) - closed.unwrap().2).round(), 1500.0);
+    assert_eq!(of(&lines, "macro_result")[0]["result"], "cancelled");
+}
+
+#[test]
+fn the_test_log_has_the_numbers_of_a_swap() {
+    let mut log = Logged::new(paced_settings());
+    let mut uploads = Uploads { sent: 700 };
+    uploads.report(&mut log.test);
+    log.test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    uploads.play(&mut log.test);
+    let text = log.test.snapshot().swap_result.clone().unwrap().text;
+    let lines = log.lines();
+    let start = of(&lines, "macro_start")[0];
+    for (name, value) in [
+        ("macro", "Loadout swap"),
+        ("profile", "1"),
+        ("end_on", "sent"),
+        ("pace", "sent"),
+    ] {
+        assert_eq!(start[name], value);
+    }
+    let result = of(&lines, "macro_result")[0];
+    assert_eq!(result["result"], "completed");
+    assert_eq!(result["text"], text);
+    for (name, value) in [
+        ("wanted", 3),
+        ("clicks", 4),
+        ("sent", 4),
+        ("confirmed", 4),
+        ("missed", 0),
+        ("counted", 3),
+        ("seen_at_watch_point", 0),
+    ] {
+        assert_eq!(result[name], value, "{name}");
+    }
+    let bytes = serde_json::json!([2500, 2600, 2700, 2800]);
+    assert_eq!(result["bytes_per_click"], bytes);
+    assert!(result["clicking_ms"].as_f64().unwrap() > 0.0);
+    // The swap holds 3074 upload from its start to its end.
+    let blocks = of(&lines, "block");
+    let blocks: Vec<_> = blocks.iter().map(|b| (&b["block"], &b["on"])).collect();
+    assert_eq!(blocks.len(), 2);
+    assert!(ms(start) <= ms(of(&lines, "block")[0]));
+    assert!(ms(of(&lines, "block")[1]) <= ms(result));
+
+    // One that cannot start has no numbers, not even those from before.
+    let mut log = Logged::new(paced_settings());
+    log.test.focus(false);
+    log.test.fire(KeyTarget::Swap(SwapProfileId::Numbered(0)));
+    let lines = log.lines();
+    assert!(of(&lines, "macro_start").is_empty());
+    let result = of(&lines, "macro_result")[0];
+    assert_eq!(result["result"], "focus lost");
+    assert!(result["clicks"].is_null() && result["duration_ms"].is_null());
+}
+
+#[test]
+fn the_test_log_has_blocks_windows_and_the_game() {
+    let mut log = Logged::new(swap_settings());
+    let test = &mut log.test;
+    test.fire(bind(ModuleId::Dl3074));
+    test.set(ModuleId::Dl3074, false);
+    test.fire(bind(ModuleId::Reinject3074));
+    for n in 0..40 {
+        test.ui(UiCommand::WindowChanged {
+            window: AppWindow::Overlay,
+            opened: n % 2 == 0,
+            reason: WindowReason::GameStarted,
+        });
+    }
+    test.ui(UiCommand::MainWindowFocus(true));
+    test.ui(UiCommand::MainWindowFocus(false));
+    test.world.get().game = GameState::default();
+    test.wait(LOOK_CLOSED);
+    test.world.get().game = GameState {
+        running: true,
+        window: Some(WINDOW),
+        ..GameState::default()
+    };
+    test.wait(LOOK_CLOSED);
+    let lines = log.lines();
+    let get = |event, name: &str| -> Vec<Value> {
+        let lines = of(&lines, event).into_iter();
+        lines.map(|line| line[name].clone()).collect()
+    };
+    assert_eq!(get("block", "block"), ["3074 DL", "3074 DL"]);
+    assert_eq!(get("block", "on"), [true, false]);
+    assert_eq!(get("block", "source"), ["keybind", "app window"]);
+    assert_eq!(get("module_used", "module"), ["Reinject"]);
+    // All of them, unlike on the Log page.
+    assert_eq!(get("window", "window").len(), 40);
+    assert_eq!(get("window", "reason")[0], "game started");
+    assert_eq!(get("limiter_window", "focused"), [true, false]);
+    assert_eq!(get("game", "running"), [false, true]);
+    assert_eq!(get("game", "window")[1], serde_json::json!([1920, 1080]));
+}
+
+#[test]
+fn nothing_about_the_user_gets_into_the_test_log() {
+    let mut settings = ready_settings();
+    settings.general.bungie_name = "Somebody#4321".into();
+    settings.general.background = Some(r"C:\Users\somebody\picture.png".into());
+    settings.swaps.quick_open.enabled = true;
+    let mut log = Logged::new(settings);
+    let test = &mut log.test;
+    let cursor = (54321, 65432);
+    for name in ["Q", "MouseRight", "F13"] {
+        for down in [true, false] {
+            let key = Key::from_name(name).unwrap();
+            let event = HotkeyEvent::Input { key, down, cursor };
+            test.controller.hotkey(event, test.now);
+        }
+    }
+    // The user holds the key that the macro wants.
+    test.world.get().user_holds.push("Space".into());
+    test.fire(bind(ModuleId::GroundSkate));
+    test.wait(Duration::from_secs(1));
+    test.engine(ProviderId::Tcp30k, packet(true, 100, PacketOutcome::Passed));
+    let text = log.text();
+    assert!(text.contains("GroundSkate"));
+    for secret in [
+        KEY,
+        "Somebody",
+        "4321",
+        "somebody",
+        "Users",
+        "54321",
+        "65432",
+        "\"Q\"",
+        "MouseRight",
+        "F13",
+        "Space",
+        "1.2.3",
+        "30000",
+    ] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+}
+
+#[test]
+fn a_test_log_that_cannot_be_written_stops_nothing() {
+    let mut settings = ready_settings();
+    settings.general.test_log = true;
+    // At once, and later.
+    for later in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let mut test = Test::with(settings.clone(), true, |fake| {
+            prepare(fake);
+            fake.test_log = later.then(|| file.join("log.jsonl"));
+        });
+        test.fire(bind(ModuleId::GroundSkate));
+        if later {
+            let start = Instant::now();
+            while !test.world.get().test_log_failed {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::yield_now();
+            }
+            test.controller.message(Message::TestLogFailed, test.now);
+        }
+        assert!(test.controller.test_log.is_none());
+        assert!(test.running(MacroId::GroundSkate));
+        test.wait(Duration::from_secs(1));
+        assert!(!test.running(MacroId::GroundSkate));
+        let presses = test.calls();
+        let presses = presses.iter().filter(|c| c.starts_with("press"));
+        assert_eq!(presses.count(), 5);
+
+        // Said once, and the switch goes off.
+        test.controller.message(Message::TestLogFailed, test.now);
+        assert!(test.shared.take_events().contains(&AppEvent::TestLogFailed));
+        let row = |row: &LogRow| (row.name.clone(), row.change, row.cause);
+        let rows: Vec<_> = test.snapshot().log.iter().map(row).collect();
+        let about = ("Test log".to_owned(), LogChange::Off, LogCause::WriteError);
+        assert_eq!(rows.iter().filter(|row| **row == about).count(), 1);
+        assert!(!test.controller.settings.general.test_log);
+    }
 }

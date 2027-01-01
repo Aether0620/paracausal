@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use limiter_core::{Command, ProviderId, Snapshot};
 use limiter_macros::{Event, GunSearch, ImageArea, Input, Point, Rgb, SampleArea, SlotSearch};
@@ -15,6 +15,7 @@ use limiter_net::NetEvent;
 use limiter_platform::hotkeys::Binding;
 
 use crate::map::MacroId;
+use crate::test_log::TestLog;
 
 /// An error as text for the user.
 pub type Outcome<T = ()> = Result<T, String>;
@@ -40,6 +41,8 @@ pub enum Message {
     Bungie(BungieState),
     /// Bungie's pictures of the guns, or why there are none.
     GunIcons(Outcome<GunPictures>),
+    /// The test log cannot be written.
+    TestLogFailed,
     /// Something failed in the background.
     Problem(String),
     /// Shut down.
@@ -125,6 +128,12 @@ pub trait World: Send {
     fn create_backup(&mut self, settings: &Settings) -> Outcome;
     fn restore_backup(&mut self, name: &str) -> Outcome<Settings>;
     fn open_backups(&mut self) -> Outcome;
+    /// Goes on with the test log of this start of the app. If that fails later,
+    /// there is a [`Message::TestLogFailed`].
+    fn start_test_log(&mut self) -> Outcome<TestLog>;
+    fn open_test_logs(&mut self) -> Outcome;
+    /// The time at this moment, for the test log.
+    fn now(&self) -> Instant;
     fn crash_logs(&mut self) -> Vec<CrashLog>;
 
     /// The picture the user took of a gun.

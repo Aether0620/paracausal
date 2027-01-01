@@ -1,6 +1,6 @@
 [package]
 name = "limiter-ui"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "egui main window, overlay and crosshair for limiter"

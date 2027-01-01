@@ -15,6 +15,7 @@ mod pages;
 mod status;
 mod theme;
 mod widgets;
+mod window;
 
 pub use app::{native_options, run, UiApp};
 pub use backend::{Backend, Waker};

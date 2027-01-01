@@ -15,8 +15,10 @@ use limiter_model::{
     BindAction, Chord, DestinyKeys, FoundKey, GameKey, Gun, GunPicture, KeyTarget, OffSword, Port,
     Settings, SwapEnd, SwapPace, SwapProfileId, GUN_PICTURE_SIZE,
 };
+use serde_json::Value;
 
 use crate::map;
+use crate::test_log::Fields;
 
 /// What macros need to know besides the settings.
 #[derive(Debug, Default)]
@@ -401,6 +403,67 @@ pub fn swap(settings: &Settings, id: SwapProfileId) -> SwapProfile {
         SwapProfileId::Numbered(_) => profile,
         SwapProfileId::Skip => profile.without_ports(),
     }
+}
+
+/// How a swap runs, for the test log.
+pub fn swap_for_test_log(profile: &SwapProfile) -> Fields {
+    let millis = |time: Duration| time.as_millis() as u64;
+    let mut fields: Fields = match profile.end_on {
+        EndOn::Swaps { count } => vec![("end_on", "swaps".into()), ("wanted", count.into())],
+        EndOn::Time { duration } => vec![
+            ("end_on", "time".into()),
+            ("time_ms", millis(duration).into()),
+        ],
+        EndOn::Sent { count, at_most } => vec![
+            ("end_on", "sent".into()),
+            ("wanted", count.into()),
+            ("at_most_ms", millis(at_most).into()),
+        ],
+    };
+    let pace = match profile.pace {
+        Pace::Sent => "sent",
+        Pace::Applied => "applied",
+        Pace::Fixed => "fixed",
+    };
+    fields.extend([
+        ("pace", pace.into()),
+        ("click_delay_ms", millis(profile.click_delay).into()),
+        ("watch_tolerance", profile.watch_tolerance.into()),
+    ]);
+    fields
+}
+
+pub fn ground_skate_for_test_log(settings: &Settings) -> Fields {
+    let s = &settings.modules.ground_skate;
+    let off_to = match s.swap_off_to {
+        OffSword::Kinetic => "kinetic",
+        OffSword::Energy => "energy",
+    };
+    vec![
+        ("swap_to_sword", s.swap_to_sword.into()),
+        ("swap_off_sword", s.swap_off_sword.into()),
+        ("swap_off_to", off_to.into()),
+    ]
+}
+
+/// The settings that matter for tests in the game. Named one by one, so that
+/// nothing about the user gets in.
+pub fn for_test_log(settings: &Settings) -> Value {
+    let object = |fields: Fields| -> Value {
+        let fields = fields.into_iter().map(|(name, v)| (name.to_owned(), v));
+        Value::Object(fields.collect())
+    };
+    let swaps = SwapProfileId::ALL.map(|id| {
+        let mut fields = vec![("profile", id.label().into())];
+        fields.extend(swap_for_test_log(&swap(settings, id)));
+        object(fields)
+    });
+    let untick = settings.modules.p7500.damage_75_untick_ms;
+    object(vec![
+        ("swaps", swaps.to_vec().into()),
+        ("damage_75_untick_ms", untick.into()),
+        ("ground_skate", object(ground_skate_for_test_log(settings))),
+    ])
 }
 
 #[cfg(test)]

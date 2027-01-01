@@ -1,5 +1,6 @@
 //! The Windows side of the limiter: freezing and focusing the game, global
-//! hotkeys, sending input, reading game pixels, sounds, AutoHotkey scripts and
+//! hotkeys, sending input, raw mouse movement, reading game pixels, what
+//! Spotify plays, sounds, AutoHotkey scripts and
 //! settings files.
 //!
 //! The app must call [`suspend::run_watchdog_if_requested`] first in `main`.
@@ -17,6 +18,8 @@ pub mod game;
 pub mod hotkeys;
 pub mod input;
 pub mod keys;
+pub mod media;
+pub mod mouse_raw;
 pub mod screen;
 pub mod secret;
 pub mod sound;

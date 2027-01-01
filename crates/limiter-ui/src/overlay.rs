@@ -11,22 +11,24 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     pos2, vec2, Align2, Color32, Context, CursorIcon, FontId, Key, Painter, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId,
 };
 use limiter_model::{
-    key_label, AppSnapshot, BadgePosition, Direction, Level, MacroStatus, ModuleId, ModuleState,
-    Notification, Port, ScreenRect, Settings, TimerState, WidgetId, WidgetSettings, WIDGET_SCALE,
+    key_label, AppSnapshot, AppWindow, BadgePosition, Direction, Level, MacroStatus, ModuleId,
+    ModuleState, Notification, Port, ScreenRect, Settings, TimerState, WidgetId, WidgetSettings,
+    WindowReason, WIDGET_SCALE,
 };
 
 use crate::backend::Backend;
 use crate::crosshair;
 use crate::icons::{direction_arrows, Icon};
 use crate::images::Images;
-use crate::pages::run::RunWindow;
+use crate::pages::run::{run_viewport, RunWindow};
 use crate::theme::{
     mono, mono_bold, semibold, ui_font, Accent, WidgetColors, BG, DIVIDER, HINT, TEXT, VALUE,
 };
 use crate::widgets::{accent_button_at, bytes, clock, clock_tenths};
+use crate::window::Window;
 
 pub fn overlay_viewport() -> ViewportId {
     ViewportId::from_hash_of("limiter overlay")
@@ -47,49 +49,37 @@ pub struct Shared {
     pub moved: Mutex<Vec<(WidgetId, WidgetSettings)>>,
     /// The window with the details of a run.
     pub run: Mutex<RunWindow>,
+    pub(crate) run_window: Window,
     overlay: OverlayWindow,
     crosshair: OverlayWindow,
+    /// What the overlay and the crosshair depended on in the last root frame.
+    wanted: Mutex<Wanted>,
 }
 
-/// What is known about the overlay or the crosshair window.
-#[derive(Default)]
+/// The overlay or the crosshair window.
 struct OverlayWindow {
-    /// Last hide-from-recordings state sent to the window. `None` until a new
-    /// window was painted for the first time.
-    protected: Mutex<Option<bool>>,
-    /// Windows no longer gives it a frame.
-    frameless: AtomicBool,
+    window: Window,
     /// Something is on it, or is about to be.
     drawn: AtomicBool,
 }
 
 impl OverlayWindow {
-    /// Call on every root frame while the window should exist.
-    fn open(&self, ctx: &Context, id: ViewportId) {
-        if lock(&self.protected).is_none() {
-            // The first frame also sets the window up, even if it stays empty.
-            ctx.request_repaint_of(id);
+    fn new(kind: AppWindow) -> Self {
+        Self {
+            window: Window::new(kind),
+            drawn: AtomicBool::new(false),
         }
     }
 
-    fn closed(&self) {
-        *lock(&self.protected) = None;
-        self.frameless.store(false, Ordering::SeqCst);
+    fn close(&self, shared: &Shared, reason: WindowReason) {
+        self.window.close(&*shared.backend, reason);
         self.drawn.store(false, Ordering::SeqCst);
     }
 
     /// Call at the start of every frame of the window.
-    fn set_up(&self, ctx: &Context, shared: &Shared, name: &str) {
-        if !self.frameless.load(Ordering::SeqCst) {
-            let done = shared.backend.remove_frame(&title(name));
-            self.frameless.store(done, Ordering::SeqCst);
-        }
-        let wanted = shared.settings().overlay.hide_from_recordings;
-        let mut last = lock(&self.protected);
-        if *last != Some(wanted) {
-            ctx.send_viewport_cmd(ViewportCommand::ContentProtected(wanted));
-            *last = Some(wanted);
-        }
+    fn set_up(&self, ctx: &Context, shared: &Shared) {
+        let protect = shared.settings().overlay.hide_from_recordings;
+        self.window.paint(ctx, &*shared.backend, true, protect);
     }
 
     /// Runs `draws` to find out whether this frame shows anything. Until then
@@ -121,8 +111,22 @@ impl Shared {
             editing: AtomicBool::new(false),
             moved: Mutex::default(),
             run: Mutex::default(),
-            overlay: OverlayWindow::default(),
-            crosshair: OverlayWindow::default(),
+            run_window: Window::new(AppWindow::Run),
+            overlay: OverlayWindow::new(AppWindow::Overlay),
+            crosshair: OverlayWindow::new(AppWindow::Crosshair),
+            wanted: Mutex::default(),
+        }
+    }
+
+    /// Looks after the windows. Call at the start of every root frame, also
+    /// while the main window is minimised.
+    pub(crate) fn check_windows(&self, ctx: &Context, now: Instant) {
+        for (window, id) in [
+            (&self.overlay.window, overlay_viewport()),
+            (&self.crosshair.window, crosshair_viewport()),
+            (&self.run_window, run_viewport()),
+        ] {
+            window.check(ctx, id, &*self.backend, now);
         }
     }
 
@@ -152,6 +156,59 @@ impl Shared {
 }
 
 // ---- Windows ----
+
+/// What decides whether the overlay and the crosshair have a window. Tells why
+/// that changed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wanted {
+    editing: bool,
+    running: bool,
+    paused: bool,
+}
+
+impl Wanted {
+    pub fn new(snapshot: &AppSnapshot, editing: bool) -> Self {
+        Self {
+            editing,
+            running: snapshot.game.running,
+            paused: game_paused(snapshot),
+        }
+    }
+
+    /// Why the overlay was opened, if that is new.
+    fn opens(self, before: Self) -> WindowReason {
+        if self.editing && !before.editing {
+            WindowReason::Editing
+        } else if self.running && !before.running {
+            WindowReason::GameStarted
+        } else if self.paused && !before.paused {
+            WindowReason::GamePaused
+        } else {
+            WindowReason::TurnedOn
+        }
+    }
+
+    /// Why it was closed.
+    fn closes(self, before: Self) -> WindowReason {
+        if before.editing && !self.editing {
+            WindowReason::EditingDone
+        } else if before.running && !self.running {
+            WindowReason::GameClosed
+        } else if before.paused && !self.paused {
+            WindowReason::PauseEnded
+        } else {
+            WindowReason::TurnedOff
+        }
+    }
+
+    /// Only the game matters for the crosshair.
+    fn of_crosshair(self) -> Self {
+        Self {
+            running: self.running,
+            ..Self::default()
+        }
+    }
+}
 
 /// Which overlay windows should exist, and where, in points.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -197,26 +254,30 @@ impl Windows {
     }
 
     /// Opens, updates or closes the windows. Call on every root frame.
-    pub fn show(self, ctx: &Context, shared: &Arc<Shared>) {
+    pub fn show(self, ctx: &Context, shared: &Arc<Shared>, wanted: Wanted) {
+        let before = std::mem::replace(&mut *lock(&shared.wanted), wanted);
         if let Some(rect) = self.overlay {
             let builder = window(OVERLAY, rect).with_mouse_passthrough(!shared.is_editing());
-            shared.overlay.open(ctx, overlay_viewport());
+            let (id, reason) = (overlay_viewport(), wanted.opens(before));
+            let builder = shared.overlay.window.open(ctx, id, builder, reason);
             let state = shared.clone();
-            ctx.show_viewport_deferred(overlay_viewport(), builder, move |ui, _| {
+            ctx.show_viewport_deferred(id, builder, move |ui, _| {
                 paint_window(ui, &state, overlay_viewport());
             });
         } else {
-            shared.overlay.closed();
+            shared.overlay.close(shared, wanted.closes(before));
         }
+        let (wanted, before) = (wanted.of_crosshair(), before.of_crosshair());
         if let Some(rect) = self.crosshair {
             let builder = window(CROSSHAIR, rect).with_mouse_passthrough(true);
-            shared.crosshair.open(ctx, crosshair_viewport());
+            let (id, reason) = (crosshair_viewport(), wanted.opens(before));
+            let builder = shared.crosshair.window.open(ctx, id, builder, reason);
             let state = shared.clone();
-            ctx.show_viewport_deferred(crosshair_viewport(), builder, move |ui, _| {
+            ctx.show_viewport_deferred(id, builder, move |ui, _| {
                 paint_window(ui, &state, crosshair_viewport());
             });
         } else {
-            shared.crosshair.closed();
+            shared.crosshair.close(shared, wanted.closes(before));
         }
     }
 }
@@ -246,10 +307,10 @@ fn window(name: &str, rect: Rect) -> ViewportBuilder {
 /// A frame of the overlay or the crosshair window.
 pub(crate) fn paint_window(ui: &mut Ui, shared: &Shared, id: ViewportId) {
     if id == overlay_viewport() {
-        shared.overlay.set_up(ui.ctx(), shared, OVERLAY);
+        shared.overlay.set_up(ui.ctx(), shared);
         show_overlay(ui, shared);
     } else {
-        shared.crosshair.set_up(ui.ctx(), shared, CROSSHAIR);
+        shared.crosshair.set_up(ui.ctx(), shared);
         show_crosshair(ui, shared);
     }
 }

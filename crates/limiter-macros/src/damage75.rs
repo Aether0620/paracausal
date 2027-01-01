@@ -1,14 +1,14 @@
 //! 75 Damage: swaps between Duality and Lorentz Driver with 7500 held, and
 //! shoots just before 7500 lets go.
 //!
-//! One round: open the inventory, see that Duality is equipped, find Lorentz Driver
-//! and rest the mouse on it, tick 7500, click, close the inventory, aim,
-//! shoot, untick 7500. The shorter 7500 is held, the more reliably the shot counts, so
-//! every look at the screen comes before the tick, and so does the wait for the user to
-//! let go of the left button before the click. The game only hears of the swap after the
-//! shot, so whether Lorentz Driver was really equipped shows when the inventory opens
-//! again. A round only counts if it was. After any step that did not work, the ports are
-//! released and everything starts again from Duality.
+//! One round: open the inventory, equip Duality, tick 7500 as soon as it is, click
+//! Lorentz Driver, close the inventory, aim, shoot, untick 7500. The game only hears of
+//! the swap after the shot. The first round ticks 7500 at the start.
+//!
+//! The steps, their order and their times are those of preview 3, which works in the
+//! game. Later versions checked more and ticked later, and weapon models stopped
+//! loading after a few rounds. Why is not known, so nothing here may be added to a
+//! normal round; `tests/damage75.rs` has the whole list of actions.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,18 +42,11 @@ const HOVER: Duration = ms(25);
 const GIVE_UP: Duration = ms(3000);
 /// No gun in the slot for this long: the key press may have been missed.
 const PRESS_AGAIN: Duration = ms(1500);
-/// Neither gun in the slot for this long: another one may be equipped, and Duality
-/// beside it. And how long to look for it there before the key is pressed again.
-const OTHER_GUN: Duration = ms(900);
-const OTHER_GUN_LOOK: Duration = ms(1000);
-/// How long to wait for the user to let go of the left button before a click or a
-/// shot.
-const LEFT_WAIT: Duration = ms(2000);
-/// This many failures in a row end it.
-const FAILURES: u32 = 5;
-/// After a shot Lorentz Driver should be in the slot. How long it can still be
-/// Duality before the swap has failed.
+/// After a shot Lorentz Driver should be in the slot. How long to doubt that it
+/// is Duality.
 const DOUBT: Duration = ms(1000);
+/// This many shots in a row without a swap end it.
+const FAILED_SWAPS: u32 = 3;
 /// When to look for a covered icon, in the slot and beside it.
 const COVERED_SLOT: Duration = ms(750);
 const COVERED_GUNS: Duration = ms(250);
@@ -64,8 +57,6 @@ const ON_GUN: Duration = ms(150);
 /// click again.
 const AFTER_CLICK: Duration = ms(600);
 const CLICK_AGAIN: Duration = ms(1000);
-/// Before the button goes down on a gun, and from the tick of 7500 to the click on
-/// Lorentz Driver: the click must not get out before 7500 is held.
 const BEFORE_CLICK: Duration = ms(35);
 const CLICK: Duration = ms(25);
 /// The menu takes this long to close.
@@ -92,8 +83,7 @@ pub struct Damage75Config {
     pub lorentz: Vec<GunIcon>,
     /// From the inventory key coming up, which closes the inventory, until 7500
     /// unticks. 1500 ms by default. Kept from [`MIN_UNTICK_AFTER`] to
-    /// [`MAX_UNTICK_AFTER`]. The shot comes 50 ms before that. Both come later if the
-    /// user holds the left button.
+    /// [`MAX_UNTICK_AFTER`]. The shot comes 50 ms before that.
     pub untick_after: Duration,
 }
 
@@ -133,7 +123,7 @@ enum Click {
     Duality,
     /// The same again, because the first did nothing.
     DualityAgain,
-    /// On Lorentz Driver. 7500 is ticked just before it.
+    /// On Lorentz Driver, with 7500 ticked.
     Lorentz,
 }
 
@@ -142,9 +132,11 @@ enum Step {
     Idle,
     /// Until the hotkey comes up.
     KeyUp,
-    /// The inventory key is down.
+    /// The inventory key is down. `since` is when looking at the slot started, if
+    /// it did.
     Opening {
         until: Instant,
+        since: Option<Instant>,
     },
     /// Looking for the equipped gun.
     Slot {
@@ -160,17 +152,10 @@ enum Step {
     Guns {
         since: Instant,
     },
-    /// The mouse is about to press. With 7500 ticked if it is for Lorentz Driver.
+    /// The mouse is about to press.
     Aimed {
         at: Area,
         until: Instant,
-        click: Click,
-    },
-    /// The user holds the left button, so a click would do nothing. 7500 is not ticked.
-    Waiting {
-        at: Area,
-        /// When the click was due.
-        since: Instant,
         click: Click,
     },
     /// The mouse button is down.
@@ -193,10 +178,6 @@ enum Step {
     },
     Aiming {
         until: Instant,
-    },
-    /// The user holds the left button, so the game would not see the shot.
-    Blocked {
-        since: Instant,
     },
     Shooting {
         until: Instant,
@@ -235,7 +216,7 @@ pub struct Damage75 {
     core: Core,
     config: Damage75Config,
     /// The looks of Duality and Lorentz Driver, and those that have matched in this
-    /// try. Then only those are looked for.
+    /// run. Then only those are looked for.
     icons: Arc<[Vec<GunIcon>; 2]>,
     looks: [Option<usize>; 2],
     step: Step,
@@ -244,20 +225,12 @@ pub struct Damage75 {
     /// After an opening press and whenever a gun shows. Not after a second press
     /// for the same opening: that may just as well have closed it.
     inventory_open: bool,
-    /// Whether the inventory key was pressed a second time for this opening.
-    pressed_again: bool,
-    /// Where the slot is in the last picture.
-    slot: Option<Area>,
-    /// The equipped gun, if it is one of the two, and where it is.
-    equipped: Option<(Option<Gun>, Area)>,
-    /// There was a shot, so Lorentz Driver has to be in the slot now.
-    expected: bool,
+    /// The equipped gun and where it is.
+    equipped: Option<(Gun, Area)>,
     /// Since when the slot shows Duality although it should not.
     doubt: Option<Instant>,
-    /// Tries in a row that did not work.
-    failures: u32,
-    /// Whether the user holds the left button.
-    left_down: bool,
+    /// Shots in a row after which it still was Duality.
+    failed_swaps: u32,
     /// The best similarity of each gun in this step, in thousandths.
     scores: [i32; 2],
 
@@ -274,8 +247,6 @@ pub struct Damage75 {
     /// The first click on Duality, and whether there was a second one.
     clicked_at: Option<Instant>,
     clicked_again: bool,
-    /// Duality was no longer in its place at the last look.
-    gone: bool,
 
     release_7500: Option<Instant>,
     release_3074: Option<Instant>,
@@ -295,13 +266,9 @@ impl Damage75 {
             started: None,
             shots: 0,
             inventory_open: false,
-            pressed_again: false,
-            slot: None,
             equipped: None,
-            expected: false,
             doubt: None,
-            failures: 0,
-            left_down: false,
+            failed_swaps: 0,
             scores: [0, 0],
             look: None,
             next: None,
@@ -310,7 +277,6 @@ impl Damage75 {
             beside: None,
             clicked_at: None,
             clicked_again: false,
-            gone: false,
             release_7500: None,
             release_3074: None,
             key_up: None,
@@ -335,7 +301,7 @@ impl Damage75 {
     pub fn hotkey(&mut self, down: bool, now: Instant) -> Vec<Action> {
         if !down {
             if self.step == Step::KeyUp {
-                self.open(false, now);
+                self.open(None, now);
             }
         } else if !self.core.running() {
             self.begin(now);
@@ -364,47 +330,12 @@ impl Damage75 {
             self.step = Step::KeyUp;
             self.started = Some(now);
             self.shots = 0;
-            self.failures = 0;
-            self.forget();
-            // The user may have ticked it. The checks come first.
-            self.untick();
-        }
-    }
-
-    /// Forgets what this try has found out.
-    fn forget(&mut self) {
-        self.looks = [None, None];
-        self.equipped = None;
-        self.expected = false;
-        self.doubt = None;
-        self.beside = None;
-    }
-
-    /// A step did not work: releases everything, and starts again from Duality, or
-    /// gives up after too many times.
-    fn fail(&mut self, what: &str, now: Instant) {
-        self.failures += 1;
-        if self.failures >= FAILURES {
-            let text = format!(
-                "75 Damage stopped after {FAILURES} failures in a row. The last one: {what}."
-            );
-            self.finish(EndReason::TimedOut, text, now);
-            return;
-        }
-        for input in [LEFT, RIGHT, self.config.inventory] {
-            self.core.release(input);
-        }
-        self.untick();
-        self.free_3074();
-        let number = self.failures + 1;
-        self.core
-            .say(format!("75 Damage: try {number} of {FAILURES}. {what}."));
-        self.forget();
-        if self.inventory_open {
-            self.pressed_again = false;
-            self.look_for(Step::Slot { since: now }, now);
-        } else {
-            self.open(false, now);
+            self.looks = [None, None];
+            self.equipped = None;
+            self.doubt = None;
+            self.failed_swaps = 0;
+            self.beside = None;
+            self.tick();
         }
     }
 
@@ -415,8 +346,6 @@ impl Damage75 {
         self.step = Step::Idle;
         self.started = None;
         self.look = None;
-        // The app says it again at the next start.
-        self.left_down = false;
         self.release_7500 = None;
         self.release_3074 = None;
         if std::mem::take(&mut self.inventory_open) && self.core.focused() == Some(true) {
@@ -470,14 +399,13 @@ impl Damage75 {
 
     // ---- Steps ----
 
-    /// Presses the inventory key, perhaps for the second time.
-    fn open(&mut self, again: bool, now: Instant) {
+    /// Presses the inventory key. `since` is for a second try.
+    fn open(&mut self, since: Option<Instant>, now: Instant) {
         self.core.press_if_up(self.config.inventory);
-        self.inventory_open = !again;
-        self.pressed_again = again;
+        self.inventory_open = since.is_none();
         self.look = None;
         let until = after(now, KEY_HOLD);
-        self.step = Step::Opening { until };
+        self.step = Step::Opening { until, since };
     }
 
     fn look_for(&mut self, step: Step, first: Instant) {
@@ -485,7 +413,6 @@ impl Damage75 {
         self.look = None;
         self.blind = false;
         self.unsure = None;
-        self.gone = false;
         self.scores = [0, 0];
         self.next = Some(first);
     }
@@ -499,8 +426,17 @@ impl Damage75 {
 
     fn hovered(&mut self, at: Area, then: Then, now: Instant) {
         match then {
-            Then::Find => self.look_for(Step::Guns { since: now }, now),
-            Then::Click(click) => self.aim(at, click, now),
+            Then::Find => {
+                if self.equipped.is_some_and(|(gun, _)| gun == Gun::Duality) {
+                    self.tick();
+                }
+                self.look_for(Step::Guns { since: now }, now);
+            }
+            Then::Click(click) => {
+                self.core.push(Action::MoveMouse(at.center()));
+                let until = after(now, BEFORE_CLICK);
+                self.step = Step::Aimed { at, until, click };
+            }
             Then::Check => {
                 let since = self.clicked_at.unwrap_or(now);
                 self.look_for(Step::Leaving { at, since }, now);
@@ -528,47 +464,22 @@ impl Damage75 {
         }
     }
 
-    /// The slot shows this gun, or another one.
-    fn equipped(&mut self, gun: Option<Gun>, at: Area, now: Instant) {
+    /// The slot shows this gun.
+    fn equipped(&mut self, gun: Gun, at: Area, now: Instant) {
         self.doubt = None;
-        self.expected = false;
+        self.inventory_open = true;
         self.equipped = Some((gun, at));
-        // Also if the user has ticked it.
-        self.untick();
+        if gun == Gun::Lorentz {
+            self.untick();
+        }
         self.hover(at, ON_SLOT, Then::Find, now);
     }
 
     /// Duality has left its place, and Lorentz Driver is there now.
     fn duality_equipped(&mut self, at: Area, now: Instant) {
         self.look = None;
+        self.tick();
         self.hover(at, ON_GUN, Then::Click(Click::Lorentz), now);
-    }
-
-    /// Gets ready to press the button, once the user does not hold it. This is the
-    /// only place that ticks 7500.
-    fn aim(&mut self, at: Area, click: Click, now: Instant) {
-        self.core.push(Action::MoveMouse(at.center()));
-        let until = after(now, BEFORE_CLICK);
-        if self.left_down {
-            self.wait(at, click, until, now);
-            return;
-        }
-        if click == Click::Lorentz {
-            self.tick();
-        }
-        self.step = Step::Aimed { at, until, click };
-    }
-
-    /// Waits for the user to let go of the left button, without 7500. The click was
-    /// due at `due`.
-    fn wait(&mut self, at: Area, click: Click, due: Instant, now: Instant) {
-        self.untick();
-        self.next = Some(after(now, HOVER));
-        self.step = Step::Waiting {
-            at,
-            since: due,
-            click,
-        };
     }
 
     // ---- Looking ----
@@ -598,15 +509,17 @@ impl Damage75 {
     }
 
     fn search(&mut self, image: &Arc<ScreenImage>, covered: bool) {
-        self.slot = ImageArea::EnergyIcon.area(image.game());
         let beside = self.beside.map(|found| found.at);
         let (part, only, near, only_near) = match self.step {
             Step::Slot { .. } => {
                 let near = self.equipped.map(|(_, slot)| slot);
                 (ImageArea::EnergySlot, None, near, false)
             }
-            Step::Guns { .. } => (ImageArea::EnergyGuns, Some(self.wanted()), beside, false),
-            Step::Leaving { at, .. } => (ImageArea::EnergyGuns, None, Some(at), true),
+            Step::Guns { .. } => {
+                let wanted = self.equipped.map(|(gun, _)| gun.other());
+                (ImageArea::EnergyGuns, wanted, beside, false)
+            }
+            Step::Leaving { at, .. } => (ImageArea::EnergyGuns, Some(Gun::Duality), Some(at), true),
             _ => return,
         };
         let id = self.core.search_image(GunSearch {
@@ -622,58 +535,72 @@ impl Damage75 {
         self.look = Some((id, covered));
     }
 
-    /// The gun to look for beside the slot.
-    fn wanted(&self) -> Gun {
-        match self.equipped {
-            Some((Some(Gun::Duality), _)) => Gun::Lorentz,
-            _ => Gun::Duality,
-        }
-    }
-
     /// Takes the result of a look. `None` if the screen could not be read.
     fn seen(&mut self, seen: Option<GunsSeen>, now: Instant) {
         self.look = None;
         self.blind = seen.is_none();
-        let before = self.unsure.take();
-        let Some(seen) = seen else { return };
-        let both = [seen.duality, seen.lorentz];
-        for (best, gun) in self.scores.iter_mut().zip(both) {
-            *best = gun.score.max(*best);
+        if let Some(seen) = &seen {
+            for (best, gun) in self.scores.iter_mut().zip([seen.duality, seen.lorentz]) {
+                *best = gun.score.max(*best);
+            }
         }
-        let find = |gun: Gun| {
-            let covered = seen.covered;
-            let GunSeen { area, look, .. } = both[gun as usize];
-            area.map(|at| Found {
-                gun,
-                at,
-                look,
-                covered,
-            })
-        };
-        match self.step {
-            Step::Slot { since } => {
-                let best = if seen.duality.score >= seen.lorentz.score {
-                    find(Gun::Duality).or(find(Gun::Lorentz))
-                } else {
-                    find(Gun::Lorentz).or(find(Gun::Duality))
+        let best = seen.and_then(|seen| {
+            let guns = [(Gun::Duality, seen.duality), (Gun::Lorentz, seen.lorentz)];
+            let found = |(gun, GunSeen { score, look, area })| {
+                let covered = seen.covered;
+                let found = |at| Found {
+                    gun,
+                    at,
+                    look,
+                    covered,
                 };
-                match best {
-                    Some(found) => self.in_the_slot(found, before, now),
-                    None if !self.expected && now >= since + OTHER_GUN => {
-                        // The guns beside it only show with the mouse on the slot.
-                        if let Some(slot) = self.slot {
-                            self.equipped(None, slot, now);
-                        }
-                    }
-                    None => {}
+                area.map(|at| (score, found(at)))
+            };
+            let all = guns.into_iter().filter_map(found);
+            all.max_by_key(|(score, _)| *score).map(|(_, found)| found)
+        });
+        let before = self.unsure.take();
+        match self.step {
+            Step::Slot { .. } => {
+                let Some(found) = best else { return };
+                if found.covered && !before.is_some_and(|before| found.confirms(before)) {
+                    self.unsure = Some(found);
+                    return;
                 }
+                if self.shots > 0 && found.gun == Gun::Duality {
+                    let since = *self.doubt.get_or_insert(now);
+                    if now < since + DOUBT {
+                        self.unsure = Some(found);
+                        return;
+                    }
+                    self.failed_swaps += 1;
+                    if self.failed_swaps >= FAILED_SWAPS {
+                        // A gun shows, so it is open. This closes it.
+                        self.inventory_open = true;
+                        let text = format!(
+                            "75 Damage stopped: Lorentz Driver was not equipped after \
+                             {FAILED_SWAPS} shots in a row. Check that it is beside Duality in \
+                             the energy slot and keep your hands off the mouse."
+                        );
+                        self.finish(EndReason::TimedOut, text, now);
+                        return;
+                    }
+                    self.core.say(
+                        "75 Damage: the last shot did not count, Lorentz Driver was not \
+                         equipped. Trying again.",
+                    );
+                } else {
+                    self.failed_swaps = 0;
+                }
+                self.remember(found);
+                self.equipped(found.gun, found.at, now);
             }
             Step::Guns { .. } => {
-                let Some((_, slot)) = self.equipped else {
+                let Some((gun, slot)) = self.equipped else {
                     return;
                 };
-                let beside = |found: &Found| !found.at.overlaps(slot);
-                let Some(found) = find(self.wanted()).filter(beside) else {
+                let beside = |found: &Found| found.gun == gun.other() && !found.at.overlaps(slot);
+                let Some(found) = best.filter(beside) else {
                     return;
                 };
                 if !before.is_some_and(|before| found.confirms(before)) {
@@ -690,48 +617,17 @@ impl Damage75 {
                 self.hover(found.at, ON_GUN, Then::Click(click), now);
             }
             Step::Leaving { at, since } => {
-                let there = |gun: Gun| find(gun).is_some_and(|found| found.at.overlaps(at));
-                if there(Gun::Duality) {
-                    self.gone = false;
-                    if now >= since + CLICK_AGAIN && !self.clicked_again {
-                        self.clicked_again = true;
-                        self.hovered(at, Then::Click(Click::DualityAgain), now);
-                    }
-                } else if there(Gun::Lorentz) {
-                    // They have changed places.
+                // Not knowing is not the same as gone.
+                let there = best.is_some_and(|found| found.gun == Gun::Duality);
+                if !there && !self.blind {
                     self.duality_equipped(at, now);
-                } else if std::mem::replace(&mut self.gone, true) {
-                    // Another gun was equipped, or something is in the way. The slot
-                    // has to show it.
-                    self.look_for(Step::Slot { since: now }, now);
+                } else if now >= since + CLICK_AGAIN && !self.clicked_again {
+                    self.clicked_again = true;
+                    self.hovered(at, Then::Click(Click::DualityAgain), now);
                 }
             }
             _ => {}
         }
-    }
-
-    /// One of the two guns is in the slot.
-    fn in_the_slot(&mut self, found: Found, before: Option<Found>, now: Instant) {
-        self.inventory_open = true;
-        if found.covered && !before.is_some_and(|before| found.confirms(before)) {
-            self.unsure = Some(found);
-            return;
-        }
-        if self.expected {
-            if found.gun == Gun::Duality {
-                let since = *self.doubt.get_or_insert(now);
-                self.unsure = Some(found);
-                if now >= since + DOUBT {
-                    let what = "Lorentz Driver was not equipped, Duality still was after the shot";
-                    self.fail(what, now);
-                }
-                return;
-            }
-            // The last round has worked.
-            self.failures = 0;
-        }
-        self.remember(found);
-        self.equipped(Some(found.gun), found.at, now);
     }
 
     /// Only looks for this look of the gun from now on.
@@ -741,73 +637,68 @@ impl Damage75 {
         }
     }
 
-    /// The best similarity of this gun in this step, or of both.
-    fn best(&self, only: Option<Gun>) -> String {
-        let [duality, lorentz] = self.scores;
-        let (name, score) = match only {
-            Some(Gun::Duality) => ("Duality", duality),
-            Some(Gun::Lorentz) => ("Lorentz Driver", lorentz),
-            None if duality >= lorentz => ("Duality", duality),
-            None => ("Lorentz Driver", lorentz),
-        };
+    /// The best similarity of this gun in this step.
+    fn best(&self, gun: Gun) -> String {
         #[allow(clippy::cast_possible_truncation)]
         let needed = (WHOLE_MIN * 100.0).round() as i32;
-        let score = score.max(0) / 10;
-        format!("best match {name} with {score} %, {needed} % needed")
+        let score = self.scores[gun as usize].max(0) / 10;
+        format!(
+            "best match {} with {score} %, {needed} % needed",
+            gun.name()
+        )
     }
 
-    /// Gives up on a step that takes too long.
+    /// Gives up on a look that takes too long.
     fn too_long(&mut self, now: Instant) {
-        let what = match self.step {
-            Step::Slot { since } if now >= since + PRESS_AGAIN && !self.pressed_again => {
-                self.open(true, now);
+        let (since, missing) = match (self.step, self.equipped) {
+            (Step::Slot { since }, _) => (since, None),
+            (Step::Guns { since }, Some((gun, _))) => (since, Some(gun.other())),
+            (Step::Leaving { at, since }, _) => {
+                if now >= since + GIVE_UP {
+                    // Perhaps it only looks as if it is still there.
+                    self.core.say(
+                        "75 Damage: Duality may not be equipped, the click on it did not \
+                         show. Going on.",
+                    );
+                    self.duality_equipped(at, now);
+                }
                 return;
-            }
-            Step::Slot { since } if now >= since + GIVE_UP => format!(
-                "no Duality or Lorentz Driver in the energy slot, or the inventory did not \
-                 open ({})",
-                self.best(None)
-            ),
-            Step::Guns { since } => {
-                let known = self.equipped.is_some_and(|(gun, _)| gun.is_some());
-                if now < since + if known { GIVE_UP } else { OTHER_GUN_LOOK } {
-                    return;
-                }
-                if !known && !self.pressed_again {
-                    // Perhaps it is not open at all.
-                    self.open(true, now);
-                    return;
-                }
-                let wanted = self.wanted();
-                let best = self.best(Some(wanted));
-                match (known, wanted) {
-                    (true, Gun::Lorentz) => {
-                        format!("Lorentz Driver not found in the inventory ({best})")
-                    }
-                    (true, Gun::Duality) => format!("Duality not found in the inventory ({best})"),
-                    (false, _) => format!(
-                        "neither gun in the energy slot and Duality not found beside it, or \
-                         the inventory did not open ({best})"
-                    ),
-                }
-            }
-            Step::Leaving { since, .. } if now >= since + GIVE_UP => {
-                "Duality was not equipped by the click on it".to_owned()
-            }
-            Step::Waiting { since, .. } if now >= since + LEFT_WAIT => {
-                "the left mouse button was held, so the click on the gun was not possible"
-                    .to_owned()
-            }
-            Step::Blocked { since } if now >= since + LEFT_WAIT => {
-                "the left mouse button was held, so the shot was not possible".to_owned()
             }
             _ => return,
         };
-        let looking = !matches!(self.step, Step::Waiting { .. } | Step::Blocked { .. });
-        if self.blind && looking {
-            self.fail("the screen could not be read", now);
-        } else {
-            self.fail(&what, now);
+        if now >= since + GIVE_UP {
+            let what = match missing {
+                _ if self.blind => "the screen could not be read. Make sure that Destiny is \
+                                    visible, then start it again"
+                    .to_owned(),
+                None => {
+                    let [duality, lorentz] = self.scores;
+                    let gun = if duality >= lorentz {
+                        Gun::Duality
+                    } else {
+                        Gun::Lorentz
+                    };
+                    format!(
+                        "no Duality or Lorentz Driver in the energy slot, or the inventory did \
+                         not open ({}). Equip Duality or Lorentz Driver first, and check the \
+                         inventory key",
+                        self.best(gun)
+                    )
+                }
+                Some(gun) => format!(
+                    "{name} not found in the inventory ({}). Put {name} on this character, or \
+                     take a picture of it under Modules > 75 Damage",
+                    self.best(gun),
+                    name = gun.name()
+                ),
+            };
+            let text = format!("75 Damage stopped: {what}.");
+            self.finish(EndReason::TimedOut, text, now);
+        } else if matches!(self.step, Step::Slot { .. })
+            && self.inventory_open
+            && now >= since + PRESS_AGAIN
+        {
+            self.open(Some(since), now);
         }
     }
 
@@ -823,22 +714,18 @@ impl Damage75 {
                 self.free_3074();
             }
             match self.step {
-                Step::Opening { until } if now >= until => {
+                Step::Opening { until, since } if now >= until => {
                     self.core.release(self.config.inventory);
-                    self.look_for(Step::Slot { since: now }, now);
+                    let since = since.unwrap_or(now);
+                    self.look_for(Step::Slot { since }, now);
                 }
                 Step::Hover { at, until, then } if now >= until => self.hovered(at, then, now),
-                Step::Aimed { at, until, click } if self.left_down => {
-                    self.wait(at, click, until, now);
-                }
                 Step::Aimed { at, until, click } if now >= until => {
                     self.core.push(Action::MoveMouse(at.center()));
                     self.core.press(LEFT);
                     let until = after(now, CLICK);
                     self.step = Step::Clicked { at, until, click };
                 }
-                // The game needs a moment to notice.
-                Step::Waiting { at, click, .. } if !self.left_down => self.aim(at, click, now),
                 Step::Clicked { at, until, click } if now >= until => {
                     self.core.release(LEFT);
                     self.clicked(at, click, now);
@@ -853,18 +740,10 @@ impl Damage75 {
                     let until = after(now, self.config.aim());
                     self.step = Step::Aiming { until };
                 }
-                Step::Aiming { until } if now >= until && self.left_down => {
-                    self.step = Step::Blocked { since: now };
-                }
-                Step::Blocked { .. } if !self.left_down => {
-                    let until = after(now, BEFORE_CLICK);
-                    self.step = Step::Aiming { until };
-                }
                 Step::Aiming { until } if now >= until => {
                     self.let_go(now);
                     self.core.press_if_up(LEFT);
                     self.shots += 1;
-                    self.expected = true;
                     self.core.say(format!("75 Damage: shot {}", self.shots));
                     let until = after(now, SHOT);
                     self.step = Step::Shooting { until };
@@ -876,13 +755,13 @@ impl Damage75 {
                 }
                 Step::Shot { until } if now >= until => {
                     self.core.release(RIGHT);
-                    self.open(false, now);
+                    self.open(None, now);
                 }
                 _ => break,
             }
         }
         self.too_long(now);
-        if let Step::Hover { at, .. } | Step::Waiting { at, .. } = self.step {
+        if let Step::Hover { at, .. } = self.step {
             if self.next.is_some_and(|next| now >= next) {
                 self.core.push(Action::MoveMouse(at.center()));
                 self.next = Some(after(now, HOVER));
@@ -898,7 +777,7 @@ impl Macro for Damage75 {
         if !self.core.running() {
             self.begin(now);
             if self.step == Step::KeyUp {
-                self.open(false, now);
+                self.open(None, now);
             }
         }
         self.run(now)
@@ -925,7 +804,6 @@ impl Macro for Damage75 {
             Event::Image { id: of, image } if *of == id => self.search(image, covered),
             Event::ImageFailed { id: of } if *of == id => self.seen(None, now),
             Event::GunsSeen { id: of, seen } if *of == id => self.seen(Some(*seen), now),
-            Event::Input { input, down, .. } if *input == LEFT => self.left_down = *down,
             _ => {}
         }
         self.run(now)
@@ -939,7 +817,7 @@ impl Macro for Damage75 {
         let next = self.next.filter(|_| self.look.is_none());
         let (step, next) = match self.step {
             Step::Idle | Step::KeyUp => (None, None),
-            Step::Opening { until }
+            Step::Opening { until, .. }
             | Step::Aimed { until, .. }
             | Step::Clicked { until, .. }
             | Step::Closing { until }
@@ -948,12 +826,7 @@ impl Macro for Damage75 {
             | Step::Shooting { until }
             | Step::Shot { until } => (Some(until), None),
             Step::Hover { until, .. } => (Some(until), self.next),
-            Step::Waiting { since, .. } => (Some(since + LEFT_WAIT), self.next),
-            Step::Blocked { since } => (Some(since + LEFT_WAIT), None),
-            Step::Slot { since } if !self.pressed_again => (Some(since + PRESS_AGAIN), next),
-            Step::Guns { since } if self.equipped.is_none_or(|(gun, _)| gun.is_none()) => {
-                (Some(since + OTHER_GUN_LOOK), next)
-            }
+            Step::Slot { since } if self.inventory_open => (Some(since + PRESS_AGAIN), next),
             Step::Slot { since } | Step::Guns { since } | Step::Leaving { since, .. } => {
                 (Some(since + GIVE_UP), next)
             }

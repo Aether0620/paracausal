@@ -1,4 +1,5 @@
-//! Takes the frame from the app's own overlay windows.
+//! Takes the frame from the app's own overlay windows, and keeps new windows
+//! off the screen until they are painted.
 //!
 //! winit keeps the styles of a normal window on a window without decorations
 //! and moves its client area down by one row of pixels for the shadow. Windows
@@ -8,15 +9,15 @@
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_COLOR_NONE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, EnumThreadWindows, GetPropW, GetWindowLongPtrW,
-    GetWindowTextW, RemovePropW, SetPropW, SetWindowLongPtrW, SetWindowPos, GWLP_WNDPROC,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WNDPROC,
+    GetWindowTextW, GetWindowThreadProcessId, RemovePropW, SetPropW, SetWindowLongPtrW,
+    SetWindowPos, GWLP_WNDPROC, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WNDPROC,
 };
 
 /// The window property with the message handler that was there before.
@@ -30,6 +31,27 @@ const PREVIOUS: PCWSTR = w!("limiter frame");
 /// active. Whether it was found and changed; doing it again is harmless.
 pub fn remove(title: &str) -> bool {
     find(title).is_some_and(remove_from)
+}
+
+/// The window with this title that belongs to the calling thread. Another
+/// number means another window.
+pub fn window(title: &str) -> Option<isize> {
+    find(title).map(|window| window.0 as isize)
+}
+
+/// Keeps a window of the calling thread off the screen, or stops that. To the
+/// window itself and to Windows it counts as shown, so that it can be painted
+/// first. Whether it worked.
+pub fn cloak(window: isize, on: bool) -> bool {
+    let window = HWND(window as _);
+    // SAFETY: an unknown window only gives 0, which is no thread. The attribute
+    // takes a BOOL, which is valid for the call.
+    unsafe {
+        let value = BOOL::from(on);
+        let size = size_of::<BOOL>() as u32;
+        GetWindowThreadProcessId(window, None) == GetCurrentThreadId()
+            && DwmSetWindowAttribute(window, DWMWA_CLOAK, (&raw const value).cast(), size).is_ok()
+    }
 }
 
 struct Search {

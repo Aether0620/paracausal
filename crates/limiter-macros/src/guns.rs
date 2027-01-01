@@ -142,6 +142,22 @@ pub(crate) enum Gun {
     Lorentz,
 }
 
+impl Gun {
+    pub fn other(self) -> Gun {
+        match self {
+            Gun::Duality => Gun::Lorentz,
+            Gun::Lorentz => Gun::Duality,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Gun::Duality => "Duality",
+            Gun::Lorentz => "Lorentz Driver",
+        }
+    }
+}
+
 /// One search for both guns in one picture. Made by [`Damage75`]; the app only
 /// runs it.
 ///

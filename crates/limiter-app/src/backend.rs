@@ -88,6 +88,14 @@ impl Backend for AppBackend {
         frame::remove(title)
     }
 
+    fn window(&self, title: &str) -> Option<isize> {
+        frame::window(title)
+    }
+
+    fn cloak(&self, window: isize, on: bool) -> bool {
+        frame::cloak(window, on)
+    }
+
     fn date(&self, time: SystemTime) -> Option<String> {
         Some(system::local_time_of(time)?.date_and_time())
     }

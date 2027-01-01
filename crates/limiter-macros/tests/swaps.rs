@@ -32,6 +32,7 @@ fn run(profile: SwapProfile, screen: Screen, until: u64) -> (SwapMacro, World) {
 #[test]
 fn timed_run_from_menu_to_release() {
     let settings = SwapProfile {
+        pace: Pace::Fixed,
         close_inventory: true,
         ports: SwapPorts {
             down_3074: true,
@@ -73,7 +74,11 @@ fn timed_run_from_menu_to_release() {
 
 #[test]
 fn counts_swaps_at_the_watch_point() {
-    let (m, world) = run(counted(5), Screen::PerSwap, 20_000);
+    let settings = SwapProfile {
+        pace: Pace::Fixed,
+        ..counted(5)
+    };
+    let (m, world) = run(settings, Screen::PerSwap, 20_000);
     assert_eq!(m.status().state, RunState::Ended(EndReason::Completed));
     let progress = m.progress(world.now);
     assert_eq!((progress.confirmed, progress.target), (5, Some(5)));
@@ -120,15 +125,22 @@ fn reserved_ending_is_the_last_counted_swap() {
 fn counting_gives_up_after_the_safety_time() {
     for screen in [Screen::Silent, Screen::Fixed(WHITE)] {
         for reserve_ending in [false, true] {
-            let mut settings = counted(4);
-            settings.reserve_ending = reserve_ending;
-            let (m, world) = run(settings, screen, 20_000);
-            assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
-            let clicks = world.times(|a| matches!(a, Action::Click(_)));
-            // 4 x 500 ms, then the ending clicks.
-            assert!(*clicks.last().unwrap() < PAGE_SEEN + 2000 + 400);
-            assert_eq!(world.clicked().last(), Some(&1));
-            world.assert_clean(&m);
+            // 200 ms after the last regular click. Then 7 more in 150 ms, or 2 in 360 ms.
+            for (pace, ending, time) in [(Pace::Fixed, 8, 150), (Pace::Sent, 3, 360)] {
+                let settings = SwapProfile {
+                    reserve_ending,
+                    pace,
+                    ..counted(4)
+                };
+                let (m, world) = run(settings, screen, 20_000);
+                assert_eq!(m.status().state, RunState::Ended(EndReason::TimedOut));
+                let clicks = world.times(|a| matches!(a, Action::Click(_)));
+                // 4 x 500 ms, then the ending clicks.
+                assert_eq!(clicks.last(), Some(&(PAGE_SEEN + 2000 + 200 + time)));
+                let last = world.clicked().into_iter().rev();
+                assert_eq!(last.take_while(|slot| *slot == 1).count(), ending);
+                world.assert_clean(&m);
+            }
         }
     }
 }
@@ -227,6 +239,7 @@ fn both_confirms() -> SwapProfile {
 #[test]
 fn hover_confirm_clicks_once_the_border_is_white() {
     let settings = SwapProfile {
+        pace: Pace::Fixed,
         equip_confirm: false,
         ..both_confirms()
     };
@@ -281,6 +294,7 @@ fn equip_confirm_clicks_again_until_the_flash() {
 #[test]
 fn clicks_can_be_held() {
     let settings = SwapProfile {
+        pace: Pace::Fixed,
         click_hold: ms(20),
         ..counted(3)
     };
@@ -313,6 +327,7 @@ fn stopping_anywhere_with_confirms_cleans_up() {
 /// that, and holds no ports.
 fn patient() -> SwapProfile {
     SwapProfile {
+        pace: Pace::Fixed,
         close_inventory: true,
         menu: MenuTiming {
             inventory_watch: Some(ms(2000)),
@@ -1268,6 +1283,24 @@ fn click_paths() -> Vec<(&'static str, SwapProfile, Option<u32>)> {
     vec![
         ("plain", base(), None),
         (
+            "fixed",
+            SwapProfile {
+                pace: Pace::Fixed,
+                ..base()
+            },
+            None,
+        ),
+        (
+            "fixed, held, reserved",
+            SwapProfile {
+                pace: Pace::Fixed,
+                click_hold: hold,
+                reserve_ending: true,
+                ..base()
+            },
+            None,
+        ),
+        (
             "fast",
             SwapProfile {
                 click_delay: ms(0),
@@ -1450,8 +1483,14 @@ fn a_stop_or_a_limit_while_it_rests_clicks_nothing() {
     }
     // The time runs out. One more loadout only comes as the ending.
     for limit in 0..=140 {
-        for ending_loadout in [None, Some(1)] {
+        for (ending_loadout, pace, ending) in [
+            (None, Pace::Fixed, 0),
+            (Some(1), Pace::Fixed, 8),
+            (None, Pace::Sent, 0),
+            (Some(1), Pace::Sent, 3),
+        ] {
             let settings = SwapProfile {
+                pace,
                 end_on: EndOn::Time {
                     duration: ms(limit),
                 },
@@ -1467,7 +1506,6 @@ fn a_stop_or_a_limit_while_it_rests_clicks_nothing() {
             };
             let slots = world.clicked();
             assert_eq!(slots[..regular.len()], *regular, "{limit} ms");
-            let ending = if ending_loadout.is_some() { 8 } else { 0 };
             assert_eq!(slots[regular.len()..], vec![1; ending], "{limit} ms");
             assert!(world.rests().iter().all(|rest| *rest >= 35));
             world.assert_clean(&m);

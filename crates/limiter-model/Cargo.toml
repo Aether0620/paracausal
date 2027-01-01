@@ -1,6 +1,6 @@
 [package]
 name = "limiter-model"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "Settings, commands and state shared by the limiter UI and app"

@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use std::time::Instant;
 
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, Context, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
@@ -14,7 +15,7 @@ use limiter_model::{
 
 use crate::backend::{Backend, Waker};
 use crate::icons::Icon;
-use crate::overlay::{lock, Shared, Windows};
+use crate::overlay::{lock, Shared, Wanted, Windows};
 use crate::pages::{self, run, Capture, Cx, Page, UiState};
 use crate::theme::*;
 use crate::widgets::{click_area, text, text_elided};
@@ -82,6 +83,8 @@ pub struct UiApp {
     state: UiState,
     accent: Accent,
     windows: Windows,
+    /// Whether the window is in front, as last said for the test log.
+    focused: Option<bool>,
     /// The size that the window has or was asked to have.
     size: egui::Vec2,
 }
@@ -104,6 +107,7 @@ impl UiApp {
             state: UiState::default(),
             accent,
             windows: Windows::default(),
+            focused: None,
         }
     }
 
@@ -162,6 +166,7 @@ impl UiApp {
             AppEvent::ToggleCrosshair => {
                 self.settings.crosshair.enabled = !self.settings.crosshair.enabled;
             }
+            AppEvent::TestLogFailed => self.settings.general.test_log = false,
             AppEvent::Quit => {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close);
             }
@@ -429,6 +434,19 @@ impl UiApp {
         }
     }
 
+    /// Only the test log wants to know.
+    fn tell_focus(&mut self, ctx: &Context) {
+        let wanted = self.settings.general.test_log;
+        let focused = ctx.input(|i| i.viewport().focused).filter(|_| wanted);
+        if self.focused != focused {
+            self.focused = focused;
+            if let Some(focused) = focused {
+                let command = UiCommand::MainWindowFocus(focused);
+                self.shared.backend.send(command);
+            }
+        }
+    }
+
     fn plan_windows(&self, ctx: &Context, snapshot: &AppSnapshot) -> Windows {
         let monitor = ctx.input(|i| i.viewport().monitor_size);
         Windows::plan(
@@ -453,6 +471,8 @@ impl eframe::App for UiApp {
         }
         self.apply_moved_widgets(ctx);
         self.sync_settings(ctx);
+        self.tell_focus(ctx);
+        self.shared.check_windows(ctx, Instant::now());
         let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
         let outdated = || {
             lock(&self.shared.run).is_outdated()
@@ -506,7 +526,8 @@ impl eframe::App for UiApp {
             self.shared.backend.send(command);
         }
         self.windows = self.plan_windows(&ctx, &snapshot);
-        self.windows.show(&ctx, &self.shared);
+        let wanted = Wanted::new(&snapshot, self.shared.is_editing());
+        self.windows.show(&ctx, &self.shared, wanted);
         let capturing = self.state.capture.is_some();
         run::show(&ctx, &self.shared, &snapshot, capturing);
     }
@@ -565,6 +586,8 @@ mod tests {
         frames: Mutex<Vec<String>>,
         /// How often to pretend that the window is not there.
         no_window: AtomicUsize,
+        /// Titles of the windows that exist whenever they are looked for.
+        windows: Mutex<Vec<String>>,
     }
 
     impl Backend for Fake {
@@ -587,6 +610,11 @@ mod tests {
             let missing = &self.no_window;
             missing.try_update(SeqCst, SeqCst, less).is_err()
         }
+        fn window(&self, title: &str) -> Option<isize> {
+            let windows = lock(&self.windows);
+            let at = windows.iter().position(|window| window == title)?;
+            Some(at as isize + 1)
+        }
     }
 
     struct Harness {
@@ -596,6 +624,7 @@ mod tests {
         time: f64,
         /// Where the window is.
         at: Pos2,
+        focused: Option<bool>,
     }
 
     impl Harness {
@@ -617,6 +646,7 @@ mod tests {
                 fake,
                 time: 0.0,
                 at: pos2(100.0, 100.0),
+                focused: None,
             }
         }
 
@@ -625,6 +655,7 @@ mod tests {
             let info = ViewportInfo {
                 monitor_size: Some(vec2(1920.0, 1080.0)),
                 outer_rect: Some(Rect::from_min_size(self.at, self.app.size)),
+                focused: self.focused,
                 ..Default::default()
             };
             let input = RawInput {
@@ -894,6 +925,76 @@ mod tests {
         assert_eq!(titles(&o), ["Limiter Crosshair"]);
     }
 
+    #[test]
+    fn the_app_is_told_why_windows_come_and_go() {
+        use limiter_model::{AppWindow, WindowReason::*};
+        use AppWindow::{Crosshair, Overlay};
+        let mut settings = overlay_settings();
+        settings.overlay.always_visible = false;
+        let mut o = Overlays::new(settings);
+        // It exists from the frame after the one that asks for it.
+        *lock(&o.h.fake.windows) = vec!["Limiter Overlay".into(), "Limiter Crosshair".into()];
+        let told = |o: &mut Overlays| {
+            o.h.frame(vec![]);
+            o.h.frame(vec![]);
+            let sent = o.h.sent().into_iter();
+            let told = sent.filter_map(|command| match command {
+                UiCommand::WindowChanged {
+                    window,
+                    opened,
+                    reason,
+                } => Some((window, opened, reason)),
+                _ => None,
+            });
+            told.collect::<Vec<_>>()
+        };
+        assert_eq!(told(&mut o), []);
+        o.publish(|s| s.game.running = true);
+        let both = |opened, reason| [(Overlay, opened, reason), (Crosshair, opened, reason)];
+        assert_eq!(told(&mut o), both(true, GameStarted));
+        assert_eq!(told(&mut o), [], "once");
+        o.h.app.settings.overlay.visible = false;
+        o.h.app.settings.crosshair.enabled = false;
+        assert_eq!(told(&mut o), both(false, TurnedOff));
+        o.h.app.shared.editing.store(true, SeqCst);
+        assert_eq!(told(&mut o), [(Overlay, true, Editing)]);
+        o.h.app.shared.editing.store(false, SeqCst);
+        assert_eq!(told(&mut o), [(Overlay, false, EditingDone)]);
+        o.h.app.settings.overlay.visible = true;
+        o.h.app.settings.crosshair.enabled = true;
+        assert_eq!(told(&mut o), both(true, TurnedOn));
+        o.publish(|s| s.game.running = false);
+        assert_eq!(told(&mut o), both(false, GameClosed));
+    }
+
+    #[test]
+    fn the_overlay_and_the_crosshair_are_made_hidden_and_shown_later() {
+        let mut o = Overlays::new(overlay_settings());
+        o.publish(|s| s.game.running = true);
+        for id in [overlay_viewport(), crosshair_viewport()] {
+            let mut shows = 0;
+            for _ in 0..5 {
+                let output = o.h.frame(vec![]);
+                let builder = &output.viewport_output[&id].builder;
+                assert_eq!(builder.visible, Some(false), "{:?}", builder.title);
+                let shared = &o.h.app.shared;
+                let input = RawInput {
+                    viewport_id: id,
+                    viewports: [(id, ViewportInfo::default())].into_iter().collect(),
+                    ..Default::default()
+                };
+                let mut output = o.h.ctx.run_ui(input, |ui| {
+                    crate::overlay::paint_window(ui, shared, id);
+                });
+                output.textures_delta.clear();
+                let commands = &output.viewport_output[&id].commands;
+                let show = |c: &&ViewportCommand| matches!(c, ViewportCommand::Visible(true));
+                shows += commands.iter().filter(show).count();
+            }
+            assert_eq!(shows, 1);
+        }
+    }
+
     fn fills(output: &FullOutput) -> Vec<egui::epaint::RectShape> {
         let shapes = output.shapes.iter().map(|clipped| &clipped.shape);
         shapes
@@ -995,10 +1096,44 @@ mod tests {
             assert!(shown.iter().any(|t| t == wanted), "{wanted}: {shown:?}");
         }
         // The 3074 filter.
-        h.click(188.0, 170.0);
+        h.click(188.0, 210.0);
         let shown = texts(&h.frame(vec![]));
         assert!(shown.iter().any(|t| t == "3074 DL"));
         assert!(!shown.iter().any(|t| t == "Game Pause"), "{shown:?}");
+    }
+
+    #[test]
+    fn the_test_log_has_a_switch_and_a_folder_and_hears_of_the_focus() {
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Log);
+        h.focused = Some(true);
+        h.frame(vec![]);
+        h.focused = Some(false);
+        let output = h.frame(vec![]);
+        assert_eq!(h.sent(), [], "nobody wants to know");
+
+        let hint = "writes what Limiter does to a file. Saved only on this PC";
+        let (hint, folder) = (find(&output, hint), find(&output, "Folder"));
+        assert!(hint.right() < folder.left());
+        h.click(folder.center().x, folder.center().y);
+        assert_eq!(h.sent(), [UiCommand::OpenTestLogsFolder]);
+
+        h.click(690.0, folder.center().y);
+        assert!(h.app.settings.general.test_log);
+        let sent = h.sent();
+        let is_on =
+            |c: &UiCommand| matches!(c, UiCommand::SettingsChanged(s) if s.general.test_log);
+        assert!(sent.iter().any(is_on));
+        assert!(sent.contains(&UiCommand::MainWindowFocus(false)));
+        h.focused = Some(true);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert_eq!(h.sent(), [UiCommand::MainWindowFocus(true)]);
+
+        // It could not be written.
+        h.fake.events.lock().unwrap().push(AppEvent::TestLogFailed);
+        h.frame(vec![]);
+        assert!(!h.app.settings.general.test_log);
     }
 
     /// Draws the overlay window. Returns its texts with their positions.
@@ -1686,6 +1821,43 @@ mod tests {
         }
         h.frame(vec![]);
         h.sent();
+    }
+
+    #[test]
+    fn the_run_window_is_hidden_until_it_is_painted() {
+        let mut h = with_runs(vec![bungie_run(5, "Control", Some(true))]);
+        for closed_by_user in [true, false] {
+            open_run(&mut h, 5);
+            let mut shows = 0;
+            for _ in 0..5 {
+                let builder = h.frame(vec![]).viewport_output[&run::run_viewport()]
+                    .builder
+                    .clone();
+                assert_eq!(builder.visible, Some(false));
+                *lock(&h.fake.windows) = vec![builder.title.unwrap()];
+                let output = run_frame(&mut h, &RUN_FRAME, vec![]);
+                let commands = &output.viewport_output[&run::run_viewport()].commands;
+                let show = |c: &&ViewportCommand| matches!(c, ViewportCommand::Visible(true));
+                shows += commands.iter().filter(show).count();
+            }
+            assert_eq!(shows, 1);
+            let changed = |opened, reason| UiCommand::WindowChanged {
+                window: limiter_model::AppWindow::Run,
+                opened,
+                reason,
+            };
+            use limiter_model::WindowReason::{NothingToShow, User};
+            assert_eq!(h.sent(), [changed(true, User)]);
+            let reason = if closed_by_user {
+                lock(&h.app.shared.run).open = None;
+                User
+            } else {
+                lock(&h.fake.snapshot).bungie_key = false;
+                NothingToShow
+            };
+            h.frame(vec![]);
+            assert!(h.sent().contains(&changed(false, reason)));
+        }
     }
 
     fn opened_run(h: &Harness) -> Option<i64> {
@@ -2837,6 +3009,49 @@ mod tests {
         let shown = whole_page(&mut h, Page::Modules);
         let note = "The shot comes 50 ms before it.";
         assert!(shown.iter().any(|text| text.contains(note)));
+    }
+
+    #[test]
+    fn how_to_start_75_damage_is_shown_with_its_bind_and_its_settings() {
+        let mut h = Harness::new(Settings::default());
+        let is_it = |text: &str| {
+            let parts = [
+                "start with Duality or Lorentz Driver equipped",
+                "the energy slot's inventory",
+                "Keep your hands off the mouse",
+            ];
+            parts.iter().all(|part| text.contains(part))
+        };
+        for page in [Page::Modules, Page::Keybinds] {
+            let shown = whole_page(&mut h, page);
+            assert!(shown.iter().any(|text| is_it(text)), "{page:?}");
+            for old in ["any gun", "failures in a row", "starts again from"] {
+                assert!(!shown.iter().any(|text| text.contains(old)), "{old}");
+            }
+        }
+        // Below its own bind, without covering anything.
+        let mut h = Harness::new(Settings::default());
+        h.app.open_page(Page::Keybinds);
+        for _ in 0..200 {
+            let wheel = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -20.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            };
+            let output = h.frame(vec![Event::PointerMoved(pos2(400.0, 400.0)), wheel]);
+            let places = text_places(&output);
+            let Some((_, note)) = places.iter().find(|(text, _)| is_it(text)) else {
+                continue;
+            };
+            let bind = find(&output, "75 Damage");
+            assert!(bind.bottom() < note.top() && note.right() < 720.0);
+            let covered = places.iter().filter(|(_, at)| at.intersects(*note));
+            assert_eq!(covered.count(), 1, "only itself: {places:?}");
+            return;
+        }
+        panic!("not found");
     }
 
     #[test]

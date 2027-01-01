@@ -1,6 +1,6 @@
 [package]
 name = "limiter-app"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "Connects the UI, packet engine, macros and Windows"
@@ -22,7 +22,7 @@ limiter-net = { path = "../limiter-net" }
 limiter-platform = { path = "../limiter-platform" }
 limiter-ui = { path = "../limiter-ui" }
 serde = "1.0"
+serde_json = "1.0"
 
 [dev-dependencies]
-serde_json = "1.0"
 tempfile = "3.8"

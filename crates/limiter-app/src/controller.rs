@@ -1,6 +1,7 @@
 //! The controller: owns all state, and decides what happens. It runs on one
 //! thread and waits for messages, hotkeys and the next deadline.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -16,15 +17,16 @@ use limiter_macros::{
     Macro, MouseButton, Pace, RunState, SampleArea,
 };
 use limiter_model::{
-    AppError, AppEvent, AppSnapshot, BindAction, BungieState, CrashLog, DriverState, FileTarget,
-    GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause, LogChange, MacroStatus,
-    ModuleId, ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo, Secret,
-    Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, UiCommand,
+    AppError, AppEvent, AppSnapshot, AppWindow, BindAction, BungieState, CrashLog, DriverState,
+    FileTarget, GameState, Gun, GunIcons, GunPicture, KeyTarget, Level, LogCause, LogChange,
+    MacroStatus, ModuleId, ModuleKind, ModuleState, Notification, PixelTarget, Port, ScriptInfo,
+    Secret, Settings, SlotSearch, SwapProfileId, SwapResult, SwapStatus, UiCommand, WindowReason,
 };
 use limiter_net::{NetError, NetEvent, Notice};
 use limiter_platform::hotkeys::HotkeyEvent;
 use limiter_platform::keys::Key;
-use limiter_platform::system::PreciseTimers;
+use limiter_platform::system::{local_time, PreciseTimers};
+use serde_json::Value;
 
 use crate::backend::Shared;
 use crate::change_log::ChangeLog;
@@ -32,6 +34,7 @@ use crate::configure::{self, Found};
 use crate::instance::InstanceTracker;
 use crate::macros::Macros;
 use crate::map::{self, Control, MacroId, Work};
+use crate::test_log::{Fields, TestLog};
 use crate::traffic::Traffic;
 use crate::world::{Bests, GunPictures, Message, Outcome, SampleRequest, World};
 
@@ -44,6 +47,11 @@ const ENGINE_DELAY: Duration = Duration::from_millis(100);
 const LOOK_BUSY: Duration = Duration::from_millis(100);
 const LOOK_IDLE: Duration = Duration::from_millis(250);
 const LOOK_CLOSED: Duration = Duration::from_secs(1);
+/// Most rows about one window in the log within [`WINDOW_ROWS_TIME`].
+const WINDOW_ROWS: u32 = 12;
+const WINDOW_ROWS_TIME: Duration = Duration::from_secs(600);
+/// How long to wait at the end for the test log.
+const TEST_LOG_TIME: Duration = Duration::from_secs(1);
 /// How often to check whether a menu is open, for the crosshair. As BobLimt.
 const MENU_GAP: Duration = Duration::from_millis(50);
 /// How often to check whether the key that started a macro is still down.
@@ -177,6 +185,18 @@ pub struct Controller {
 
     traffic: Traffic,
     log: ChangeLog,
+    /// Only while the user has turned it on.
+    test_log: Option<TestLog>,
+    /// When the app started.
+    began: Instant,
+    /// For the test log: since when each macro runs, and those that have ended
+    /// but still have to undo something.
+    running_since: BTreeMap<MacroId, Instant>,
+    ended: BTreeMap<MacroId, Instant>,
+    /// 75 Damage has just moved the mouse to a gun.
+    on_gun: bool,
+    /// Rows about each window, since when.
+    window_rows: BTreeMap<AppWindow, (Instant, u32)>,
     instance: InstanceTracker,
     bungie_key: Option<Secret>,
     bungie: Arc<BungieState>,
@@ -235,6 +255,12 @@ impl Controller {
             look_at: now,
             traffic: Traffic::default(),
             log: ChangeLog::default(),
+            test_log: None,
+            began: now,
+            running_since: BTreeMap::new(),
+            ended: BTreeMap::new(),
+            on_gun: false,
+            window_rows: BTreeMap::new(),
             instance: InstanceTracker::default(),
             bungie_key: None,
             bungie: Arc::default(),
@@ -266,6 +292,7 @@ impl Controller {
 
     fn begin(&mut self, now: Instant) {
         self.game = self.world.look();
+        self.switch_test_log();
         self.broadcast(Event::Focus(self.game.focused), None, now);
         self.found.keys = Arc::new(self.world.destiny_keys());
         for gun in Gun::ALL {
@@ -307,6 +334,7 @@ impl Controller {
     pub fn message(&mut self, message: Message, now: Instant) -> bool {
         match message {
             Message::Quit => return false,
+            Message::TestLogFailed => self.test_log_failed(),
             Message::Ui(command) => {
                 self.cause = LogCause::Ui;
                 self.ui(command, now);
@@ -770,6 +798,18 @@ impl Controller {
                     self.tell_bungie(limiter_bungie::Command::OpenPlayer(player));
                 }
             }
+            UiCommand::OpenTestLogsFolder => {
+                let result = self.world.open_test_logs();
+                self.check(result);
+            }
+            UiCommand::MainWindowFocus(focused) => {
+                self.trace("limiter_window", |_| vec![("focused", focused.into())]);
+            }
+            UiCommand::WindowChanged {
+                window,
+                opened,
+                reason,
+            } => self.window_changed(window, opened, reason, now),
         }
         self.dirty = true;
     }
@@ -829,6 +869,7 @@ impl Controller {
     fn change_settings(&mut self, new: Settings, now: Instant) {
         let old = std::mem::replace(&mut self.settings, new);
         self.world.save_settings(&self.settings);
+        self.switch_test_log();
 
         let before = configure::engine(&old);
         for (command, before) in configure::engine(&self.settings).into_iter().zip(before) {
@@ -903,6 +944,14 @@ impl Controller {
                     self.make_ready(command.provider(), now);
                     if self.send(command).is_ok() {
                         let port = module.info().group.port();
+                        let cause = self.cause;
+                        self.trace("module_used", |_| {
+                            vec![
+                                ("module", module.label().into()),
+                                ("port", port.map(Port::label).into()),
+                                ("source", cause.label().into()),
+                            ]
+                        });
                         self.record(port, module.label(), LogChange::Used, self.cause);
                     }
                 }
@@ -976,6 +1025,15 @@ impl Controller {
                 None => self.cause,
             };
             self.record(Some(port), name, change(on), cause);
+            self.trace("block", |_| {
+                vec![
+                    ("block", name.into()),
+                    ("port", port.label().into()),
+                    ("on", on.into()),
+                    ("source", cause.label().into()),
+                    ("macro", by.and_then(macro_name).into()),
+                ]
+            });
         }
         self.dirty = true;
         self.refresh_at = Some(now + ENGINE_DELAY);
@@ -990,6 +1048,40 @@ impl Controller {
             self.log.add(port, name, change, cause);
             self.dirty = true;
         }
+    }
+
+    /// A window that comes and goes again and again must not push everything
+    /// else out of the log.
+    fn window_changed(
+        &mut self,
+        window: AppWindow,
+        opened: bool,
+        reason: WindowReason,
+        now: Instant,
+    ) {
+        self.trace("window", |_| {
+            vec![
+                ("window", window.label().into()),
+                ("open", opened.into()),
+                ("reason", reason.label().into()),
+            ]
+        });
+        let (since, rows) = self.window_rows.entry(window).or_insert((now, 0));
+        if now.saturating_duration_since(*since) >= WINDOW_ROWS_TIME {
+            (*since, *rows) = (now, 0);
+        }
+        *rows += 1;
+        let change = if opened {
+            LogChange::Opened
+        } else {
+            LogChange::Closed
+        };
+        let name = match (*rows).cmp(&WINDOW_ROWS) {
+            Ordering::Less => window.label().to_owned(),
+            Ordering::Equal => format!("{}, repeating", window.label()),
+            Ordering::Greater => return,
+        };
+        self.record(None, &name, change, LogCause::Window(reason));
     }
 
     fn set_option(&mut self, option: ModuleOption, on: bool, by: Option<MacroId>, now: Instant) {
@@ -1333,6 +1425,7 @@ impl Controller {
     }
 
     fn act(&mut self, id: MacroId, actions: Vec<Action>) {
+        self.follow(id);
         self.dirty |= !actions.is_empty();
         self.queue
             .extend(actions.into_iter().map(|action| (id, action)));
@@ -1532,24 +1625,31 @@ impl Controller {
         while let Some((id, action)) = self.queue.pop_front() {
             self.perform(id, action, now);
         }
+        // Those that say nothing at their end.
+        while let Some((id, _)) = self.ended.first_key_value() {
+            self.trace_result(*id, "", now);
+        }
     }
 
     fn perform(&mut self, id: MacroId, action: Action, now: Instant) {
         let result = match action {
-            Action::Press(input) if self.may_act(now) => self.world.press(input),
+            Action::Press(input) if self.may_act(now) => self.press(id, input),
             Action::PressIfUp(input) if self.may_act(now) => {
                 if self.user_holds(input) {
                     self.left_to_user.insert((id, input));
                     Ok(())
                 } else {
-                    self.world.press(input)
+                    self.press(id, input)
                 }
             }
             Action::MoveMouseBy { dx, dy } if self.may_act(now) => self.world.move_mouse_by(dx, dy),
             Action::Click(button) if self.may_act(now) => {
                 self.world.click(limiter_macros::Input::Mouse(button))
             }
-            Action::MoveMouse(point) if self.may_act(now) => self.world.move_mouse(point),
+            Action::MoveMouse(point) if self.may_act(now) => {
+                self.on_gun = id == MacroId::Damage75;
+                self.world.move_mouse(point)
+            }
             Action::Press(_)
             | Action::PressIfUp(_)
             | Action::Click(_)
@@ -1560,6 +1660,7 @@ impl Controller {
                     return;
                 }
                 let result = self.world.release(input);
+                self.trace_input(id, input, false, &result);
                 return self.check(result);
             }
             Action::RequestSample { id: sample, area } => {
@@ -1704,6 +1805,9 @@ impl Controller {
             // Progress from just before the end. The result comes next.
             return;
         }
+        if matches!(status.state, RunState::Ended(_)) {
+            self.trace_result(id, &text, now);
+        }
         let time = if self.keep_swap_result(id, &text, now) {
             RESULT_TIME
         } else {
@@ -1765,6 +1869,12 @@ impl Controller {
             return;
         }
         let before = std::mem::replace(&mut self.game, game);
+        let size = |game: GameState| game.window.map(|w| (w.width, w.height));
+        if before.running != game.running || size(before) != size(game) {
+            self.trace("game", |_| {
+                vec![("running", game.running.into()), ("window", window(game))]
+            });
+        }
         self.dirty = true;
         if before.focused != game.focused {
             self.broadcast(Event::Focus(game.focused), None, now);
@@ -1906,6 +2016,199 @@ impl Controller {
     fn shows_keys(&self) -> bool {
         let overlay = &self.settings.overlay;
         overlay.visible && overlay.key_display.enabled
+    }
+
+    // ---- Test log ----
+
+    /// Turns it on or off, as the settings say.
+    fn switch_test_log(&mut self) {
+        let wanted = self.settings.general.test_log;
+        if wanted == self.test_log.is_some() {
+            return;
+        }
+        self.running_since.clear();
+        self.ended.clear();
+        self.test_log = None;
+        if !wanted {
+            return;
+        }
+        let Ok(log) = self.world.start_test_log() else {
+            return self.test_log_failed();
+        };
+        self.test_log = Some(log);
+        let now = self.world.now();
+        for id in MacroId::ALL {
+            if macro_name(id).is_some() && self.macros.running(id) {
+                self.running_since.insert(id, now);
+            }
+        }
+        self.trace("log_started", |c| {
+            vec![
+                ("version", env!("CARGO_PKG_VERSION").into()),
+                ("date", local_time().date_and_time().into()),
+                ("game_running", c.game.running.into()),
+                ("game_window", window(c.game)),
+                ("settings", configure::for_test_log(&c.settings)),
+            ]
+        });
+    }
+
+    /// Nothing else depends on it, so everything goes on.
+    fn test_log_failed(&mut self) {
+        if !self.settings.general.test_log {
+            return;
+        }
+        self.test_log = None;
+        self.settings.general.test_log = false;
+        // The UI has the settings, and sends them back.
+        self.shared.event(AppEvent::TestLogFailed);
+        let (off, cause) = (LogChange::Off, LogCause::WriteError);
+        self.log.add(None, "Test log", off, cause);
+        self.dirty = true;
+    }
+
+    /// Adds a line about what was just done. The fields are only made if the log
+    /// is on.
+    fn trace(&mut self, event: &'static str, fields: impl FnOnce(&Self) -> Fields) {
+        if self.test_log.is_none() {
+            return;
+        }
+        let at = self.world.now().saturating_duration_since(self.began);
+        let fields = fields(self);
+        if let Some(log) = &mut self.test_log {
+            log.add(at, event, fields);
+        }
+    }
+
+    /// Presses a key or button for a macro.
+    fn press(&mut self, id: MacroId, input: Input) -> Outcome {
+        let result = self.world.press(input);
+        self.trace_input(id, input, true, &result);
+        result
+    }
+
+    /// Only for the macros whose steps are wanted. Never for what the user
+    /// presses.
+    fn trace_input(&mut self, id: MacroId, input: Input, down: bool, result: &Outcome) {
+        let step = match (id, input) {
+            (MacroId::GroundSkate, _) => None,
+            (MacroId::Damage75, Input::Key(_)) => Some("inventory"),
+            (MacroId::Damage75, Input::Mouse(MouseButton::Right)) => Some("aim"),
+            (MacroId::Damage75, _) if self.on_gun => Some("click"),
+            (MacroId::Damage75, _) => Some("shot"),
+            _ => return,
+        };
+        if !down || step != Some("click") {
+            self.on_gun = false;
+        }
+        let error = result.as_ref().err().cloned();
+        self.trace("input", |_| {
+            let mut fields = vec![
+                ("macro", macro_name(id).into()),
+                ("key", map::key(input).name().into()),
+                ("down", down.into()),
+            ];
+            fields.extend(step.map(|step| ("step", step.into())));
+            fields.extend(error.map(|error| ("error", error.into())));
+            fields
+        });
+    }
+
+    /// Notices that a macro has started or ended. Call after anything that may
+    /// do that.
+    fn follow(&mut self, id: MacroId) {
+        if self.test_log.is_none() || macro_name(id).is_none() {
+            return;
+        }
+        let running = self.macros.running(id);
+        if running == self.running_since.contains_key(&id) {
+            return;
+        }
+        if !running {
+            // The result comes once everything is undone.
+            let since = self.running_since.remove(&id);
+            self.ended.extend(since.map(|since| (id, since)));
+            return;
+        }
+        // It started again before that.
+        self.ended.remove(&id);
+        self.running_since.insert(id, self.world.now());
+        self.trace("macro_start", |c| {
+            let mut fields = vec![("macro", macro_name(id).into())];
+            fields.extend(c.start_details(id));
+            fields
+        });
+    }
+
+    fn start_details(&self, id: MacroId) -> Fields {
+        let modules = &self.settings.modules;
+        match id {
+            MacroId::Swap => {
+                let profile = self.swap_run.map(SwapProfileId::label);
+                let mut fields = vec![("profile", profile.into())];
+                fields.extend(configure::swap_for_test_log(self.macros.swap.profile()));
+                fields
+            }
+            MacroId::Damage75 => vec![("untick_ms", modules.p7500.damage_75_untick_ms.into())],
+            MacroId::GroundSkate => configure::ground_skate_for_test_log(&self.settings),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Also for one that could not start, which then has no duration.
+    fn trace_result(&mut self, id: MacroId, text: &str, now: Instant) {
+        let since = self.ended.remove(&id);
+        let (Some(name), RunState::Ended(reason)) =
+            (macro_name(id), self.macros.get(id).status().state)
+        else {
+            return;
+        };
+        let result = match reason {
+            EndReason::Completed => "completed",
+            EndReason::Cancelled => "cancelled",
+            EndReason::TimedOut => "timed out",
+            EndReason::FocusLost => "focus lost",
+            EndReason::NotConfigured => "not configured",
+        };
+        self.trace("macro_result", |c| {
+            let mut fields = vec![
+                ("macro", name.into()),
+                ("result", result.into()),
+                ("text", text.into()),
+            ];
+            let Some(since) = since else {
+                return fields;
+            };
+            let time = c.world.now().saturating_duration_since(since);
+            fields.push(("duration_ms", millis(time)));
+            if id == MacroId::Swap {
+                let progress = c.macros.swap.progress(now);
+                // As in the text. The ending loadout is sent as well.
+                let profile = c.macros.swap.profile();
+                let applied = progress.paced && profile.pace == Pace::Applied;
+                let counted = match profile.end_on {
+                    EndOn::Swaps { .. } => progress.confirmed,
+                    EndOn::Sent { .. } if applied => progress.acknowledged,
+                    EndOn::Sent { .. } => progress.sent,
+                    EndOn::Time { .. } if progress.paced => progress.sent,
+                    EndOn::Time { .. } => progress.clicks,
+                };
+                let counted = counted.min(progress.target.unwrap_or(u32::MAX));
+                fields.extend([
+                    ("counted", counted.into()),
+                    ("seen_at_watch_point", progress.confirmed.into()),
+                    ("wanted", progress.target.into()),
+                    ("clicking_ms", millis(progress.elapsed)),
+                    ("clicks", progress.clicks.into()),
+                    ("sent", progress.sent.into()),
+                    ("confirmed", progress.acknowledged.into()),
+                    ("missed", progress.missed.into()),
+                    // In the order of the clicks. The ending loadout has one number.
+                    ("bytes_per_click", c.macros.swap.bytes_per_click().into()),
+                ]);
+            }
+            fields
+        });
     }
 
     // ---- Time ----
@@ -2188,12 +2491,44 @@ impl Controller {
             c.world.save_settings(&c.settings);
             c.world.finish_saving();
         });
+        self.attempt(|c| {
+            if let Some(log) = c.test_log.take() {
+                log.finish(TEST_LOG_TIME);
+            }
+        });
     }
 
     fn attempt(&mut self, step: impl FnOnce(&mut Self)) {
         // The panic hook has written it down.
         let _ = catch_unwind(AssertUnwindSafe(|| step(self)));
     }
+}
+
+/// What the test log calls a macro. `None` for the timers and captures, which
+/// only follow what the user does.
+fn macro_name(id: MacroId) -> Option<&'static str> {
+    Some(match id {
+        MacroId::Swap => "Loadout swap",
+        MacroId::Load => "Load Manipulation",
+        MacroId::SmoothRelease => "Smooth release",
+        MacroId::Dialogue => "Dialogue Skip",
+        MacroId::GroundSkate => "GroundSkate",
+        MacroId::WishWall => "Wish Wall",
+        MacroId::Damage75 => "75 Damage",
+        MacroId::SlotFinder => "Test detection",
+        MacroId::Throttle => "Game Pause",
+        MacroId::QuickOpen => "Quick Open",
+        MacroId::Capture | MacroId::Activity | MacroId::Run | MacroId::FirstInput => return None,
+    })
+}
+
+fn window(game: GameState) -> Value {
+    let size = game.window.map(|w| vec![w.width, w.height]);
+    size.into()
+}
+
+fn millis(time: Duration) -> Value {
+    (time.as_micros() as f64 / 1000.0).into()
 }
 
 fn change(on: bool) -> LogChange {

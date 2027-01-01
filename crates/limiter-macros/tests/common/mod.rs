@@ -892,7 +892,8 @@ impl Guns {
                 Weapon::Third => continue,
             };
             gun.area = Some(area);
-            gun.score = 900;
+            // The one beside the slot is what the macro asks for.
+            gun.score = if area == SLOT { 800 } else { 900 };
         }
         seen
     }

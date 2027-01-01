@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use limiter_model::{
     AppSnapshot, BungieRun, BungieStatus, RunDetails, RunPlayer, RunReport, RunWeapon, ScreenRect,
-    UiCommand,
+    UiCommand, WindowReason,
 };
 
 use super::instance::{age, result_color};
@@ -107,6 +107,11 @@ fn find(snapshot: &AppSnapshot, id: i64) -> Option<&BungieRun> {
 pub fn show(ctx: &Context, shared: &Arc<Shared>, snapshot: &AppSnapshot, capturing: bool) {
     let open = lock(&shared.run).open;
     let Some(run) = open.and_then(|id| find(snapshot, id)) else {
+        let reason = match open {
+            Some(_) => WindowReason::NothingToShow,
+            None => WindowReason::User,
+        };
+        shared.run_window.close(&*shared.backend, reason);
         close(ctx, shared);
         lock(&shared.run).start = None;
         return;
@@ -134,6 +139,8 @@ pub fn show(ctx: &Context, shared: &Arc<Shared>, snapshot: &AppSnapshot, capturi
         .with_maximize_button(false)
         .with_decorations(false)
         .with_transparent(true);
+    let window = &shared.run_window;
+    let builder = window.open(ctx, run_viewport(), builder, WindowReason::User);
     let state = shared.clone();
     ctx.show_viewport_deferred(run_viewport(), builder, move |ui, _| draw(ui, &state));
 }
@@ -186,6 +193,9 @@ fn draw(ui: &mut Ui, shared: &Shared) {
     let ctx = ui.ctx().clone();
     let window = ui.max_rect();
     remember_place(&ctx, shared, window.size());
+    shared
+        .run_window
+        .paint(&ctx, &*shared.backend, false, false);
     let (open, capturing) = {
         let window = lock(&shared.run);
         (window.open, window.capturing)

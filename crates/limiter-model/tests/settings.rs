@@ -65,6 +65,20 @@ fn empty_or_wrong_document_gives_defaults() {
 }
 
 #[test]
+fn the_test_log_is_off_in_old_files_and_remembered_in_new_ones() {
+    let mut settings = Settings::default();
+    settings.general.test_log = true;
+    settings.general.traffic_log = false;
+    let mut file = serde_json::to_value(&settings).unwrap();
+    let loaded: Settings = serde_json::from_value(file.clone()).unwrap();
+    assert!(loaded.general.test_log);
+    let general = file["general"].as_object_mut().unwrap();
+    general.remove("test_log").unwrap();
+    let loaded: Settings = serde_json::from_value(file).unwrap();
+    assert!(!loaded.general.test_log && !loaded.general.traffic_log);
+}
+
+#[test]
 fn partial_file_keeps_other_defaults() {
     let loaded: Settings = serde_json::from_value(json!({
         "modules": { "ron_30k": { "trigger_size": 900 } },
@@ -489,6 +503,7 @@ fn a_file_with_removed_modules_loses_only_what_belongs_to_them() {
     for path in added {
         assert!(new.remove(path).is_some(), "{path}");
     }
+    assert_eq!(new.remove("/general/test_log"), Some(json!(false)));
     assert_eq!(old.remove("/version"), Some(json!(2)));
     assert_eq!(new.remove("/version"), Some(json!(3)));
     type Values = BTreeMap<String, serde_json::Value>;

@@ -46,26 +46,21 @@
 //!
 //! ## 75 Damage
 //!
-//! It can start with any gun in the energy slot, and equips Duality first. A round
-//! counts once the slot shows Lorentz Driver after the shot. 7500 is only ticked once
-//! Duality is equipped, Lorentz Driver was found and the mouse rests on it, 35 ms before
-//! the click, and not while it looks at the screen or waits for the left button before
-//! that click. A start unticks 7500 if the user had ticked it. After a failed step it
-//! releases the ports and starts again from Duality by itself, with a new
-//! [`Action::Status`] ("try 2 of 5"). After 5 failures in a row it ends with
-//! [`EndReason::TimedOut`] and says at which step, and for a gun that was not found
-//! also its best similarity.
-//!
-//! [`Damage75`] reacts to the left mouse button that the user holds, so send it
-//! [`Event::Input`] while it runs. Without that it works, but does not wait for the
-//! button, and a click that is lost costs a try.
+//! The steps and times of preview 3 again. It starts with Duality or Lorentz Driver in
+//! the energy slot, and ends with [`EndReason::TimedOut`] otherwise. 7500 is ticked at
+//! the start, and in later rounds as soon as Duality is equipped, 185 ms before the
+//! click on Lorentz Driver. There are no new tries: a step that does not work ends it,
+//! releases everything, and its status says what went wrong and what to do. Only after
+//! a lost click does it go on, and a new [`Action::Status`] says so, until 3 shots in
+//! a row were without a swap. It ignores
+//! [`Event::Input`], so a left button that the user holds no longer makes it wait.
 //!
 //! [`Damage75Config::untick_after`] sets when 7500 unticks, from [`MIN_UNTICK_AFTER`]
 //! to [`MAX_UNTICK_AFTER`] after the inventory key that closes the inventory came up.
 //!
 //! The matcher looks at shapes now and leaves out what the game draws over an icon,
 //! so the official 96x96 icons work. Once a look has matched, only that one is
-//! looked for until something fails. A search takes about 50 ms the first time
+//! looked for until the next start. A search takes about 50 ms the first time
 //! and then under 10 ms.
 //!
 //! # Round 4 interface
@@ -111,14 +106,14 @@
 //! send: the next click comes, and nothing was missed.
 //!
 //! A click without either after 180 ms was missed. After 3 in a row, clicks stay
-//! at least 130 ms apart for the rest of the run. The ending loadout is clicked
-//! every 60 ms until it is sent, for up to 400 ms, and then has 500 ms to be
-//! acknowledged. The ports are released after that, or after giving up; `ending`
-//! and the last status text say which. An ending whose send was not recognised is no
-//! error. One that the server did not acknowledge ends with [`EndReason::TimedOut`], and
-//! so does a run in which the watch point was looked at and neither it nor 30K showed a
-//! swap. Without the watch point, a run without a recognised send is no error: its text
-//! says that it could not tell.
+//! at least 130 ms apart for the rest of the run. The ending loadout is clicked up to
+//! 3 times, 180 ms apart, until it is sent or its swap shows at the watch point. After
+//! a send it has 500 ms to be acknowledged. The ports are released after that, or after
+//! giving up; `ending` and the last status text say which. An ending that neither showed
+//! is no error. One that the server did not acknowledge ends with
+//! [`EndReason::TimedOut`], and so does a run in which the watch point was looked at and
+//! neither it nor 30K showed a swap. Without the watch point, a run without a recognised
+//! send is no error: its text says that it could not tell.
 //!
 //! The last text also says how many bytes went out on 30K per click: the smallest, the
 //! middle and the largest number.
@@ -126,7 +121,9 @@
 //! With the pace of 30K, `advanced_delay` and `equip_confirm` do nothing, and
 //! `ending_clicks` only matters if it is 0. [`EndOn::Sent`] now counts sends on
 //! 30K, with every pace. Without a 30K connection the timing is the fixed one, and
-//! the last text says so.
+//! the last text says so. The ending loadout is still clicked up to 3 times, 180 ms
+//! apart, until its swap shows at the watch point. Only [`Pace::Fixed`] uses the number
+//! in `ending_clicks` and its own waits.
 //!
 //! ## Finding the slots
 //!

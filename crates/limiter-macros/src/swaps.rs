@@ -5,7 +5,7 @@
 //! ending loadout, closes the inventory and then releases the ports.
 //!
 //! What the game sends on 30K sets the pace, see [`Pace`]. Without a 30K
-//! connection it clicks at a fixed rate.
+//! connection it clicks at a fixed rate, but the ending loadout as with one.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -52,9 +52,13 @@ const MISSES: u32 = 3;
 const SLOW_DELAY: Duration = Duration::from_millis(130);
 /// Longest wait for the server to acknowledge a loadout.
 const APPLY_LIMIT: Duration = Duration::from_millis(500);
-/// Ending loadout: time between clicks, and how long to click without a send.
-const ENDING_DELAY: Duration = Duration::from_millis(60);
-const ENDING_LIMIT: Duration = Duration::from_millis(400);
+/// Most clicks on the ending loadout. After each it waits [`SEND_LIMIT`] for the swap to
+/// show. The game plays a sound for every click, so they must not come in a burst.
+const ENDING_CLICKS: u32 = 3;
+/// A swap shows at the watch point this much later than the slowest one that was
+/// certain, or its click did nothing. And the limit as long as none was certain.
+const LATER: Duration = Duration::from_millis(80);
+const LATE: Duration = Duration::from_millis(500);
 /// Fixed timing: waits before each of the ending clicks, in ms. Further ones use the last.
 const ENDING_WAITS: [u64; 8] = [200, 50, 50, 10, 10, 10, 10, 10];
 
@@ -104,7 +108,8 @@ pub enum EndOn {
 /// What the next click waits for.
 ///
 /// The game sends each loadout on 30K. All but `Fixed` need a 30K connection when
-/// the clicking begins, or they work like `Fixed` and say so at the end.
+/// the clicking begins, or they work like `Fixed` and say so at the end. Only the
+/// ending loadout is clicked as with a connection, see [`SwapProfile::ending_clicks`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Pace {
     /// Until the game has sent the loadout, but at least
@@ -124,12 +129,15 @@ pub enum Pace {
 pub enum EndingResult {
     /// The game sent it and the server acknowledged it.
     Confirmed,
-    /// Clicked for 400 ms, but no send was recognised. That is no error: it may have
-    /// been on already, or the send looked different.
+    /// No send was recognised, but the swap showed at the watch point.
+    Seen,
+    /// Clicked 3 times, but no send was recognised and no swap was seen. That is no
+    /// error: it may have been on already, or the send looked different.
     NotSent,
     /// The game sent it, but the server did not acknowledge it within 500 ms.
     NotConfirmed,
-    /// Clicked with the fixed timing, which does not check it.
+    /// Clicked with [`Pace::Fixed`], which does not check it. Or there was no 30K
+    /// connection, and no swap was seen at the watch point.
     Unknown,
 }
 
@@ -274,12 +282,14 @@ pub struct SwapProfile {
     /// Slot to finish on, or `None`.
     pub ending_loadout: Option<u8>,
     /// Clicks on the ending loadout after the sequence, or 0 for none. They have
-    /// their own waits. The number is only for the fixed timing. Otherwise it clicks
-    /// every 60 ms until the loadout is sent, for up to 400 ms, and then waits up to
-    /// 500 ms for the server.
+    /// their own waits. The number is only for [`Pace::Fixed`]. Otherwise it clicks up
+    /// to 3 times, 180 ms apart, until the loadout is sent or, with [`EndOn::Swaps`],
+    /// its swap shows at the watch point. After a send it waits up to 500 ms for the
+    /// server. Without a 30K connection only the watch point can end it sooner.
     pub ending_clicks: u32,
     /// With [`EndOn::Swaps`], keep the last counted swap for the ending loadout.
-    /// Unless the timing is fixed, it counts once the server acknowledged it.
+    /// Unless the pace is [`Pace::Fixed`], it counts once the server acknowledged it or
+    /// it showed at the watch point.
     pub reserve_ending: bool,
     /// Press the inventory key when done.
     pub close_inventory: bool,
@@ -436,10 +446,9 @@ enum Step {
         left: u32,
         next: Instant,
     },
-    /// Clicking the ending loadout until it is confirmed. `first` is the first
-    /// click for this.
+    /// Clicking the ending loadout until it is confirmed, `clicks` times so far.
     Ending {
-        first: Option<Instant>,
+        clicks: u32,
         next: Instant,
     },
     CloseDown {
@@ -526,8 +535,8 @@ pub struct SwapMacro {
     button_up: Option<Instant>,
     position: usize,
     clicks: u32,
-    /// Whether a click was made while the watch point is looked at, if there is one.
-    /// The ending has its own steps, where it is not.
+    /// Whether a click was made that has to show at the watch point, if there is one. The
+    /// ending loadout can be on already, so its own steps do not count.
     clicked_regular: bool,
     confirmed: u32,
     sent: u32,
@@ -536,6 +545,17 @@ pub struct SwapMacro {
     ending_clicks: u32,
     changed_since_click: bool,
     last_color: Option<Rgb>,
+    /// When the colour last changed.
+    changed_at: Option<Instant>,
+    /// Regular clicks whose swap has not shown at the watch point.
+    unseen: VecDeque<Instant>,
+    /// The longest from a click to its swap at the watch point, of those where no other
+    /// click was open.
+    shows_after: Option<Duration>,
+    /// Samples from this id on were asked for after the first ending click.
+    ending_from: Option<u64>,
+    /// The swap to the ending loadout has shown.
+    ending_seen: bool,
     next_sample: Option<Instant>,
     clicking_since: Option<Instant>,
     clicking_until: Option<Instant>,
@@ -565,7 +585,7 @@ pub struct SwapMacro {
     /// When the clicks were pressed whose swap was counted before a send. Theirs can
     /// still come, and is not one for a later click.
     owed: VecDeque<Instant>,
-    /// Bytes sent for each click but the last.
+    /// Bytes sent for each click. Without the last one until the run has ended.
     per_click: Vec<u64>,
     /// Enough misses to keep clicks further apart.
     slow: bool,
@@ -605,6 +625,11 @@ impl SwapMacro {
             ending_clicks: 0,
             changed_since_click: false,
             last_color: None,
+            changed_at: None,
+            unseen: VecDeque::new(),
+            shows_after: None,
+            ending_from: None,
+            ending_seen: false,
             next_sample: None,
             clicking_since: None,
             clicking_until: None,
@@ -671,6 +696,21 @@ impl SwapMacro {
         }
     }
 
+    /// Bytes sent on 30K after each click, in the order of the clicks. The result text
+    /// gives the smallest, middle and largest of them. Clicks in a row on the same
+    /// loadout count as one, so the ending has one number. Empty before the first click
+    /// and without a 30K connection. Stays as it is after the run until the next start.
+    pub fn bytes_per_click(&self) -> Vec<u64> {
+        if !self.connected || self.first_click.is_none() {
+            return Vec::new();
+        }
+        let mut all = self.per_click.clone();
+        if self.core.running() {
+            all.push(self.sends.measured());
+        }
+        all
+    }
+
     pub(crate) fn running(&self) -> bool {
         self.core.running()
     }
@@ -700,6 +740,12 @@ impl SwapMacro {
     /// Whether 30K sets the pace.
     fn paced(&self) -> bool {
         self.connected && self.profile.pace != Pace::Fixed
+    }
+
+    /// Whether the ending loadout is clicked until it shows, and only a few times. Also
+    /// without a 30K connection.
+    fn checks_ending(&self) -> bool {
+        self.profile.pace != Pace::Fixed
     }
 
     fn applied(&self) -> bool {
@@ -742,17 +788,20 @@ impl SwapMacro {
         }
         text += match self.ending {
             Some(EndingResult::Confirmed) => ". Ending loadout confirmed.",
+            Some(EndingResult::Seen) => ". Ending loadout seen at the watch point.",
             Some(EndingResult::NotSent) => {
                 ". The ending loadout was clicked, but its send was not recognised."
             }
             Some(EndingResult::NotConfirmed) => {
                 ". The ending loadout was sent, but the server did not confirm it."
             }
+            Some(EndingResult::Unknown) if self.checks_ending() && self.watching() => {
+                ". The ending loadout was clicked, but no swap was seen."
+            }
             Some(EndingResult::Unknown) | None => ".",
         };
-        if self.connected && self.first_click.is_some() {
-            let mut all = self.per_click.clone();
-            all.push(self.sends.measured());
+        let mut all = self.bytes_per_click();
+        if !all.is_empty() {
             all.sort_unstable();
             let (least, middle, most) = (all[0], all[all.len() / 2], all[all.len() - 1]);
             text += &format!(" 30K per click: {least} / {middle} / {most} bytes.");
@@ -773,6 +822,8 @@ impl SwapMacro {
     }
 
     fn finish(&mut self, reason: EndReason, text: String) {
+        // More can still be sent for the last click, but the result is out.
+        self.per_click = self.bytes_per_click();
         self.step = Step::Idle;
         self.opening = None;
         self.pending = Pending::Nothing;
@@ -980,6 +1031,7 @@ impl SwapMacro {
     fn click_slot(&mut self, point: Point, now: Instant) {
         self.position = self.next_slot().1;
         self.clicked_regular = true;
+        self.unseen.push_back(now);
         if self.on_ending {
             self.ending_clicks = self.ending_clicks.saturating_add(1);
         }
@@ -1182,16 +1234,22 @@ impl SwapMacro {
 
     fn end_clicking(&mut self, now: Instant, next: Instant) {
         self.elapsed = self.elapsed(now);
-        self.next_sample = None;
         self.pending = Pending::Nothing;
         let wanted = self.profile.ending_clicks > 0 || self.on_ending;
-        if self.paced() && self.profile.ending_loadout.is_some() && wanted {
-            self.step = Step::Ending {
-                first: None,
-                next: now,
+        if self.checks_ending() && self.profile.ending_loadout.is_some() && wanted {
+            let next = if self.paced() {
+                now
+            } else if self.on_ending && !self.timed_out {
+                // It is the next swap of the sequence.
+                self.click_due(next)
+            } else {
+                after(now, Duration::from_millis(ENDING_WAITS[0]))
             };
+            // It goes on looking at the watch point.
+            self.step = Step::Ending { clicks: 0, next };
             return;
         }
+        self.next_sample = None;
         let equipped = self.on_ending && !self.timed_out;
         let left = match self.profile.ending_loadout {
             Some(_) if !equipped => self.profile.ending_clicks,
@@ -1218,60 +1276,115 @@ impl SwapMacro {
             .and_then(|slot| self.point(slot))
     }
 
-    /// When `ending_step` has something to do.
-    fn ending_due(&self, first: Option<Instant>, next: Instant) -> Instant {
-        let due = match (self.answer, first) {
-            (Answer::Sent { at, .. }, _) if self.clicked_ending() => {
+    /// When `ending_step` has something to do, besides looking at the watch point.
+    fn ending_due(&self, clicks: u32, next: Instant) -> Instant {
+        let due = match self.answer {
+            Answer::Sent { at, .. } if self.paced() && self.clicked_ending() => {
                 return after(at, APPLY_LIMIT);
             }
-            (_, None) => self.paced_due().unwrap_or(next),
-            (_, Some(first)) => next.min(after(first, ENDING_LIMIT)),
+            _ if self.ending_seen || clicks >= ENDING_CLICKS => return next,
+            _ if clicks == 0 && self.paced() => self.paced_due().unwrap_or(next),
+            _ => next,
         };
         self.ending_point()
             .map_or(due, |point| self.press_due(point, due))
     }
 
-    /// One pass of the ending with the pace of 30K. Returns true if something
+    /// One pass of the ending, unless the pace is [`Pace::Fixed`]. What 30K says only
+    /// counts if there was a connection from the start. Returns true if something
     /// changed.
-    fn ending_step(&mut self, first: Option<Instant>, next: Instant, now: Instant) -> bool {
+    fn ending_step(&mut self, clicks: u32, next: Instant, now: Instant) -> bool {
+        self.look(now);
         if self.pending != Pending::Nothing {
             return self.pending_step(now);
         }
-        if first.is_none() {
+        if clicks == 0 && self.paced() {
             self.check_missed(now);
         }
-        if self.answer == Answer::Acknowledged && self.clicked_ending() {
-            // Not if the last regular click had it on already.
-            if self.on_ending && !self.timed_out && self.confirmed < self.clicks {
-                self.confirmed = self.confirmed.saturating_add(1);
+        let own = self.paced() && self.clicked_ending();
+        if self.answer == Answer::Acknowledged && own {
+            // Not again if it was seen, or if the last regular click had it on already.
+            if !self.ending_seen {
+                self.count_ending();
             }
             self.end_ending(EndingResult::Confirmed, now);
             return true;
         }
-        if now < self.ending_due(first, next) {
+        if now < self.ending_due(clicks, next) {
             return false;
         }
-        if self.clicked_ending() && matches!(self.answer, Answer::Sent { .. }) {
+        if own && matches!(self.answer, Answer::Sent { .. }) {
             self.end_ending(EndingResult::NotConfirmed, now);
-        } else if first.is_some_and(|first| now >= after(first, ENDING_LIMIT)) {
-            self.end_ending(EndingResult::NotSent, now);
+        } else if self.ending_seen {
+            self.end_ending(EndingResult::Seen, now);
+        } else if clicks >= ENDING_CLICKS {
+            let result = if self.paced() {
+                EndingResult::NotSent
+            } else {
+                EndingResult::Unknown
+            };
+            self.end_ending(result, now);
         } else if let Some(point) = self.ending_point().filter(|point| !self.is_on(*point)) {
             self.move_to(point, now);
         } else {
             self.step = Step::Ending {
-                first: first.or(Some(now)),
-                next: after(now, ENDING_DELAY),
+                clicks: clicks + 1,
+                // From when the button comes up.
+                next: after(now, self.profile.click_hold.saturating_add(SEND_LIMIT)),
             };
             self.aimed_at = self.profile.ending_loadout;
             if let Some(point) = self.ending_point() {
                 self.click(point, now);
+                self.ending_from.get_or_insert(self.after_click);
             }
         }
         true
     }
 
+    /// Counts a swap that showed during the ending, if that is the last of those to do.
+    fn count_ending(&mut self) {
+        let wanted = self.target().is_some_and(|n| self.confirmed < n);
+        if self.on_ending && !self.timed_out && wanted && self.confirmed < self.clicks {
+            self.confirmed += 1;
+        }
+    }
+
+    /// Gives up on clicks whose swap should have shown by now, but keeps this many.
+    fn forget_unseen(&mut self, keep: usize, now: Instant) {
+        let limit = self
+            .shows_after
+            .map_or(LATE, |longest| longest.saturating_add(LATER).min(LATE));
+        let late = |at: &Instant| now > after(*at, limit);
+        while self.unseen.len() > keep && self.unseen.front().is_some_and(late) {
+            self.unseen.pop_front();
+        }
+    }
+
+    /// The colour at the watch point changed during the ending, and the time before at
+    /// `before`.
+    fn see_ending(&mut self, id: u64, before: Option<Instant>, now: Instant) {
+        if before.is_some_and(|before| now < after(before, REST)) {
+            // An icon that fades changes several times.
+            return;
+        }
+        self.forget_unseen(0, now);
+        if self.unseen.pop_front().is_some() {
+            // The game swaps in the order of the clicks. If that click did nothing, this is
+            // the ending already, which nothing can tell. Then it is only clicked again.
+            let missed = std::mem::take(&mut self.missed_before);
+            self.missed = self.missed.saturating_sub(missed.into());
+        } else if !self.ending_seen && self.ending_from.is_some_and(|from| id >= from) {
+            self.ending_seen = true;
+        } else {
+            return;
+        }
+        self.count_ending();
+        self.show_progress(now);
+    }
+
     fn end_ending(&mut self, result: EndingResult, now: Instant) {
         self.ending = Some(result);
+        self.next_sample = None;
         self.step = Step::EndingClicks {
             left: 0,
             next: after(now, self.ending_wait(0)),
@@ -1350,14 +1463,19 @@ impl SwapMacro {
         point.map_or(next, |point| self.press_due(point, next))
     }
 
-    /// One pass of the clicking step. Returns true if something changed.
-    fn click_step(&mut self, next: Instant, now: Instant) -> bool {
+    /// Asks for the colour at the watch point, if it is time.
+    fn look(&mut self, now: Instant) {
         if self.next_sample.is_some_and(|at| now >= at) {
             if let Some(point) = self.profile.watch_point {
                 self.core.request_sample(SampleArea::Pixel(point));
             }
             self.next_sample = Some(after(now, self.profile.watch_interval.max(MIN_STEP)));
         }
+    }
+
+    /// One pass of the clicking step. Returns true if something changed.
+    fn click_step(&mut self, next: Instant, now: Instant) -> bool {
+        self.look(now);
         if matches!(self.pending, Pending::Down { .. }) {
             return self.pending_step(now);
         }
@@ -1382,7 +1500,7 @@ impl SwapMacro {
         {
             self.on_ending = true;
         }
-        if self.on_ending && self.paced() {
+        if self.on_ending && self.checks_ending() {
             self.end_clicking(now, next);
             return true;
         }
@@ -1511,7 +1629,7 @@ impl SwapMacro {
                 self.finish(EndReason::TimedOut, text);
                 true
             }
-            Step::Ending { first, next } => self.ending_step(first, next, now),
+            Step::Ending { clicks, next } => self.ending_step(clicks, next, now),
             Step::EndingClicks { .. } if self.pending != Pending::Nothing => self.pending_step(now),
             Step::EndingClicks { left, next } if now >= self.ending_click_due(left, next) => {
                 let point = self.ending_point().filter(|_| left > 0);
@@ -1591,11 +1709,22 @@ impl SwapMacro {
             return;
         }
         self.last_color = Some(color);
+        let before = self.changed_at.replace(now);
+        if matches!(self.step, Step::Ending { .. }) {
+            self.see_ending(id, before, now);
+            return;
+        }
         self.changed_since_click = true;
         // A swap needs a click, so a fading icon cannot count more than once.
         let expected = !self.on_ending || self.ending_clicks > 0;
         if expected && self.confirmed < self.clicks {
             self.confirmed += 1;
+            self.forget_unseen(1, now);
+            let certain = self.unseen.len() == 1;
+            if let Some(clicked) = self.unseen.pop_front().filter(|_| certain) {
+                let time = now.saturating_duration_since(clicked);
+                self.shows_after = self.shows_after.max(Some(time));
+            }
             self.counted(id);
             self.show_progress(now);
         }
@@ -1607,6 +1736,8 @@ impl Macro for SwapMacro {
         if self.core.running() {
             return Vec::new();
         }
+        // Also if it does not run: the numbers of the last run are not its own.
+        self.first_click = None;
         if let Err(problem) = self.profile.validate() {
             self.finish(EndReason::NotConfigured, problem);
             return self.core.take();
@@ -1633,6 +1764,11 @@ impl Macro for SwapMacro {
         self.ending_clicks = 0;
         self.changed_since_click = false;
         self.last_color = None;
+        self.changed_at = None;
+        self.unseen.clear();
+        self.shows_after = None;
+        self.ending_from = None;
+        self.ending_seen = false;
         self.next_sample = None;
         self.clicking_since = None;
         self.clicking_until = None;
@@ -1699,7 +1835,7 @@ impl Macro for SwapMacro {
             }
             return self.run(now);
         }
-        if !matches!(self.step, Step::Clicking { .. }) {
+        if !matches!(self.step, Step::Clicking { .. } | Step::Ending { .. }) {
             return self.core.take();
         }
         match *event {
@@ -1724,7 +1860,9 @@ impl Macro for SwapMacro {
         match self.step {
             Step::Idle => None,
             // Nothing else is done before the release, not even at the time limit.
-            Step::Clicking { .. } if matches!(self.pending, Pending::Down { .. }) => {
+            Step::Clicking { .. } | Step::Ending { .. }
+                if matches!(self.pending, Pending::Down { .. }) =>
+            {
                 self.pending_deadline()
             }
             Step::Clicking { next } => [
@@ -1742,10 +1880,12 @@ impl Macro for SwapMacro {
                 self.pending_deadline()
                     .unwrap_or_else(|| self.ending_click_due(left, next)),
             ),
-            Step::Ending { first, next } => Some(
-                self.pending_deadline()
-                    .unwrap_or_else(|| self.ending_due(first, next)),
-            ),
+            Step::Ending { clicks, next } => {
+                [Some(self.ending_due(clicks, next)), self.next_sample]
+                    .into_iter()
+                    .flatten()
+                    .min()
+            }
             Step::Opening => self.opening.as_ref()?.next_deadline(),
             Step::GiveUp { until }
             | Step::CloseDown { until }

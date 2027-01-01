@@ -7,7 +7,7 @@ Everything runs on your PC: no sign-in, no uploads, no automatic updates. The ap
 - Six small pictures of the guns that 75 Damage uses, once, without a key. See [Gun pictures](#gun-pictures).
 - Only if you enter your own Bungie API key: your activity, fireteam and recent runs (`www.bungie.net`, and `stats.bungie.net` for the details of a run). See [Bungie lookups](#bungie-lookups-optional).
 
-> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, the user has confirmed only two in preview 5: swaps change the loadouts, and the shots of 75 Damage work. See [STATUS.txt](STATUS.txt).
+> **Mostly not yet tested in the game.** The automated tests pass, but no block has been confirmed on its own with Destiny running. Of the macros, the user has confirmed three in preview 6: swaps work, the shots of 75 Damage work, although weapon models stopped loading after a few rounds, and GroundSkate works most of the time. See [STATUS.txt](STATUS.txt).
 
 > **Your account is at risk.** Changing game traffic can get an account banned. Use it at your own risk.
 
@@ -60,7 +60,7 @@ The result of the last swap stays at the top of the Swaps page: swaps, clicks, s
 
 - **30K per click: smallest / middle / largest bytes** is how much the game sent on 30K for each click. Please pass these numbers on from several runs. They help to recognise sent loadouts better. One run can mislead, because a late send may be added to the next click.
 - "The ending loadout was clicked, but its send was not recognised" is a note, not an error.
-- One swap less than the target, such as 19 / 20, can be normal: the ending loadout is not checked at the watch point, and a reserved ending loadout that is also in the click order is not counted twice.
+- One swap less than the target, such as 19 / 20, is possible: an ending loadout that shows neither at the watch point nor as a send on 30K does not count.
 
 ### Quick Open
 
@@ -68,15 +68,15 @@ The result of the last swap stays at the top of the Swaps page: swaps, clicks, s
 
 ## 75 Damage
 
-You can start it with any gun equipped, as long as Duality and Lorentz Driver are both in the energy slot or its inventory. It equips Duality first.
+**Start it with Duality or Lorentz Driver equipped and the other one in the energy slot's inventory. Keep your hands off the mouse while it runs.** It does not wait for you to let go of a button, and moving the mouse can make a click miss.
 
-- Before it clicks a gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. If you still hold it then, that counts as a failed try. Do not hold it while 75 Damage aims: that delays the shot with 7500 still ticked.
-- If a step fails, it releases the ports and starts again from Duality. After 5 failures in a row it stops and says which step failed last.
-- A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot.
+- It stops at the first step that fails, such as a gun that it does not find. It then releases the ports and says what to do, over the game and in Limiter.
+- A failed swap to Lorentz Driver still costs one shot. The game only confirms the swap when the inventory opens again after the shot. 75 Damage then says so and goes on, but stops after 3 such shots in a row.
+- In preview 6, weapon models stopped loading after a couple of rounds. The cause is not proven. Preview 7 goes back to the steps and times of preview 3, which worked for the user. Whether that helps has not been tried yet.
 
 ### When 7500 is unticked
 
-If Duality does not shoot with Lorentz Driver's ammo and the weapons just swap, 7500 may be unticked too late. **Modules > 7500 > 75 Damage untick** sets the time from the inventory key that closes the inventory to the untick: 700 to 3000 ms, 1500 by default. The shot comes 50 ms before it. Try 1400, then 1300.
+If Duality does not shoot with Lorentz Driver's ammo and the weapons just swap, 7500 may be unticked too late. **Modules > 7500 > 75 Damage untick** sets the time from the inventory key that closes the inventory to the untick: 700 to 3000 ms, 1500 by default. The shot comes 50 ms before it. If 1500 does not work well, try 1100 to 1300 ms. In preview 6 the user found the shot really consistent there, but weapon models still failed to load at every delay, so a shorter time does not fix that.
 
 ### Gun pictures
 
@@ -111,6 +111,15 @@ The key is stored encrypted for your Windows account, not in the settings or bac
 
 **Overlay > Widgets** has one switch each for the Run timer and the First input timer. On means that the timer runs, its keybinds work and it is shown. It also runs while the overlay is hidden. The Run timer starts on each new instance. **Finish** ends the run and keeps your personal best, which is only recorded while the Run timer is on.
 
+## Test log
+
+**Log > Test log** writes what Limiter does to a file, to find out afterwards what went wrong in the game. It is off by default. **Folder** opens the folder with the files, one for each start of Limiter.
+
+- Recorded, each with its time: a few settings for swaps, 75 Damage and GroundSkate, the start and result of each macro, the keys and clicks that 75 Damage and GroundSkate send, blocks turned on and off and by what, Limiter's windows opening and closing, whether Limiter is in front, and when Destiny starts, closes or changes its window size.
+- Not recorded: what you press or type, screenshots, IP addresses, packet contents, character or account names, your Bungie name or API key.
+
+The files stay on this PC in `%APPDATA%\Limiter\TestLogs`. Each is at most 5 MB, and the newest 10 are kept.
+
 ## Your data
 
 Everything is in `%APPDATA%\Limiter`:
@@ -124,6 +133,7 @@ Everything is in `%APPDATA%\Limiter`:
 | `Ahk` | Your AutoHotkey scripts |
 | `Guns` | Pictures of Duality and Lorentz Driver for 75 Damage: yours, and Bungie's in `Bungie` |
 | `Crashes` | Crash logs |
+| `TestLogs` | Test logs. Only if you turned them on |
 
 ## Building
 

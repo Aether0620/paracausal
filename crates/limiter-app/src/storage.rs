@@ -189,6 +189,10 @@ impl Storage {
         self.folder.join("Ahk")
     }
 
+    pub fn test_logs(&self) -> PathBuf {
+        self.folder.join("TestLogs")
+    }
+
     /// Newest first.
     pub fn crash_logs(&self) -> Vec<CrashLog> {
         // Without the folder there were no crashes.

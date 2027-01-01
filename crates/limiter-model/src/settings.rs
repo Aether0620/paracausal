@@ -783,6 +783,8 @@ settings! {
         completed_runs_only: bool = false;
         /// Keep a log of what was turned on and off.
         traffic_log: bool = true; // chosen
+        /// Write what the app does to a file, for tests in the game.
+        test_log: bool = false;
         /// Only the icons of the pages, without their names.
         sidebar_collapsed: bool = false; // chosen
     }

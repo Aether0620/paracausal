@@ -37,6 +37,9 @@ pub(crate) struct Blocked {
 pub(crate) struct Lane {
     pub high_seq: u32,
     pub high_ack: u32,
+    /// The port on this PC that `high_ack` belongs to. Two connections to the same
+    /// server are not told apart otherwise.
+    ack_port: u16,
     pub last_length: u32,
     pub blocked: Vec<Blocked>,
 }
@@ -65,13 +68,15 @@ impl TcpCache {
     /// Brings the acknowledgement of a segment that was held up to date. The
     /// original always wrote the highest one that had passed, which is 0 if the
     /// connection was held from its first packet, and can be older than the
-    /// segment's own. The game would throw such a segment away.
+    /// segment's own. The game would throw such a segment away, and also one with the
+    /// number of another connection to the same server.
     pub fn raise_ack(&self, packet: &mut Packet) {
         let Some(own) = packet.ack.filter(|_| packet.has(ACK)) else {
             return;
         };
         let high = self.inbound.high_ack;
-        let newer = high != 0 && (1..MAX_GAP).contains(&high.wrapping_sub(own));
+        let same = self.inbound.ack_port == packet.local_port();
+        let newer = same && high != 0 && (1..MAX_GAP).contains(&high.wrapping_sub(own));
         packet.set_ack(if newer { high } else { own });
     }
 
@@ -153,8 +158,10 @@ impl TcpCache {
         };
         if ack >= lane.high_ack {
             lane.high_ack = ack;
+            lane.ack_port = packet.local_port();
         } else if lane.high_ack.wrapping_sub(ack) > RESET {
             lane.high_ack = ack;
+            lane.ack_port = packet.local_port();
             lane.last_length = length(packet);
         }
         // The original returns here when the payload is empty. What followed

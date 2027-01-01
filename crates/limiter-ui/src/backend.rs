@@ -32,6 +32,16 @@ pub trait Backend: Send + Sync + 'static {
     fn remove_frame(&self, _title: &str) -> bool {
         true
     }
+    /// The window of the calling thread that has this title. Another number
+    /// means another window.
+    fn window(&self, _title: &str) -> Option<isize> {
+        None
+    }
+    /// Keeps this window off the screen although it counts as shown, or stops
+    /// that. Whether it worked.
+    fn cloak(&self, _window: isize, _on: bool) -> bool {
+        false
+    }
     /// Date and time on the user's clock, such as `31 Dec 2026, 14:05`.
     fn date(&self, _time: SystemTime) -> Option<String> {
         None

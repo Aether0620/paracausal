@@ -107,6 +107,10 @@ pub enum LogChange {
     Off,
     /// A one-shot module did its work.
     Used,
+    /// One of the app's own windows now exists.
+    Opened,
+    /// It no longer does.
+    Closed,
 }
 
 impl LogChange {
@@ -115,6 +119,8 @@ impl LogChange {
             Self::On => "on",
             Self::Off => "off",
             Self::Used => "used",
+            Self::Opened => "opened",
+            Self::Closed => "closed",
         }
     }
 }
@@ -132,6 +138,10 @@ pub enum LogCause {
     /// instance.
     #[default]
     Automatic,
+    /// For the app's own windows.
+    Window(WindowReason),
+    /// A file could not be written.
+    WriteError,
 }
 
 impl LogCause {
@@ -141,6 +151,67 @@ impl LogCause {
             Self::Ui => "app window",
             Self::Macro => "macro",
             Self::Automatic => "automatic",
+            Self::Window(reason) => reason.label(),
+            Self::WriteError => "write error",
+        }
+    }
+}
+
+/// The windows beside the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AppWindow {
+    Overlay,
+    Crosshair,
+    /// The details of a run.
+    Run,
+}
+
+impl AppWindow {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Overlay => "Overlay window",
+            Self::Crosshair => "Crosshair window",
+            Self::Run => "Run window",
+        }
+    }
+}
+
+/// Why one of them was opened or closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WindowReason {
+    GameStarted,
+    GameClosed,
+    TurnedOn,
+    TurnedOff,
+    Editing,
+    EditingDone,
+    GamePaused,
+    PauseEnded,
+    /// The user opened or closed this window itself.
+    User,
+    /// What it showed is no longer known.
+    NothingToShow,
+    /// It was replaced although nobody asked for that.
+    Recreated,
+    /// It went away although it should be there.
+    Lost,
+}
+
+impl WindowReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GameStarted => "game started",
+            Self::GameClosed => "game closed",
+            Self::TurnedOn => "turned on",
+            Self::TurnedOff => "turned off",
+            Self::Editing => "editing",
+            Self::EditingDone => "editing done",
+            Self::GamePaused => "game paused",
+            Self::PauseEnded => "pause ended",
+            Self::User => "app window",
+            Self::NothingToShow => "nothing to show",
+            Self::Recreated => "recreated",
+            Self::Lost => "unexpected",
         }
     }
 }
@@ -152,7 +223,7 @@ pub struct LogRow {
     pub time: String,
     /// `None` for modules that are not about one port.
     pub port: Option<Port>,
-    /// The module.
+    /// The module or window.
     pub name: String,
     pub change: LogChange,
     pub cause: LogCause,

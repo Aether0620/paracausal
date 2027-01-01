@@ -1,7 +1,8 @@
 //! Messages between the UI and the app.
 
 use crate::{
-    Chord, FoundSlots, Gun, KeyTarget, ModuleId, PixelPoint, Secret, Settings, SwapProfileId,
+    AppWindow, Chord, FoundSlots, Gun, KeyTarget, ModuleId, PixelPoint, Secret, Settings,
+    SwapProfileId, WindowReason,
 };
 
 /// Which screen pixel to capture.
@@ -74,6 +75,7 @@ pub enum UiCommand {
     /// Answer with [`AppEvent::SettingsReplaced`].
     RestoreBackup(String),
     OpenBackupsFolder,
+    OpenTestLogsFolder,
     /// The user looks at 75 Damage. Get the pictures it needs, if they are
     /// missing.
     LoadGunIcons,
@@ -90,6 +92,14 @@ pub enum UiCommand {
     /// Show more about this player of the open run, by the place in the list.
     /// `None` when nobody is open.
     OpenPlayer(Option<usize>),
+    /// One of the app's windows was really opened or closed. For the log.
+    WindowChanged {
+        window: AppWindow,
+        opened: bool,
+        reason: WindowReason,
+    },
+    /// The main window is in front, or no longer. Only sent for the test log.
+    MainWindowFocus(bool),
 }
 
 /// A one-off result from the app. The UI owns the settings, so it applies
@@ -116,6 +126,8 @@ pub enum AppEvent {
     SettingsReplaced(Box<Settings>),
     /// The crosshair bind was pressed.
     ToggleCrosshair,
+    /// The test log cannot be written, so it has to be turned off.
+    TestLogFailed,
     /// Close the main window.
     Quit,
 }

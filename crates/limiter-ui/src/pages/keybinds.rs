@@ -1,9 +1,11 @@
 //! Hotkeys, in one or more profiles.
 
 use eframe::egui::{pos2, vec2, Rect, Ui};
-use limiter_model::{BindAction, KeyTarget, KeybindProfile, UiCommand, MAX_KEYBIND_PROFILES};
+use limiter_model::{
+    BindAction, KeyTarget, KeybindProfile, ModuleId, UiCommand, MAX_KEYBIND_PROFILES,
+};
 
-use super::{bind_field, Cx};
+use super::{bind_field, Cx, DAMAGE_75_WARNING};
 use crate::icons::Icon;
 use crate::theme::*;
 use crate::widgets::{
@@ -36,6 +38,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             );
             for (i, action) in actions.into_iter().enumerate() {
                 let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+                if action == BindAction::Module(ModuleId::Damage75) {
+                    warning(ui, DAMAGE_75_WARNING);
+                }
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
@@ -51,6 +56,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
         }
         ui.add_space(8.0);
     });
+}
+
+/// Belongs to the row above it.
+fn warning(ui: &mut Ui, text: &str) {
+    let width = ui.available_width() - 28.0;
+    let painter = ui.painter();
+    let galley = painter.layout(text.to_owned(), ui_font(11.0), WARNING, width);
+    let size = vec2(ui.available_width(), galley.size().y + 10.0);
+    let (_, rect) = ui.allocate_space(size);
+    if ui.is_rect_visible(rect) {
+        let at = rect.min + vec2(14.0, 0.0);
+        ui.painter().galley(at, galley, WARNING);
+    }
 }
 
 fn tabs(ui: &mut Ui, cx: &mut Cx<'_>) {

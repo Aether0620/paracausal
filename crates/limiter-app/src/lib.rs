@@ -17,6 +17,7 @@ mod macros;
 mod map;
 mod quick_open;
 mod storage;
+mod test_log;
 mod traffic;
 mod windows;
 mod world;

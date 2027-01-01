@@ -1,15 +1,18 @@
 Limiter build status
 Last updated: 2027-01-01
 
-Items 1 to 37 of the next version are built and reviewed. The user has tried
-preview 5, which had all of them. What they confirmed is listed below. Items 38 to
-44 come from that preview and are for preview 6. They are written and have tests.
-Their review is finished. The timer merge and the last duplicates (item 44) came
-after it and were read and accepted by the lead, without a separate review. None of
-them has been tried in the game.
-No block has been confirmed in the game on its own. Of the macros, swaps (that they
-change the loadouts) and 75 Damage (that its shots work) have.
-
+Items 1 to 44 of the next version are built and reviewed. The timer merge and the
+last duplicates (item 44) came after the review and were read and accepted by the
+lead, without a separate review. The user has tried preview 6, which had all of them.
+What they confirmed is listed below; the rest is not confirmed.
+For preview 7: item 41 was worked on again and item 45 is new. Both are written with
+tests and accepted by the lead, but not tried yet. Item 46 is written and not tried.
+75 Damage is back to the steps and times of preview 3 (item 47), not tried either.
+Item 48 was looked into, without a change.
+Items 49 to 52 were asked for after preview 6 and are also for preview 7. Item
+49 is being looked into; items 50 to 52 are not started.
+No block has been confirmed in the game on its own. Of the macros, swaps and 75
+Damage have, and GroundSkate works most of the time.
 Confirmed by the user in preview 1
   keybinds work
   the net monitor works
@@ -49,6 +52,16 @@ Not confirmed: swaps. The loadout page closed before they were done (item 35).
 Confirmed by the user in preview 5
   swaps change the loadouts. They still showed an error at the end (item 38).
   75 Damage: its shots work. See item 39.
+
+Confirmed by the user in preview 6
+  swaps work (item 38)
+  the thin border around the screen is gone (item 42)
+  the sidebar is good (item 44). This is only about the sidebar, not the merged
+  timers.
+  75 Damage: the shot was really consistent with an untick of 1100 to 1300 ms (item
+  39). But weapon models still fail to load after a couple of rounds, see item 47.
+  GroundSkate worked 9 of 10 times standing still and 7 of 10 times sprinting (item
+  40). That is better, but not fully reliable.
 
 NEXT VERSION
 This is the only to-do list. Every item is "to do" until it is verified.
@@ -207,7 +220,12 @@ Requested after preview 3. Items 27 to 34 are all built and reviewed.
     failures in a row it stops and says at which step. A failed swap to Lorentz
     Driver still costs one shot: it can only be confirmed once the inventory
     opens after the shot. In preview 4 it worked when started from Duality.
-    Starting with another gun and trying again are not confirmed.
+    Undone for preview 7, at the user's agreement (item 47): it starts only with
+    Duality or Lorentz Driver in the energy slot, and does not wait for the left
+    button. It stops at the first step that fails (no gun in the slot, the other gun
+    not found, screen not readable) and says what to do. After a shot that did not
+    swap to Lorentz Driver it goes on with a message, and stops at the third in a row.
+    A swap that worked starts the count again.
 33. [to do] Swaps: the loadouts are found automatically during a swap, without a
     search or a capture. Built and reviewed: also for Dialogue Skip. Swaps >
     Advanced has a test of the detection, and points captured by hand for when it
@@ -232,6 +250,7 @@ Requested after preview 4
     click delay, such as 25 ms. A run that ends after a set time fits fewer swaps
     then. With "Sent", nothing is lost if the game needs 55 ms or more to send.
     In preview 5 the swaps changed the loadouts, but showed an error, see item 38.
+    In preview 6 swaps work.
 36. [to do] 75 Damage: 7500 is ticked only once Duality is equipped and checked
     and the mouse is on Lorentz Driver, just before the click, so that the time
     with 7500 ticked is as short as possible. Built and reviewed: 7500 is ticked
@@ -242,14 +261,20 @@ Requested after preview 4
     2.1 s, and longer when the screen checks were slow. While the
     user holds the left button before that click, 7500 stays unticked. If the
     user had ticked 7500 themselves, it is unticked at the start.
+    Undone for preview 7, at the user's agreement (item 47): 7500 is ticked at the
+    start, as in preview 3. With Lorentz Driver in the slot it is unticked once that
+    is recognised, and ticked again when Duality is equipped. In later rounds the tick
+    comes 185 ms before the click on Lorentz Driver.
 37. [to do] Overlay: no border around texts whose colour is close to the
     background. Built and reviewed, not seen on the screen yet.
 
 Requested after preview 5. Items 38 to 44 are written with tests and reviewed,
 except the timer merge and the last duplicates of item 44. Those came after the
 review and were read and accepted by the lead, without a separate review. The review
-led to three small fixes, in items 38 and 39. None has been tried in the game.
-38. [to do] Swaps change the loadouts, but show an error at the end. Written.
+led to three small fixes, in items 38 and 39. What the user has confirmed
+of them in preview 6 is at the top.
+38. [to do] Swaps change the loadouts, but show an error at the end. Written. The
+    user confirmed that swaps work, not in particular that the error is gone.
     Cause: Limiter recognised only 1 of about 19 sends on 30K.
     A swap that was counted at the watch point is now not missed, and the next
     click comes at once, at least 55 ms after the last one. An ending loadout whose
@@ -262,6 +287,8 @@ led to three small fixes, in items 38 and 39. None has been tried in the game.
     order, the result could count one swap too many. It can now end one short, such
     as 2 / 3, which is the true number. And if the ending is on the same slot as the
     last counted swap, a late send of that swap is no longer ignored.
+    Changed again with item 46: a reserved ending loadout counts once its swap shows
+    at the watch point or its send is recognised.
     Tip: choose a watch point whose colour clearly changes with every swap, well
     beyond the tolerance. For what is still open, see Known limits.
 39. [to do] 75 Damage: Duality only shoots with Lorentz Driver's ammo if 7500 is
@@ -269,25 +296,36 @@ led to three small fixes, in items 38 and 39. None has been tried in the game.
     The user asked for an adjustable delay, with the default left as it is.
     Written: Modules > 7500 > 75 Damage untick, 700 to 3000 ms after the inventory
     key that closes the inventory. The default is 1500 ms, as before. The shot comes
-    50 ms before the untick. To try: 1400, then 1300.
+    50 ms before the untick. In preview 6 the user first found the shot really
+    consistent with 1100 to 1300 ms, but the weapon models still failed to load at
+    every delay (item 47). The setting stays. Which delay is best has to be tried
+    again with preview 7.
     Fixed after the review: the hint now says that the time runs from the inventory
     key that closes the inventory.
 40. [to do] GroundSkate works only about 1 time in 3. Written. Likely cause, not
     proven: keys were pressed and released in the same instant, so the game could
     miss one. Each key is now held for 35 ms and goes down at the same time as
     before.
+    In preview 6 it worked 9 of 10 times standing still and 7 of 10 times sprinting,
+    so it is better, but not fully reliable. See also item 48.
     Wish Wall's shot and reload are held for 35 ms as well. On Fast the aim now
     rests for 55 ms before a shot instead of 90. Try Slow if wishes fail.
-41. [to do] The screen flashes white every 5 to 10 s. NOT fixed: the cause is
-    unknown. The user saw it only while Limiter's main window was in focus. It began
-    after about 20 minutes of use and has not come back since a restart.
-    Written: the overlay and the crosshair are no longer redrawn while they are
-    empty. That may or may not help.
-    Two more leads from the code, neither proven: Limiter asks Bungie for data every
-    5 s while Destiny runs, and the overlay's window is made again if the game is
-    not found for a moment.
-42. [to do] The overlay draws a thin border around the whole screen. Written, not
-    seen on the screen yet. Likely cause: a frame of 1 pixel that Windows keeps
+41. [to do] The screen flashes white. Two cases:
+    At launch: the cause is known, from the user's clip. Windows showed the overlay's
+    window at a default place and size, still empty and white, before it was moved
+    and painted. A fix is written, not confirmed on the screen: the overlay,
+    crosshair and run windows are now made hidden and shown only once they are
+    painted.
+    After long use (every 5 to 10 s, seen once after about 20 minutes, only while
+    Limiter's main window was in focus): probably the same, because a window that is
+    made again would flash in the same way. What would make it again is not known.
+    If it happens, the fix should hide that flash too.
+    The Log page now lists when these windows open and close, and why.
+    How to check: start Limiter several times and watch for a flash. Then use it for
+    more than 20 minutes. If a flash comes back, look at the Log page for windows
+    that opened or closed at that time.
+42. [confirmed by the user] The overlay draws a thin border around the whole screen.
+    It is gone in preview 6. Likely cause: a frame of 1 pixel that Windows keeps
     around the overlay's window. It is removed, for the crosshair's window too.
 43. [to do] Remove Super 30K, 30K Timed block, 4th Deploy, the swap triggers (Shot
     Sync and Drip Flush), 7500 Release Shot and all of QuickSwap. Written. Nothing
@@ -296,7 +334,8 @@ led to three small fixes, in items 38 and 39. None has been tried in the game.
     settings of the removed features are dropped.
 44. [to do] A sidebar with icons and names that can be collapsed to icons, and no
     duplicates. Written. The names show at first, and Limiter remembers the choice.
-    Scripts is now in the sidebar.
+    Scripts is now in the sidebar. The user confirmed the sidebar in preview 6, but
+    not the merged timers below.
     Removed: Scripts in the title bar and in General, the bind on the Crosshair page
     (it is on the Keybinds page) and Size under Module badges (it is under Widget
     look).
@@ -311,6 +350,74 @@ led to three small fixes, in items 38 and 39. None has been tried in the game.
     Swaps > Advanced says only once that hand-made points are for a failed detection,
     and no longer repeats that the loadouts are found automatically.
     Some code and settings that nothing used are removed.
+
+Requested after preview 6
+45. [to do] A test log, so that the user can just play and the lead can read
+    afterwards what Limiter did. Written with tests, not tried in the game.
+    How to use it: turn on Log > Test log, play, close Limiter. The Folder button
+    beside the switch opens the folder (%APPDATA%\Limiter\TestLogs). There is one
+    file per start of Limiter, named by date and time. The switch is off by default
+    and Limiter remembers it.
+    Each line has the local time, the ms since Limiter started, and what happened:
+    the settings that matter, the start and result of every macro, the keys and
+    clicks that 75 Damage and GroundSkate send, blocks ticked and unticked and by
+    what, the overlay, crosshair and run windows, Destiny found or lost, and
+    Limiter's own window gaining or losing focus.
+    Not in it: what the user presses or types, screenshots, IP addresses, packets,
+    names, the Bungie key. Nothing is sent anywhere.
+    A file ends at 5 MB and the newest 10 are kept. If the PC is too slow to write,
+    lines are left out and their number is noted. If a file cannot be written, the
+    test log turns itself off, says so once on the Log page, and macros go on.
+    The result of a swap also has the 30K bytes of each click, in order. The ending
+    loadout has one number, however often it was clicked.
+46. [to do] Right after the last swap there is a sound as if several loadouts were
+    pressed very quickly. Written, not tried in the game. Likely cause: the ending
+    loadout was clicked about 7 times within 0.4 s, until its send was recognised.
+    Now it is clicked at most 3 times, 180 ms apart. It stops as soon as the swap
+    shows at the watch point or its send is recognised, and then counts, so a
+    reserved last one gives 20 / 20. The same limit for swaps without a 30K
+    connection at the start is being written. Profiles set to the fixed timing keep
+    their own number of clicks.
+47. [to do] After a couple of 75 Damage rounds, weapon models do not load once 7500
+    is unticked. In preview 6 this happened at every delay the user tried: 1100,
+    1200, 1300 and 1500 ms. The cause is NOT proven: 1,440 simulated rounds for each
+    timing lost no data.
+    Written, not tried in the game: 75 Damage has the steps and times of preview 3
+    again. This was decided with the user and rests only on their comparison:
+    preview 3 works for them. It undoes item 32 and the late tick of item 36. The
+    adjustable untick (item 39) and the downloaded gun pictures (item 34) stay.
+    Also found and fixed: two connections to the same server could, rarely, get each
+    other's acknowledgement number. It is unlikely to be the cause.
+    Modules and Keybinds now say how to start it: with Duality or Lorentz Driver
+    equipped, the other one in the energy slot's inventory, and hands off the mouse.
+    To check: weapon models over at least 5 rounds in a row.
+48. [to do] After GroundSkate the user can do nothing for almost a second. Looked
+    into, nothing changed: Limiter's last key comes up after 155 ms, and GroundSkate
+    blocks nothing. So it is probably the game's own animation. Not proven. To try:
+    the option to swap off the sword.
+
+Requested after preview 6, also for preview 7
+ 49. [to do] Game lag that grows the longer Limiter stays open; better memory
+    handling. Being looked into.
+    What the user reported: after a while the game's FPS goes from about 110 on
+    average to 60 to 70, and stays there until Limiter is closed. Connection
+    delays while Limiter is open although no port is ticked; sometimes very
+    noticeable, sometimes barely.
+    Causes not proven. For the connection delays the main suspect is that
+    Limiter passes all of the game's traffic through itself the whole time,
+    also with nothing ticked. For the FPS the cause is open; the full-screen
+    overlay window is one suspect.
+    A 22 minute log of preview 5 showed steady memory (107 to 118 MB) and about
+    1.4 % of one processor core, so no leak was seen in that time.
+ 50. [to do] Now playing overlay: if Spotify is running, show what is playing.
+    Not started. Switch in the Overlay tab. While it is on, also a tile on
+    the Home tab. Without a Spotify account or internet.
+ 51. [to do] Inputs overlay like github.com/girlglock/input-overlay: keys,
+    mouse buttons, scroll wheel and mouse movement. Not started. That project
+    is GPL-3.0, so its look and behaviour are recreated without copying its
+    code or files. Inputs are never stored or logged.
+ 52. [to do] Review and clean-up of the whole code: lighter and simpler, with
+    all agreed functions kept. Not started.
 
 Dropped by the user
     Damage UL Slow
@@ -341,7 +448,7 @@ checked once by hand (as administrator, Destiny closed, all blocks off)
 2. IMPLEMENTED, NEEDS IN-GAME CHECK
 The code exists and its logic is tested where that is possible without the
 game. No block on real traffic, sent input, sound, AHK script or file dialog has
-been confirmed live, except what swaps and 75 Damage use.
+been confirmed live, except what swaps, 75 Damage and GroundSkate use.
 
 3074
   3074 DL block
@@ -394,9 +501,9 @@ macros
   game pauser
   dialogue skip
   load manipulation (delays 30000 traffic for a set duration, not a game freeze)
-  GroundSkate (items 11 and 40)
+  GroundSkate (items 11, 40 and 48)
   Wish Wall (items 12 and 40)
-  75 Damage (items 10, 32, 34, 36 and 39)
+  75 Damage (items 10, 32, 34, 36, 39 and 47)
   AHK script manager
   background binds
 
@@ -501,33 +608,34 @@ pace and result of swaps (items 21 and 38)
   is not enough (item 38).
   whether the first click comes at the right time. A swap starts to click once it
   has seen the loadout slots on the screen.
-75 Damage (items 32, 34, 36 and 39)
+75 Damage (items 32, 34, 36 and 47)
   whether Bungie's pictures match every look of the guns: plain, the two
   ornaments of each, and with the season watermark on the icon. The user's own
   guns were recognised, but which looks they have is not known.
-  whether it starts with another gun than Duality equipped.
   whether the guns are recognised at resolutions other than 1080p, and on HDR,
   ultrawide and 16:10 screens.
   whether 1 s is enough for Lorentz Driver to show in the slot after the shot.
-  Longer than that counts as a failed swap.
-  how the game reacts if the left button is held while 75 Damage aims.
-  whether the health boost now works on every shot, and whether 35 ms between
-  ticking 7500 and the click on Lorentz Driver is enough (item 36).
-  which "75 Damage untick" makes Duality shoot with Lorentz Driver's ammo every
-  time (item 39). Try 1400 ms, then 1300.
-GroundSkate (item 40)
-  whether it now works every time.
+  Longer than that counts as a failed swap, and 3 in a row stop 75 Damage.
+  whether the health boost works on every shot.
+  whether weapon models load over at least 5 rounds in a row (item 47). Please turn
+  on the test log for this.
+  which "75 Damage untick" works best now: 1500 ms first, then 1100 to 1300.
+GroundSkate (items 40 and 48)
+  what is different when it fails, above all while sprinting.
+  whether the pause afterwards is shorter with the option to swap off the sword.
 Wish Wall, 7500 Smooth release
   everything: the times, and whether Destiny takes the sent keys and mouse
   movement. For Wish Wall also each speed: if wishes fail on Fast, try Slow.
 white flash (item 41)
-  whether it comes back in more than 20 minutes of use. If it does: whether the
-  whole screen flashes or only Limiter's window, and whether it stops with the
-  overlay off, and then with the crosshair off as well. Also to try: a run without
-  the Bungie key.
-border around the screen (item 42)
-  whether it is gone, and whether the overlay still looks and works as before: see
-  through, clicks reach the game, on top, edit mode, hide from recordings.
+  whether it is gone at launch: start Limiter several times.
+  whether it comes back in more than 20 minutes of use. If it does, the Log page
+  shows whether a window was opened or closed at that time.
+test log (item 45)
+  everything: that the file is there after a session, and that macros run as well
+  with it on as with it off.
+overlay without the border (item 42)
+  whether it still looks and works as before: see through, clicks reach the game, on
+  top, edit mode, hide from recordings.
 sidebar (item 44)
   whether the window stays on the screen when the names are shown.
 timers (item 44)
@@ -599,7 +707,8 @@ slow loadout page
   number was too high: it counted the turning character after the page had closed.
   Since item 38 the next click goes by this count too, so a good watch point matters
   more. "sent" and "confirmed" can be far too low for now (item 38).
-  the ending loadout is not checked at the watch point, so 19 / 20 can be normal.
+  an ending loadout that shows neither at the watch point nor as a send on 30K does
+  not count, so 19 / 20 is still possible (item 46).
 two monitors with different Windows scaling
   if the game is on another monitor than Limiter's window, the overlay may get the
   wrong size and place. Older than preview 6. Found by reading the code, not seen.
@@ -609,9 +718,13 @@ swaps that end on Time or Sent
   "Swap ran out of time".
 bumping the mouse during a swap
   just before a click, it can still make that click land beside the slot.
-left button during 75 Damage
-  holding it while 75 Damage aims delays the shot by up to 2 s, with 7500 still
-  ticked. If it is still held then, that is a failed try.
+mouse during 75 Damage
+  moving it or pressing its buttons while 75 Damage runs can make a click or the shot
+  fail. It does not wait for the user to let go (item 47).
+driver fails during 75 Damage
+  if 7500 cannot be ticked at the start, it stops before any click. If the driver
+  fails later, it only notices at its next port switch, and may still click Lorentz
+  Driver before that.
 late send in a swap
   if the game sends the loadout of a missed click late, it can be counted for the
   next click.

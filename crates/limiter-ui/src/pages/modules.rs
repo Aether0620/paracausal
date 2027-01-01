@@ -6,7 +6,7 @@ use limiter_model::{
     PixelTarget, Port, UiCommand, WISHES,
 };
 
-use super::{bind_field, Capture, Cx};
+use super::{bind_field, Capture, Cx, DAMAGE_75_WARNING};
 use crate::overlay::lock;
 use crate::theme::{HINT, WARNING};
 use crate::widgets::{section, Card, Unit};
@@ -54,6 +54,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
             "75 Damage untick: time from the inventory key that closes the inventory to the \
              untick. The shot comes 50 ms before it.",
         );
+        card.warning(DAMAGE_75_WARNING);
     });
 
     section(ui, accent, "30K", |card| {
@@ -209,17 +210,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_>) {
     });
 
     section(ui, accent, "75 Damage", |card| {
+        card.warning(DAMAGE_75_WARNING);
         recognition_row(card, cx);
         card.note(
             "Only for Duality and Lorentz Driver, both in the energy slot. While it runs it uses \
              7500 and 3074 UL, the mouse and your inventory key (Swaps > Timing).",
         );
         card.note(
-            "You can start it with any gun equipped: it equips Duality first. Before it clicks a \
-             gun or shoots, it waits up to 2 seconds for you to let go of the left mouse button. \
-             If a step fails, it starts again from Duality, and it stops after 5 failures in a \
-             row. A failed swap to Lorentz Driver still costs one shot, because it only shows \
-             when the inventory opens after the shot.",
+            "It stops at the first step that fails, releases the ports and says what to do, over \
+             the game and in Limiter. Only if a shot did not swap to Lorentz Driver does it go \
+             on. It stops after 3 such shots in a row.",
         );
         card.note(
             "To recognise the guns, Limiter gets six pictures of them from www.bungie.net the \

@@ -66,23 +66,36 @@ fn note(ui: &Ui, card: Rect, message: &str) {
 
 fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
     let accent = cx.accent;
-    let settings_card = cx.at(80.0, 104.0, 634.0, 40.0);
-    card(ui, settings_card);
+    card(ui, cx.at(80.0, 104.0, 634.0, 80.0));
+    let row = cx.at(80.0, 104.0, 634.0, 40.0);
     fixed_row(
         ui,
         accent,
-        settings_card,
+        row,
         false,
         "Change log",
         "what was turned on and off, and by what",
         true,
     )
     .toggle(&mut cx.settings.general.traffic_log);
+    let mut row = fixed_row(
+        ui,
+        accent,
+        row.translate(vec2(0.0, 40.0)),
+        true,
+        "Test log",
+        "writes what Limiter does to a file. Saved only on this PC",
+        true,
+    );
+    row.toggle(&mut cx.settings.general.test_log);
+    if row.button("Folder").clicked() {
+        cx.commands.push(UiCommand::OpenTestLogsFolder);
+    }
 
     segmented_at(
         ui,
         ui.scope_id().with("log port"),
-        cx.at(80.0, 156.0, 360.0, 28.0),
+        cx.at(80.0, 196.0, 360.0, 28.0),
         &mut cx.state.log.port,
         &[
             ("All", None),
@@ -94,11 +107,11 @@ fn log(ui: &mut Ui, cx: &mut Cx<'_>) {
         true,
         accent,
     );
-    let clear = cx.at(630.0, 156.0, 84.0, 28.0);
+    let clear = cx.at(630.0, 196.0, 84.0, 28.0);
     if button_at(ui, ui.scope_id().with("clear log"), clear, "Clear", true).clicked() {
         cx.send(UiCommand::ClearLog);
     }
-    let table = cx.at(80.0, 196.0, 634.0, 575.0);
+    let table = cx.at(80.0, 236.0, 634.0, 535.0);
     card(ui, table);
     const COLUMNS: [(&str, f32); 5] = [
         ("Time", 14.0),
@@ -165,12 +178,13 @@ fn log_row(ui: &Ui, rect: Rect, row: &LogRow, columns: [f32; 5], accent: Accent)
     cell(1, row.port.map_or("-", Port::label), VALUE);
     cell(2, &row.name, TEXT);
     let color = match row.change {
-        LogChange::On | LogChange::Used => accent.main,
-        LogChange::Off => SEGMENT,
+        LogChange::On | LogChange::Used | LogChange::Opened => accent.main,
+        LogChange::Off | LogChange::Closed => SEGMENT,
     };
     cell(3, row.change.label(), color);
     let color = match row.cause {
-        LogCause::Automatic => VALUE,
+        LogCause::Automatic | LogCause::Window(_) => VALUE,
+        LogCause::WriteError => WARNING,
         LogCause::Key | LogCause::Ui | LogCause::Macro => HINT,
     };
     cell(4, row.cause.label(), color);

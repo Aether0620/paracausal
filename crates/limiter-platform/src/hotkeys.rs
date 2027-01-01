@@ -12,7 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -22,7 +22,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::Input::{RegisterRawInputDevices, RAWINPUTDEVICE, RIDEV_REMOVE};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -286,13 +288,43 @@ enum Message {
     StartCapture,
     CancelCapture,
     SetInputEvents(bool),
+    OnHeldChange(Box<dyn Fn() + Send>),
     Stop,
+}
+
+/// The keys and mouse buttons held now, for a display. Any thread can read it,
+/// without a lock. Input sent by programs is not in it. Do not log or save it.
+#[derive(Debug, Default)]
+pub struct HeldKeys([AtomicU64; 8]);
+
+impl HeldKeys {
+    /// Whether this key or button is held. Left and right modifiers are told
+    /// apart: ask for `LShift` and `RShift`, not `Shift`.
+    pub fn is_down(&self, key: Key) -> bool {
+        let code = usize::from(key.code());
+        let word = self.0.get(code / 64);
+        word.is_some_and(|word| word.load(Ordering::Relaxed) & (1 << (code % 64)) != 0)
+    }
+
+    fn set(&self, held: &BTreeSet<Key>) {
+        let mut words = [0u64; 8];
+        for key in held {
+            let code = usize::from(key.code());
+            if let Some(word) = words.get_mut(code / 64) {
+                *word |= 1 << (code % 64);
+            }
+        }
+        for (shared, word) in self.0.iter().zip(words) {
+            shared.store(word, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Runs the hooks until dropped.
 pub struct HotkeyManager {
     messages: Sender<Message>,
     held: Arc<Mutex<Vec<Key>>>,
+    held_state: Arc<HeldKeys>,
     hook_thread_id: u32,
     hook_thread: Option<JoinHandle<()>>,
     worker: Option<JoinHandle<()>>,
@@ -322,9 +354,12 @@ impl HotkeyManager {
             Err(_) => return Err(std::io::Error::other("it ended at once").into()),
         };
         let held = Arc::new(Mutex::new(Vec::new()));
+        let held_state = Arc::new(HeldKeys::default());
+        let shown = held_state.clone();
         let mut manager = Self {
             messages,
             held: held.clone(),
+            held_state,
             hook_thread_id,
             hook_thread: Some(hook_thread),
             worker: None,
@@ -332,7 +367,9 @@ impl HotkeyManager {
         // On an error here, dropping the manager removes the hooks.
         let worker = thread::Builder::new()
             .name("hotkeys".into())
-            .spawn(move || run_worker(&message_queue, &events, &held, &is_game_focused))?;
+            .spawn(move || {
+                run_worker(&message_queue, &events, &held, &shown, &is_game_focused);
+            })?;
         manager.worker = Some(worker);
         Ok((manager, event_queue))
     }
@@ -382,6 +419,17 @@ impl HotkeyManager {
             .clone()
     }
 
+    /// The same keys, to be read at any time without a lock.
+    pub fn held_state(&self) -> Arc<HeldKeys> {
+        self.held_state.clone()
+    }
+
+    /// Calls `changed` after [`Self::held_state`] has changed, on the hotkey
+    /// thread. It must return quickly. Replaces an earlier one.
+    pub fn on_held_change(&self, changed: impl Fn() + Send + 'static) {
+        self.send(Message::OnHeldChange(Box::new(changed)));
+    }
+
     fn send(&self, message: Message) {
         // Only fails if the worker is gone, and then nothing can fire anyway.
         let _ = self.messages.send(message);
@@ -413,10 +461,12 @@ fn run_worker(
     messages: &Receiver<Message>,
     events: &Sender<HotkeyEvent>,
     held: &Mutex<Vec<Key>>,
+    held_state: &HeldKeys,
     is_focused: &dyn Fn() -> bool,
 ) {
     let mut engine = Engine::default();
     let mut input_events = false;
+    let mut held_changed: Option<Box<dyn Fn() + Send>> = None;
     let mut out = Vec::new();
     loop {
         // With no key held there is nothing to check, so sleep until needed.
@@ -445,6 +495,7 @@ fn run_worker(
             Ok(Message::StartCapture) => engine.capture = Some(false),
             Ok(Message::CancelCapture) => engine.capture = None,
             Ok(Message::SetInputEvents(on)) => input_events = on,
+            Ok(Message::OnHeldChange(changed)) => held_changed = Some(changed),
             Err(RecvTimeoutError::Timeout) => {
                 let stale = engine.resync(&is_physically_down, None);
                 changes.extend(stale.into_iter().map(|k| (k, false)));
@@ -454,6 +505,10 @@ fn run_worker(
         if !changes.is_empty() {
             *held.lock().unwrap_or_else(PoisonError::into_inner) =
                 engine.held.iter().copied().collect();
+            held_state.set(&engine.held);
+            if let Some(changed) = &held_changed {
+                changed();
+            }
             if input_events {
                 let cursor = position.unwrap_or_else(cursor_position);
                 out.extend(changes.into_iter().map(|(key, down)| HotkeyEvent::Input {
@@ -537,8 +592,17 @@ impl Drop for Hook {
     }
 }
 
+/// Windows holds up all input until the hooks return, so their thread should
+/// not wait behind a busy game.
+fn raise_priority() {
+    // Without it the hooks work as well, only later under load.
+    // SAFETY: the pseudo handle of the calling thread is always valid.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+}
+
 fn run_hooks(to_worker: Sender<Message>, ready: &Sender<Result<u32, HotkeyError>>) {
     TO_WORKER.set(Some(to_worker));
+    raise_priority();
     let mut message = MSG::default();
     // SAFETY: `message` is valid for each call. Peeking creates the message
     // queue, which WM_QUIT is posted to.
@@ -591,6 +655,31 @@ fn keyboard_message(info: &KBDLLHOOKSTRUCT, down: bool) -> Option<Message> {
     })
 }
 
+/// What a mouse event means for the buttons. `None` if it is to be ignored.
+fn button_message(event: u32, info: &MSLLHOOKSTRUCT) -> Option<Message> {
+    if info.flags & LLMHF_INJECTED != 0 {
+        return None;
+    }
+    let side_button = if info.mouseData >> 16 == u32::from(XBUTTON1) {
+        Key::MouseX1
+    } else {
+        Key::MouseX2
+    };
+    let (key, down) = match event {
+        WM_LBUTTONDOWN => (Key::MouseLeft, true),
+        WM_LBUTTONUP => (Key::MouseLeft, false),
+        WM_RBUTTONDOWN => (Key::MouseRight, true),
+        WM_RBUTTONUP => (Key::MouseRight, false),
+        WM_MBUTTONDOWN => (Key::MouseMiddle, true),
+        WM_MBUTTONUP => (Key::MouseMiddle, false),
+        WM_XBUTTONDOWN => (side_button, true),
+        WM_XBUTTONUP => (side_button, false),
+        _ => return None,
+    };
+    let cursor = Some((info.pt.x, info.pt.y));
+    Some(Message::Key { key, down, cursor })
+}
+
 unsafe extern "system" fn on_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         // SAFETY: Windows passes this structure when the code is not negative.
@@ -608,34 +697,14 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
     if code >= 0 {
         // SAFETY: Windows passes this structure when the code is not negative.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        let sent = info.flags & LLMHF_INJECTED != 0;
         if wparam.0 as u32 == WM_MOUSEMOVE && WATCH_MOUSE.load(Ordering::Relaxed) {
             // The pointer has not moved yet, so this works even if the game
             // keeps it in place.
             let travel = user_travel(info, cursor_position());
             MOUSE_TRAVEL.fetch_add(travel, Ordering::Relaxed);
         }
-        let side_button = if info.mouseData >> 16 == u32::from(XBUTTON1) {
-            Key::MouseX1
-        } else {
-            Key::MouseX2
-        };
-        let button = match wparam.0 as u32 {
-            WM_LBUTTONDOWN => Some((Key::MouseLeft, true)),
-            WM_LBUTTONUP => Some((Key::MouseLeft, false)),
-            WM_RBUTTONDOWN => Some((Key::MouseRight, true)),
-            WM_RBUTTONUP => Some((Key::MouseRight, false)),
-            WM_MBUTTONDOWN => Some((Key::MouseMiddle, true)),
-            WM_MBUTTONUP => Some((Key::MouseMiddle, false)),
-            WM_XBUTTONDOWN => Some((side_button, true)),
-            WM_XBUTTONUP => Some((side_button, false)),
-            _ => None,
-        };
-        if let Some((key, down)) = button {
-            if !sent {
-                let cursor = Some((info.pt.x, info.pt.y));
-                pass_on(Message::Key { key, down, cursor });
-            }
+        if let Some(message) = button_message(wparam.0 as u32, info) {
+            pass_on(message);
         }
     }
     // SAFETY: passes on exactly what Windows passed in.
@@ -646,6 +715,8 @@ unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    use windows::Win32::System::Threading::GetThreadPriority;
 
     use super::*;
 
@@ -919,6 +990,74 @@ mod tests {
             ..Default::default()
         };
         assert!(keyboard_message(&info, true).is_none());
+    }
+
+    /// Runs the worker over these messages, and returns which of the keys
+    /// asked about were held after each change.
+    fn published(messages: Vec<Message>) -> Vec<Vec<Key>> {
+        let (send, queue) = unbounded();
+        let (events, _events) = unbounded();
+        let held = Arc::new(HeldKeys::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (state, record) = (held.clone(), seen.clone());
+        send.send(Message::OnHeldChange(Box::new(move || {
+            let asked = [Key::W, Key::MouseLeft, Key::NumpadEnter, Key::Return];
+            let down = asked.into_iter().filter(|key| state.is_down(*key));
+            record.lock().unwrap().push(down.collect());
+        })))
+        .unwrap();
+        for message in messages.into_iter().chain([Message::Stop]) {
+            send.send(message).unwrap();
+        }
+        run_worker(&queue, &events, &Mutex::new(Vec::new()), &held, &|| false);
+        let seen = seen.lock().unwrap().clone();
+        seen
+    }
+
+    #[test]
+    fn held_keys_are_published_on_press_and_release() {
+        for key in [Key::W, Key::MouseLeft, Key::NumpadEnter] {
+            let message = |down| Message::Key {
+                key,
+                down,
+                cursor: Some((0, 0)),
+            };
+            // The second press is an auto-repeat, which changes nothing.
+            let seen = published(vec![message(true), message(true), message(false)]);
+            assert_eq!(seen, [vec![key], vec![]]);
+        }
+    }
+
+    #[test]
+    fn several_keys_are_held_at_once() {
+        let held = HeldKeys::default();
+        let keys = [Key::W, Key::NumpadEnter, Key::from_vk(0xFE)];
+        held.set(&BTreeSet::from(keys));
+        assert!(keys.into_iter().all(|key| held.is_down(key)));
+        assert!(!held.is_down(Key::Return) && !held.is_down(Key::from_code(u16::MAX)));
+        held.set(&BTreeSet::new());
+        assert!(!keys.into_iter().any(|key| held.is_down(key)));
+    }
+
+    #[test]
+    fn mouse_buttons_from_programs_are_not_held() {
+        let mut info = MSLLHOOKSTRUCT::default();
+        let message = button_message(WM_LBUTTONDOWN, &info);
+        assert_eq!(published(message.into_iter().collect()), [[Key::MouseLeft]]);
+        info.flags = LLMHF_INJECTED;
+        assert!(button_message(WM_LBUTTONDOWN, &info).is_none());
+    }
+
+    #[test]
+    fn the_hook_thread_gets_the_highest_priority() {
+        thread::spawn(|| {
+            raise_priority();
+            // SAFETY: the pseudo handle of the calling thread is always valid.
+            let priority = unsafe { GetThreadPriority(GetCurrentThread()) };
+            assert_eq!(priority, THREAD_PRIORITY_HIGHEST.0);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

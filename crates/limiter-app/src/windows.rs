@@ -29,6 +29,7 @@ use limiter_platform::{dialog, screen};
 
 use crate::map::{self, MacroId};
 use crate::storage::Storage;
+use crate::test_log::{self, TestLog};
 use crate::world::{Bests, GunPictures, Message, Outcome, SampleRequest, World};
 
 /// How often to search all processes for the game.
@@ -52,6 +53,8 @@ pub struct WindowsWorld {
     storage: Storage,
     /// Only exists once there has been a key.
     bungie: Option<Worker>,
+    /// File name of the test log, once it was turned on.
+    test_log: Option<String>,
 }
 
 impl WindowsWorld {
@@ -100,6 +103,7 @@ impl WindowsWorld {
             scripts: None,
             storage,
             bungie: None,
+            test_log: None,
         };
         (world, events, problems)
     }
@@ -619,6 +623,26 @@ impl World for WindowsWorld {
 
     fn open_backups(&mut self) -> Outcome {
         open_folder(self.storage.backups().folder())
+    }
+
+    fn start_test_log(&mut self) -> Outcome<TestLog> {
+        let name = self
+            .test_log
+            .get_or_insert_with(|| test_log::file_name(limiter_platform::system::local_time()));
+        let path = self.storage.test_logs().join(name);
+        let messages = self.messages.clone();
+        let failed = move || {
+            let _ = messages.send(Message::TestLogFailed);
+        };
+        TestLog::start(path, failed).map_err(text)
+    }
+
+    fn open_test_logs(&mut self) -> Outcome {
+        open_folder(&self.storage.test_logs())
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
     }
 
     fn crash_logs(&mut self) -> Vec<CrashLog> {
